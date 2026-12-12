@@ -1,0 +1,163 @@
+{
+ "q4_0-random": {
+  "type": "Q4_0",
+  "rows": 4,
+  "cols": 512,
+  "bin": "q4_0-random.bin",
+  "f32": "q4_0-random.f32"
+ },
+ "q4_1-random": {
+  "type": "Q4_1",
+  "rows": 4,
+  "cols": 512,
+  "bin": "q4_1-random.bin",
+  "f32": "q4_1-random.f32"
+ },
+ "q5_0-random": {
+  "type": "Q5_0",
+  "rows": 4,
+  "cols": 512,
+  "bin": "q5_0-random.bin",
+  "f32": "q5_0-random.f32"
+ },
+ "q5_1-random": {
+  "type": "Q5_1",
+  "rows": 4,
+  "cols": 512,
+  "bin": "q5_1-random.bin",
+  "f32": "q5_1-random.f32"
+ },
+ "q8_0-random": {
+  "type": "Q8_0",
+  "rows": 4,
+  "cols": 512,
+  "bin": "q8_0-random.bin",
+  "f32": "q8_0-random.f32"
+ },
+ "q2_k-random": {
+  "type": "Q2_K",
+  "rows": 4,
+  "cols": 512,
+  "bin": "q2_k-random.bin",
+  "f32": "q2_k-random.f32"
+ },
+ "q3_k-random": {
+  "type": "Q3_K",
+  "rows": 4,
+  "cols": 512,
+  "bin": "q3_k-random.bin",
+  "f32": "q3_k-random.f32"
+ },
+ "q4_k-random": {
+  "type": "Q4_K",
+  "rows": 4,
+  "cols": 512,
+  "bin": "q4_k-random.bin",
+  "f32": "q4_k-random.f32"
+ },
+ "q5_k-random": {
+  "type": "Q5_K",
+  "rows": 4,
+  "cols": 512,
+  "bin": "q5_k-random.bin",
+  "f32": "q5_k-random.f32"
+ },
+ "q6_k-random": {
+  "type": "Q6_K",
+  "rows": 4,
+  "cols": 512,
+  "bin": "q6_k-random.bin",
+  "f32": "q6_k-random.f32"
+ },
+ "iq4_nl-random": {
+  "type": "IQ4_NL",
+  "rows": 4,
+  "cols": 512,
+  "bin": "iq4_nl-random.bin",
+  "f32": "iq4_nl-random.f32"
+ },
+ "iq4_xs-random": {
+  "type": "IQ4_XS",
+  "rows": 4,
+  "cols": 512,
+  "bin": "iq4_xs-random.bin",
+  "f32": "iq4_xs-random.f32"
+ },
+ "mxfp4-random": {
+  "type": "MXFP4",
+  "rows": 4,
+  "cols": 512,
+  "bin": "mxfp4-random.bin",
+  "f32": "mxfp4-random.f32"
+ },
+ "f16-random": {
+  "type": "F16",
+  "rows": 4,
+  "cols": 512,
+  "bin": "f16-random.bin",
+  "f32": "f16-random.f32"
+ },
+ "bf16-random": {
+  "type": "BF16",
+  "rows": 4,
+  "cols": 512,
+  "bin": "bf16-random.bin",
+  "f32": "bf16-random.f32"
+ },
+ "f32-random": {
+  "type": "F32",
+  "rows": 4,
+  "cols": 512,
+  "bin": "f32-random.bin",
+  "f32": "f32-random.f32"
+ },
+ "q4_0-quantized": {
+  "type": "Q4_0",
+  "rows": 4,
+  "cols": 512,
+  "bin": "q4_0-quantized.bin",
+  "f32": "q4_0-quantized.f32"
+ },
+ "q4_1-quantized": {
+  "type": "Q4_1",
+  "rows": 4,
+  "cols": 512,
+  "bin": "q4_1-quantized.bin",
+  "f32": "q4_1-quantized.f32"
+ },
+ "q5_0-quantized": {
+  "type": "Q5_0",
+  "rows": 4,
+  "cols": 512,
+  "bin": "q5_0-quantized.bin",
+  "f32": "q5_0-quantized.f32"
+ },
+ "q5_1-quantized": {
+  "type": "Q5_1",
+  "rows": 4,
+  "cols": 512,
+  "bin": "q5_1-quantized.bin",
+  "f32": "q5_1-quantized.f32"
+ },
+ "q8_0-quantized": {
+  "type": "Q8_0",
+  "rows": 4,
+  "cols": 512,
+  "bin": "q8_0-quantized.bin",
+  "f32": "q8_0-quantized.f32"
+ },
+ "mxfp4-quantized": {
+  "type": "MXFP4",
+  "rows": 4,
+  "cols": 512,
+  "bin": "mxfp4-quantized.bin",
+  "f32": "mxfp4-quantized.f32"
+ },
+ "bf16-quantized": {
+  "type": "BF16",
+  "rows": 4,
+  "cols": 512,
+  "bin": "bf16-quantized.bin",
+  "f32": "bf16-quantized.f32"
+ }
+}

@@ -1,0 +1,10 @@
+{
+ "metadata": {
+  "total_size": 40
+ },
+ "weight_map": {
+  "layers.0.a": "model-00001-of-00002.safetensors",
+  "layers.0.b": "model-00001-of-00002.safetensors",
+  "layers.1.c": "model-00002-of-00002.safetensors"
+ }
+}

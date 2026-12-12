@@ -1,0 +1,14 @@
+{
+ "q4_0-mixed": {"type": "Q4_0", "rows": 13, "cols": 128, "q_bytes": 1040, "scales_offset": 832, "byte_size": 16384, "row_offset_1": 64},
+ "q4_0-grid": {"type": "Q4_0", "rows": 1, "cols": 64, "q_bytes": 72, "scales_offset": 64, "byte_size": 16384, "row_offset_1": 32},
+ "q8_0-mixed": {"type": "Q8_0", "rows": 13, "cols": 128, "q_bytes": 1872, "scales_offset": 1664, "byte_size": 16384, "row_offset_1": 128},
+ "q8_0-ties": {"type": "Q8_0", "rows": 1, "cols": 64, "q_bytes": 72, "scales_offset": 64, "byte_size": 16384, "row_offset_1": 64},
+ "q2_k-mixed-1024": {"type": "Q2_K", "rows": 13, "cols": 1024, "q_bytes": 4416, "scales_offset": 4416, "byte_size": 16384, "row_offset_1": 336, "dot_bits": [1054742371, 3171682364, 3197742888, 1052532972, 1054108416, 0, 1094779305, 3210291201, 3204146700, 1094215271, 1229189066, 926899396, 3267837820]},
+ "q2_k-mixed-320": {"type": "Q2_K", "rows": 13, "cols": 320, "q_bytes": 2240, "scales_offset": 2240, "byte_size": 16384, "row_offset_1": 168, "dot_bits": [3194149819, 1046099795, 1053165947, 3198653152, 3202546384, 0, 1093101908, 1057531725, 3214778348, 1090562407, 1200217088, 3075371611, 3251441665]},
+ "q2_k-grid-1024": {"type": "Q2_K", "rows": 4, "cols": 1024, "q_bytes": 1344, "scales_offset": 1344, "byte_size": 16384, "row_offset_1": 336, "dot_bits": [1069507822, 1042535651, 1022867552, 3202194536]},
+ "q2_k-grid-320": {"type": "Q2_K", "rows": 4, "cols": 320, "q_bytes": 704, "scales_offset": 704, "byte_size": 16384, "row_offset_1": 168, "dot_bits": [1059410288, 1047526489, 1061870943, 1036432206]},
+ "q6_k-mixed-1024": {"type": "Q6_K", "rows": 13, "cols": 1024, "q_bytes": 10944, "scales_offset": 10944, "byte_size": 16384, "row_offset_1": 840, "dot_bits": [1051599968, 1032872201, 3173262560, 1040795606, 3220228528, 0, 1094782396, 3210294676, 3212744089, 1093006642, 3365020619, 0, 3267730921]},
+ "q6_k-mixed-320": {"type": "Q6_K", "rows": 13, "cols": 320, "q_bytes": 5504, "scales_offset": 5504, "byte_size": 16384, "row_offset_1": 420, "dot_bits": [1041758805, 3189503712, 3199979096, 1014114812, 3242945368, 0, 1093104590, 1057533912, 3222363496, 1089778028, 3370839023, 0, 3251530590]},
+ "q6_k-grid-1024": {"type": "Q6_K", "rows": 4, "cols": 1024, "q_bytes": 3392, "scales_offset": 3392, "byte_size": 16384, "row_offset_1": 840, "dot_bits": [1115715151, 1102281277, 1118628834, 3232661038]},
+ "q6_k-grid-320": {"type": "Q6_K", "rows": 4, "cols": 320, "q_bytes": 1728, "scales_offset": 1728, "byte_size": 16384, "row_offset_1": 420, "dot_bits": [1103891585, 3242662961, 3222503806, 1103757436]}
+}

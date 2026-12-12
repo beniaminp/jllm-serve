@@ -8,3 +8,5 @@ license.workspace = true
 
 [dependencies]
 jllm-base.workspace = true
+indexmap = "2.15.0"
+memmap2 = "0.9.12"
