@@ -24,8 +24,11 @@ Everyone (person or agent) who ports a work package follows these rules. The pla
 - Golden data: `rust/fixtures/` holds small committed fixtures (< 1 MB each). Large downloads (model files,
   llama.cpp build) go in `rust/fixtures/cache/` (git-ignored); tests that need them skip with a message when the
   file is absent (`fixtures::require(...)` style), so `cargo test` passes on a fresh clone.
-- The oracle for numbers is, in order: the Java engine (when a JDK 26 is available), llama.cpp built from source
-  in `fixtures/cache/llama.cpp`, the `gguf` Python package + numpy references in `rust/xtask/py/`.
+- Java 21 (`javac`/`java`, no JDK 26) is installed: a copy of a self-contained Java class (or a trimmed copy with
+  the Vector API / FFM parts cut out) compiled in the scratchpad gives exact Java outputs for differential
+  fixtures. Never modify `../src`; keep the harness out of the repo, commit only the generated fixtures.
+- The oracle for numbers is, in order: Java classes compiled with Java 21 as above, the `gguf` Python package + the numpy
+  reference forward pass in `rust/xtask/py/` (see `docs/00-oracles-and-fixtures.md`). There is no llama.cpp build.
 - Before you finish: `cargo build --workspace`, `cargo test -p <your crates>` and `cargo clippy -p <your crates>`
   (fix warnings in your code) must pass. Do not break other crates.
 
