@@ -1,0 +1,14 @@
+defaults	-	config
+cli	-	serve --ctx 2048 --server.port=9000 --model a/b --think --temp 0.5 --prompt hi --raw
+cli_bool_literal	-	run --think false --low-disk --seed -3
+ext_cli	-	config --config crates/jllm-base/tests/data/ext1.properties --ctx 99 --port 1
+ext_env	crates/jllm-base/tests/data/ext2.properties	config --seed 5
+ext_env_override_by_cli_config	crates/jllm-base/tests/data/ext2.properties	config --config=crates/jllm-base/tests/data/ext1.properties
+err_unknown	-	run --nope 1
+err_unknown_eq	-	run --nope=1
+err_stray	-	run --think flase
+err_stray2	-	run foo bar
+err_clionly_in_file	-	config --config crates/jllm-base/tests/data/ext_bad_clionly.properties
+err_unknown_in_file	-	config --config crates/jllm-base/tests/data/ext_unknown.properties
+err_missing_file	-	config --config crates/jllm-base/tests/data/missing.properties
+aliases	-	run --dir d --quant q8 --head-quant q6k --batch 8 --threads 3 --top-k 5 --top-p 0.9 --min-p 0.1 --rep-penalty 1.1 --max-tokens 7 --speculative ngram --draft-tokens 4 --system sys --steps 9 --guidance 3 --width 64 --height 32 --strength 0.5 --frames 4 --host 0.0.0.0

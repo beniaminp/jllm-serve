@@ -7,3 +7,5 @@ rust-version.workspace = true
 license.workspace = true
 
 [dependencies]
+indexmap = "2.15.0"
+thiserror = "2.0.21"

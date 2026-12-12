@@ -1,0 +1,1 @@
+ERROR IllegalArgumentException: unexpected argument 'foo' (options are --key value or --key=value; boolean flags take true/false or stand alone)

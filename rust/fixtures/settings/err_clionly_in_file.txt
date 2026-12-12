@@ -1,0 +1,1 @@
+ERROR IllegalArgumentException: prompt is a command line flag (--prompt), not a setting: remove it from crates/jllm-base/tests/data/ext_bad_clionly.properties
