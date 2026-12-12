@@ -1,0 +1,8 @@
+[package]
+name = "xtask"
+description = "developer tools: fixtures, golden comparisons, emulator build"
+version.workspace = true
+edition.workspace = true
+publish = false
+
+[dependencies]

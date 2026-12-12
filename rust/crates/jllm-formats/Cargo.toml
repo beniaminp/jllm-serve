@@ -1,0 +1,10 @@
+[package]
+name = "jllm-formats"
+description = "safetensors, ggml block types, GGUF files, the quantized cache file"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+jllm-base.workspace = true

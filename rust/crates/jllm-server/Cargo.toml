@@ -1,0 +1,14 @@
+[package]
+name = "jllm-server"
+description = "HTTP/1.1 server, OpenAI API, media routes, web console backend"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+jllm-base.workspace = true
+jllm-tokenizer.workspace = true
+jllm-model.workspace = true
+jllm-engine.workspace = true
+jllm-media.workspace = true

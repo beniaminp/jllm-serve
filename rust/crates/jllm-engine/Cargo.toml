@@ -1,0 +1,16 @@
+[package]
+name = "jllm-engine"
+description = "sampling, constraints, Engine, slots, scheduler, speculation, model loader"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+jllm-base.workspace = true
+jllm-formats.workspace = true
+jllm-tokenizer.workspace = true
+jllm-kv.workspace = true
+jllm-model.workspace = true
+jllm-cpu.workspace = true
+jllm-metal.workspace = true

@@ -1,0 +1,14 @@
+[package]
+name = "jllm-metal"
+description = "Metal device (shim or emulator), kernels and the Metal backends"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+jllm-base.workspace = true
+jllm-formats.workspace = true
+jllm-kv.workspace = true
+jllm-model.workspace = true
+jllm-cpu.workspace = true

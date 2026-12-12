@@ -1,0 +1,45 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/jllm-base",
+    "crates/jllm-formats",
+    "crates/jllm-tokenizer",
+    "crates/jllm-kv",
+    "crates/jllm-model",
+    "crates/jllm-cpu",
+    "crates/jllm-metal",
+    "crates/jllm-engine",
+    "crates/jllm-media",
+    "crates/jllm-server",
+    "crates/jllm-cli",
+    "xtask",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.97"
+license = "MIT"
+
+[workspace.dependencies]
+jllm-base = { path = "crates/jllm-base" }
+jllm-formats = { path = "crates/jllm-formats" }
+jllm-tokenizer = { path = "crates/jllm-tokenizer" }
+jllm-kv = { path = "crates/jllm-kv" }
+jllm-model = { path = "crates/jllm-model" }
+jllm-cpu = { path = "crates/jllm-cpu" }
+jllm-metal = { path = "crates/jllm-metal" }
+jllm-engine = { path = "crates/jllm-engine" }
+jllm-media = { path = "crates/jllm-media" }
+jllm-server = { path = "crates/jllm-server" }
+
+[profile.release]
+debug = 1
+codegen-units = 1
+lto = "thin"
+
+# tests of numeric code are too slow unoptimized
+[profile.dev.package."*"]
+opt-level = 2
+[profile.test]
+opt-level = 2

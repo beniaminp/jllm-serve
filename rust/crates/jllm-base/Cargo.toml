@@ -1,0 +1,9 @@
+[package]
+name = "jllm-base"
+description = "JSON, layered settings, errors: the bottom of the workspace"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]

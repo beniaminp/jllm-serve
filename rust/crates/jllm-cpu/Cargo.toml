@@ -1,0 +1,13 @@
+[package]
+name = "jllm-cpu"
+description = "CPU kernels, thread pool, KV caches and the CPU backends"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+jllm-base.workspace = true
+jllm-formats.workspace = true
+jllm-kv.workspace = true
+jllm-model.workspace = true

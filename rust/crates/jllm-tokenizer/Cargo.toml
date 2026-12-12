@@ -1,0 +1,11 @@
+[package]
+name = "jllm-tokenizer"
+description = "BPE / SentencePiece tokenizers, GGUF vocabularies, chat templates"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+jllm-base.workspace = true
+jllm-formats.workspace = true

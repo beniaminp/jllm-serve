@@ -1,0 +1,13 @@
+# How the Rust port works — a guided tour
+
+These documents explain the Rust code in `rust/`, the same way [`../../docs`](../../docs/README.md) explains the
+Java code: in plain words first (🧸), then how it works exactly (📐: formulas, data layouts, a worked example),
+why the design is what it is, how it is checked against the Java engine and against llama.cpp, and what is not
+done. They assume you have read the matching Java chapter or are willing to follow its link; they do not repeat
+the math, they say what is different in Rust and why.
+
+| # | Document | What you will learn |
+|---|---|---|
+
+The plan the port follows is [docs/30](../../docs/30-rust-rewrite.md); the status of every work package is in
+[`../PORTING.md`](../PORTING.md).

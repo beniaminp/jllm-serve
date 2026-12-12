@@ -1,0 +1,20 @@
+[package]
+name = "jllm-cli"
+description = "the jllm binary"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "jllm"
+path = "src/main.rs"
+
+[dependencies]
+jllm-base.workspace = true
+jllm-formats.workspace = true
+jllm-tokenizer.workspace = true
+jllm-model.workspace = true
+jllm-cpu.workspace = true
+jllm-engine.workspace = true
+jllm-server.workspace = true
