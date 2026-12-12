@@ -6,3 +6,4 @@ started, ◐ in progress, ☑ done (its acceptance checks pass in `cargo test`),
 
 | ID | Contents | Status | Rust location | Checked against | Notes |
 |---|---|---|---|---|---|
+| P0 | Oracles and fixtures: numpy/gguf reference forward pass, Qwen3-0.6B GGUF downloads, golden data, tiny GGUF fixtures | ☑ | `xtask/`, `fixtures/` | gguf + numpy | no llama.cpp or Java oracle yet (blocked); no tiny K/IQ fixtures (gguf cannot quantize them) |

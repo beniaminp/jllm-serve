@@ -8,6 +8,7 @@ the math, they say what is different in Rust and why.
 
 | # | Document | What you will learn |
 |---|---|---|
+| 00 | [Oracles and fixtures](00-oracles-and-fixtures.md) | the numpy/gguf reference, the downloaded models, the golden files and how to regenerate them |
 
 The plan the port follows is [docs/30](../../docs/30-rust-rewrite.md); the status of every work package is in
 [`../PORTING.md`](../PORTING.md).

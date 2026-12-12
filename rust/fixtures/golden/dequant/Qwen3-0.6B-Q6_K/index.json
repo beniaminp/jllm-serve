@@ -1,0 +1,32 @@
+{
+ "token_embd.weight": {
+  "type": "Q6_K",
+  "ne": [
+   1024,
+   151936
+  ],
+  "rows": 4,
+  "row_len": 1024,
+  "file": "token_embd.weight.f32"
+ },
+ "blk.0.attn_k.weight": {
+  "type": "Q6_K",
+  "ne": [
+   1024,
+   1024
+  ],
+  "rows": 4,
+  "row_len": 1024,
+  "file": "blk.0.attn_k.weight.f32"
+ },
+ "blk.0.attn_output.weight": {
+  "type": "Q6_K",
+  "ne": [
+   2048,
+   1024
+  ],
+  "rows": 4,
+  "row_len": 2048,
+  "file": "blk.0.attn_output.weight.f32"
+ }
+}
