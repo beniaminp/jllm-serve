@@ -12,6 +12,7 @@ the math, they say what is different in Rust and why.
 | 01 | [Base crate: JSON, settings, errors](01-base-json-settings.md) | the Java-exact JSON writer, `Double.toString`, `.properties` parsing, layered raw settings |
 | 02 | [Formats: ggml block types, GGUF, safetensors](02-formats.md) | block layouts and dequantizers, the QTensor page layout, the GGUF and safetensors readers, and how each is checked bit for bit |
 | 03 | [Tokenizer](03-tokenizer.md) | Java-exact BPE / Unigram / WordPiece, GGUF vocabularies, the 20 chat templates, the prompt cache, and how they are checked against Java and Hugging Face |
+| 05 | [CPU kernels](05-cpu-kernels.md) | thread pool, int8 dot products at every SIMD level for 15 block types, float kernels, `CpuMatmul`, speed in GB/s |
 
 The plan the port follows is [docs/30](../../docs/30-rust-rewrite.md); the status of every work package is in
 [`../PORTING.md`](../PORTING.md).
