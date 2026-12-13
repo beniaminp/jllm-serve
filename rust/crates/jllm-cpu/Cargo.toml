@@ -6,10 +6,12 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 
-# jllm-kv / jllm-model are added back by the packages that need them (C4 KV caches, C6 CpuBackend). C1-C3 (thread
-# pool, int8 kernels, float kernels, matmul) only need the block types of jllm-formats.
+# jllm-kv is here since C4 (KvDtype, KvQ4, KvStorage); jllm-model is added by C6 (CpuBackend).
 [dependencies]
 jllm-base.workspace = true
 jllm-formats.workspace = true
+jllm-kv.workspace = true
 gemm = "0.19"
+memmap2 = "0.9.12"
+tempfile = "3"
 

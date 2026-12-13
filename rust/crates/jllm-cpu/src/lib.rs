@@ -7,7 +7,8 @@
 //!   `Int8Kernels`, `GgufInt8Kernels`, `KQuantKernels` (scalar, AVX2, AVX-VNNI, AVX-512 VNNI, NEON, dotprod).
 //! * [`vector`], [`gguf_float`], [`matmul`]: `VectorKernels`, `GgufKernels`, `Q2KKernels`, `Q6KKernels`, `CpuMatmul`.
 //!
-//! The backends (`CpuBackend`, ...) and the KV caches are later packages and are not here yet.
+//! Package C4: [`kv`] (port of `KvCache`, `KvQ4Sim`, `CpuKvStorage`; chapter `rust/docs/10-cpu-kv-cache.md`). The backends
+//! (`CpuBackend`, ...) and the paged cache (`PagedKv`, C5) are later packages and are not here yet.
 
 // The kernels keep the loops of the C / Java code (`for j in 0..16`) so each line can be compared with its original; the
 // kernel entry points are `unsafe fn` only to share a function-pointer type, their contract is in `int8/mod.rs`.
@@ -18,6 +19,7 @@ pub mod act;
 pub mod dense;
 pub mod gguf_float;
 pub mod int8;
+pub mod kv;
 pub mod level;
 pub mod matmul;
 pub mod pool;
