@@ -14,3 +14,4 @@ jllm-kv.workspace = true
 jllm-model.workspace = true
 jllm-cpu.workspace = true
 jllm-metal.workspace = true
+indexmap = "2.15.0"
