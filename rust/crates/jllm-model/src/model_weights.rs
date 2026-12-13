@@ -9,8 +9,8 @@
 //! the tensors are `Arc`-backed [`jllm_formats::Bytes`] that keep their mapping alive by themselves, so the owner is only
 //! kept to give a loader a place to hang what else must live as long as the weights (a GGUF's requantized buffers).
 //!
-//! `ModelWeights.load` converts a missing cache with `ModelConverter` (package M4, not ported yet); that call goes
-//! through the [`Converter`] trait, so M4 plugs in without changing this file.
+//! `ModelWeights.load` converts a missing cache with `ModelConverter` ([`crate::model_converter::ModelConverter`], package
+//! M4); that call goes through the [`Converter`] trait.
 #![forbid(unsafe_code)]
 
 use crate::arch::Architecture;
@@ -34,7 +34,7 @@ pub trait Converter {
     fn convert(&self, dir: &Path, arch: &Architecture, quant: QType, head: QType, shards: &dyn ShardProvider, identity: Option<&str>) -> Result<()>;
 }
 
-/// The converter of a build that does not have `ModelConverter` yet: it refuses, naming the work package.
+/// A converter that always refuses (for tests and read-only tools that must never convert), naming the work package.
 pub struct NoConverter;
 
 impl Converter for NoConverter {

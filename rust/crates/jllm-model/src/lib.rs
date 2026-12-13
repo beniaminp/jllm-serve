@@ -5,6 +5,7 @@
 //! * M1, what a checkpoint computes: [`arch`] (`Architecture`, `Core`), [`families`] (the 22 `model_type` parsers),
 //!   [`hybrid`], [`mamba`], [`qwen3next`], [`layer_spec`], [`attention`], [`mlp`], [`scaling`], [`rope`],
 //!   [`gemma_math`], [`cfg`] and [`jfmt`] (config reading and Java number formatting for the canonical description).
+//! * M4, the converter: [`model_converter`] (`ModelConverter`), [`fp8_quant`], [`mlx_quant`] (rust/docs/13-converter.md).
 //! * M3, where the weights come from: [`quant_file`] (the cache file), [`shard_provider`], [`model_weights`].
 //! * G1 ([`gguf`]) and H1 ([`hub`]) are in `rust/docs/08-weights-gguf-hub.md`.
 //! * M2, how the passes are shaped: [`weights`] (`LayerWeights` and the tensors of a layer), [`deepseek_router`],
@@ -20,6 +21,7 @@ pub mod cfg;
 pub mod decoder;
 pub mod deepseek_router;
 pub mod families;
+pub mod fp8_quant;
 pub mod gemma_math;
 pub mod gguf;
 pub mod hub;
@@ -28,6 +30,8 @@ pub mod jfmt;
 pub mod layer_spec;
 pub mod mamba;
 pub mod mlp;
+pub mod mlx_quant;
+pub mod model_converter;
 pub mod model_weights;
 pub mod mtp_feeder;
 pub mod quant_file;
