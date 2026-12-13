@@ -15,6 +15,7 @@ the math, they say what is different in Rust and why.
 | 05 | [CPU kernels](05-cpu-kernels.md) | thread pool, int8 dot products at every SIMD level for 15 block types, float kernels, `CpuMatmul`, speed in GB/s |
 | 04 | [Model architecture](04-model-architecture.md) | config.json to Architecture (22 families), layer vocabulary and RoPE, the weight records, the Model / SlotState split of the Backend trait with all 36 methods mapped, the KV dtypes |
 | 06 | [Sampling and constrained decoding](06-sampling.md) | `SplittableRandom`, the Java-exact sampler and verify, byte-automaton constraints with trie masks, JSON schemas, tool calls |
+| 07 | [Metal device](07-metal-device.md) | the `jm_*` GpuDevice seam (Metal / emulator), parameter structs, kernel writers, decode replay, emulator tests |
 
 The plan the port follows is [docs/30](../../docs/30-rust-rewrite.md); the status of every work package is in
 [`../PORTING.md`](../PORTING.md).

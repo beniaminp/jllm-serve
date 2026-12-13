@@ -1,0 +1,97 @@
+//! Twin of `MetalParamsTest.java`: the Rust parameter structs and constants against `kernels.metal`. No GPU needed.
+
+use jllm_metal::constants;
+use jllm_metal::params::KernelParams;
+use jllm_metal::shader::{KERNELS, java_string_hash, with_defines};
+use std::collections::BTreeMap;
+
+/// struct name -> [(kind, field name)] of every `struct X { int a; float b; };` of the shader (comments stripped).
+fn shader_structs(src: &str) -> BTreeMap<String, Vec<(char, String)>> {
+    let stripped: String = src.lines().map(|l| l.split("//").next().unwrap_or("")).collect::<Vec<_>>().join("\n");
+    let mut out = BTreeMap::new();
+    let mut rest = stripped.as_str();
+    while let Some(i) = rest.find("struct ") {
+        let after = &rest[i + 7..];
+        let Some(open) = after.find('{') else { break };
+        let head = after[..open].trim();
+        let Some(close) = after.find('}') else { break };
+        // only plain `struct Name {` blocks (not `struct Name;` forward declarations or templates)
+        if !head.is_empty() && head.chars().all(|c| c.is_alphanumeric() || c == '_') {
+            let mut fields = Vec::new();
+            for line in after[open + 1..close].split(';') {
+                let t = line.trim();
+                if t.is_empty() {
+                    continue;
+                }
+                let mut w = t.split_whitespace();
+                let (ty, name) = (w.next().unwrap(), w.next().unwrap_or(""));
+                match ty {
+                    "int" => fields.push(('i', name.to_string())),
+                    "float" => fields.push(('f', name.to_string())),
+                    _ => panic!("struct {head}: unexpected member '{t}' (only int / float fields can be written)"),
+                }
+            }
+            out.insert(head.to_string(), fields);
+        }
+        rest = &after[close + 1..];
+    }
+    out
+}
+
+fn norm(n: &str) -> String {
+    n.replace('_', "").to_lowercase()
+}
+
+#[test]
+fn parameter_structs_match_kernels_metal() {
+    let mut shader = shader_structs(KERNELS);
+    let mut problems = Vec::new();
+    for p in KernelParams::ALL {
+        let Some(fields) = shader.remove(p.struct_name()) else {
+            problems.push(format!("{:?}: struct {} is not in kernels.metal", p, p.struct_name()));
+            continue;
+        };
+        let kinds: String = fields.iter().map(|f| f.0).collect();
+        if kinds != p.kinds() {
+            problems.push(format!("{}: Rust layout {} vs shader {}", p.struct_name(), p.kinds(), kinds));
+        }
+        if p.bytes() != fields.len() * 4 {
+            problems.push(format!("{}: {} bytes vs {} fields", p.struct_name(), p.bytes(), fields.len()));
+        }
+        let names: Vec<String> = p.fields().iter().map(|n| norm(n)).collect();
+        let snames: Vec<String> = fields.iter().map(|f| norm(&f.1)).collect();
+        if names != snames {
+            problems.push(format!("{}: field names {:?} vs shader {:?}", p.struct_name(), names, snames));
+        }
+    }
+    for orphan in shader.keys() {
+        problems.push(format!("struct {orphan} has no Rust layout"));
+    }
+    assert!(problems.is_empty(), "kernels.metal and the Rust structs disagree:\n  {}", problems.join("\n  "));
+    assert_eq!(KernelParams::ALL.len(), 43);
+}
+
+#[test]
+fn mirrored_constants_match_kernels_metal() {
+    let mut defines = BTreeMap::new();
+    for line in KERNELS.lines() {
+        if let Some(r) = line.strip_prefix("#define ") {
+            let mut w = r.split_whitespace();
+            if let (Some(n), Some(v)) = (w.next(), w.next())
+                && let Ok(x) = v.trim_end_matches('f').parse::<f64>() {
+                    defines.insert(n.to_string(), x);
+                }
+        }
+    }
+    for (name, value) in constants::mirrored() {
+        assert_eq!(defines.get(name).copied(), Some(value), "constant {name}");
+    }
+}
+
+#[test]
+fn define_prefix_and_java_hash() {
+    assert_eq!(with_defines("", "x"), "x");
+    assert_eq!(with_defines("#define A 1\n", "x"), "#define A 1\n#line 1\nx");
+    // String.hashCode of "hello" in Java
+    assert_eq!(java_string_hash("hello"), 99162322);
+}

@@ -5,10 +5,17 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
+build = "build.rs"
 
+# jllm-model / jllm-kv / jllm-cpu are added back by the packages that need them (X3 MetalBackend). X1 / X2 / X7 only
+# need the block types of jllm-formats (and jllm-cpu as a test oracle).
 [dependencies]
 jllm-base.workspace = true
 jllm-formats.workspace = true
-jllm-kv.workspace = true
-jllm-model.workspace = true
+libloading = "0.8"
+
+[build-dependencies]
+cc = "1"
+
+[dev-dependencies]
 jllm-cpu.workspace = true
