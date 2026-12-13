@@ -1,0 +1,1 @@
+ERROR IllegalArgumentException: unsupported rope_scaling type 'dynamic' (supported: default, linear, llama3, longrope, yarn)

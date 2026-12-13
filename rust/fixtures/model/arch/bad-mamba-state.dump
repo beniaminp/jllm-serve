@@ -1,0 +1,1 @@
+ERROR IllegalArgumentException: invalid mamba config: state_size=100 (1..64), conv_kernel=4 (1..8), d_inner=128, time_step_rank=4

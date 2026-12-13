@@ -1,0 +1,6 @@
+{
+ "model_type": "nemotron_h",
+ "hidden_size": 64,
+ "vocab_size": 10,
+ "num_attention_heads": 4
+}

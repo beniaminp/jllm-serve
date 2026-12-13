@@ -1,0 +1,11 @@
+{
+ "architectures": [
+  "Qwen3ForCausalLM"
+ ],
+ "hidden_size": 64,
+ "intermediate_size": 128,
+ "num_attention_heads": 2,
+ "num_hidden_layers": 2,
+ "vocab_size": 64,
+ "head_dim": 32
+}

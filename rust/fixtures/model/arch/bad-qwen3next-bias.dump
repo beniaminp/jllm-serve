@@ -1,0 +1,1 @@
+ERROR IllegalArgumentException: qwen3_next with attention_bias=true is not supported

@@ -1,0 +1,1 @@
+ERROR IllegalArgumentException: config.json: num_hidden_layers does not match hybrid_override_pattern

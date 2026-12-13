@@ -1,1 +1,42 @@
-//! Architecture, model families, weights, the Backend trait, converter, hub downloader.
+//! Architecture, model families, layer and weight descriptions, the `Backend` trait.
+//!
+//! Work packages M1 and M2 of docs/30 §30.9.4:
+//!
+//! * M1, what a checkpoint computes: [`arch`] (`Architecture`, `Core`), [`families`] (the 22 `model_type` parsers),
+//!   [`hybrid`], [`mamba`], [`qwen3next`], [`layer_spec`], [`attention`], [`mlp`], [`scaling`], [`rope`],
+//!   [`gemma_math`], [`cfg`] and [`jfmt`] (config reading and Java number formatting for the canonical description).
+//! * M2, how the passes are shaped: [`weights`] (`LayerWeights` and the tensors of a layer), [`deepseek_router`],
+//!   [`mtp_feeder`], [`backend`] (the `Model` / `SlotState` split of docs/30 §30.4).
+//!
+//! See `rust/docs/04-model-architecture.md`.
+#![allow(clippy::too_many_arguments, clippy::type_complexity)]
+
+pub mod arch;
+pub mod attention;
+pub mod backend;
+pub mod cfg;
+pub mod decoder;
+pub mod deepseek_router;
+pub mod families;
+pub mod gemma_math;
+pub mod hybrid;
+pub mod jfmt;
+pub mod layer_spec;
+pub mod mamba;
+pub mod mlp;
+pub mod mtp_feeder;
+pub mod qwen3next;
+pub mod rope;
+pub mod scaling;
+pub mod weights;
+
+pub use arch::{Architecture, Core};
+pub use attention::{Attention, Gqa, Mla};
+pub use decoder::Decoder;
+pub use hybrid::HybridArch;
+pub use layer_spec::{LayerSpec, Norms};
+pub use mamba::MambaArch;
+pub use mlp::{Activation, Dense, ExpertSpec, Mlp, Moe, Router};
+pub use qwen3next::Qwen3NextArch;
+pub use rope::{Pairing, Rope, RopePositions, RopeTable};
+pub use scaling::Scaling;

@@ -1,0 +1,5 @@
+kind mamba
+core architecture=MambaForCausalLM modelType=mamba dim=768 layers=24 vocab=50280 normEps=f3727c5ac tied=true bos=-1 eos=[0] maxPos=1048576 embedScale=f3f800000 finalSoftcap=f00000000 normPlusOne=false
+description MambaForCausalLM dim=768 dInner=1536 layers=24 dState=16 dConv=4 dtRank=48 vocab=50280
+dState=16 dConv=4 dtRank=48 dInner=1536 convBias=true
+toString MambaForCausalLM dim=768 dInner=1536 layers=24 dState=16 dConv=4 dtRank=48 vocab=50280

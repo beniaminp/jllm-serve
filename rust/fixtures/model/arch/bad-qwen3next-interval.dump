@@ -1,0 +1,1 @@
+ERROR IllegalArgumentException: full_attention_interval must be positive, got 0

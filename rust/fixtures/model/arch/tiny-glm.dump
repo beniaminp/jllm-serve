@@ -1,0 +1,21 @@
+kind decoder
+core architecture=GlmForCausalLM modelType=glm dim=128 layers=2 vocab=1000 normEps=f3427c5ac tied=false bos=-1 eos=[998, 999] maxPos=512 embedScale=f3f800000 finalSoftcap=f00000000 normPlusOne=false
+description GlmForCausalLM dim=128 ffn=192 layers=2 heads=4/2 headDim=32 vocab=1000 theta=10000 bias rope=interleaved/16
+uniformShape=true maxMlpDim=192 anyMoe=false maxExperts=0 maxTopK=0 maxMoeDim=0
+tables 1
+table 0 uses=true rope dim=16 theta=d40c3880000000000 scaling=none pairing=INTERLEAVED mrope=[] mropeInterleaved=false activePairs=8
+  invfreq ctx=64 amp=d3ff0000000000000: 3ff0000000000000 3fd43d136248490f 3fb999999999999a 3fa030dc4ea03a72 3f847ae147ae147b 3f69e7c6e43390b6 3f50624dd2f1a9fc 3f34b96be9c2da2c
+  invfreq ctx=131072 amp=d3ff0000000000000: 3ff0000000000000 3fd43d136248490f 3fb999999999999a 3fa030dc4ea03a72 3f847ae147ae147b 3f69e7c6e43390b6 3f50624dd2f1a9fc 3f34b96be9c2da2c
+  cossin pos=0: 3f800000/00000000 3f800000/00000000 3f800000/00000000 3f800000/00000000 3f800000/00000000 3f800000/00000000 3f800000/00000000 3f800000/00000000
+  cossin pos=1: 3f0a5140/3f576aa4 3f734e6a/3e9f393e 3f7eb898/3dcc7576 3f7fdf3c/3d01815c 3f7ffcb9/3c23d657 3f7fffac/3b4f3e20 3f7ffff8/3a83126d 3f7fffff/39a5cb5f
+  cossin pos=2: bed51133/3f68c7b7 3f4e7bec/3f17541b 3f7ae5a5/3e4b6ff9 3f7f7cf9/3d8170c8 3f7ff2e5/3ca3d43e 3f7ffeb0/3bcf3ddd 3f7fffde/3b031269 3f7ffffd/3a25cb5f
+  cossin pos=3: bf7d7026/3e1081c3 3f152f57/3f5009c2 3f7490ef/3e974e6d 3f7ed94f/3dc1ffc1 3f7fe283/3cf5b920 3f7ffd0d/3c1b6e11 3f7fffb5/3b449b93 3f7ffff8/3a78b10d
+  cossin pos=4: bf275530/bf41bdcf 3e9a2eb1/3f741dde 3f6bcaa7/3ec761d7 3f7df469/3e012e88 3f7fcb94/3d23cbdb 3f7ffac2/3c4f3ccd 3f7fff7a/3b831258 3f7ffff3/3aa5cb5c
+  cossin pos=5: 3e913c2c/bf757c10 bc2972d4/3f7ffc7f 3f60a940/3ef57744 3f7cce81/3e213c1e 3f7fae19/3d4cb6f5 3f7ff7cf/3c818581 3f7fff2e/3ba3d6de 3f7fffeb/3acf3e31
+  cossin pos=6: 3f75cdb8/be8f0f8c bea43f6f/3f72784d 3f534932/3f108c69 3f7b67e3/3e41206f 3f7f8a12/3d759cd1 3f7ff434/3c9b6c46 3f7ffed2/3bc49b59 3f7fffe2/3af8b105
+  cossin pos=7: 3f40ffbd/3f283046 bf1974bb/3f4ce86f 3f43ccb3/3f24eb73 3f79c0ea/3e60d350 3f7f5f81/3d8f3e32 3f7feff2/3cb552a6 3f7ffe65/3be55fc7 3f7fffd7/3b1111ec
+  cossin pos=131070: bf6d0ed5/3ec14855 bf16b187/bf4ef2b1 3f76597f/3e8b40dd bf02568b/bf5c5609 bf4ae2b3/bf1c1eb9 3f7a596e/be55f605 3f23b927/bf44cd19 bf523aca/bf121497
+  cossin pos=131071: bf51675e/bf13430a be9dba56/bf738cbc 3f6e2af5/3ebbbedb bef69ce3/bf6058ce bf495071/bf1e241a 3f7a846a/be52cb13 3f23eb83/bf44a329 bf522ef6/bf12259c
+layer 0 gqa heads=4 kv=2 hd=32 window=0 rope=0 qkNorm=false bias=true outBias=false scale=f3e3504f3 softcap=f00000000 sinks=false chunk=0 l2=false tempFloor=0 tempScale=f00000000 kEqV=false vNorm=false qDim=128 kvDim=64 outDim=128 special=false first(0)=0 first(1000)=0 temp(10)=f3f800000 temp(100000)=f3f800000 forCtx(64)=true forCtx(4096)=0/0 mlp=dense(192,SILU,gated=true) norms=PRE ffnNorm=post_attention_layernorm postAttn=null postMlp=null post=false
+layer 1 gqa heads=4 kv=2 hd=32 window=0 rope=0 qkNorm=false bias=true outBias=false scale=f3e3504f3 softcap=f00000000 sinks=false chunk=0 l2=false tempFloor=0 tempScale=f00000000 kEqV=false vNorm=false qDim=128 kvDim=64 outDim=128 special=false first(0)=0 first(1000)=0 temp(10)=f3f800000 temp(100000)=f3f800000 forCtx(64)=true forCtx(4096)=0/0 mlp=dense(192,SILU,gated=true) norms=PRE ffnNorm=post_attention_layernorm postAttn=null postMlp=null post=false
+toString GlmForCausalLM dim=128 ffn=192 layers=2 heads=4/2 headDim=32 vocab=1000 theta=10000 bias rope=interleaved/16

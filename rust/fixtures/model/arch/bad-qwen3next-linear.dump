@@ -1,0 +1,1 @@
+ERROR IllegalArgumentException: invalid linear attention config: DeltaNet[keyHeads=3, valueHeads=4, keyDim=128, valueDim=128, convKernel=4, tiled=false] (value heads a multiple of key heads, conv kernel 1..8)

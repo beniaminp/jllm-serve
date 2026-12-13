@@ -1,0 +1,1 @@
+ERROR IllegalArgumentException: config.json: unsupported layer_types[1] = bogus (sliding_attention, full_attention)

@@ -1,0 +1,1 @@
+ERROR IllegalArgumentException: Gemma 4 with num_kv_shared_layers > 0 is not supported

@@ -1,0 +1,25 @@
+kind qwen3next
+core architecture=Qwen3NextForCausalLM modelType=qwen3_next dim=128 layers=4 vocab=1000 normEps=f358637bd tied=false bos=1 eos=[2] maxPos=512 embedScale=f3f800000 finalSoftcap=f00000000 normPlusOne=false
+description Qwen3NextForCausalLM dim=128 ffn=192 layers=4 heads=4/2 headDim=64 rotary=16 vocab=1000 theta=1000000 gdn(k=2x32 v=4x32 conv=4) kinds=lALA experts=2/8 moeDim=32 shared=64
+full=[false, true, false, true] fullLayers=2 linearLayers=2 anyMoe=true maxExperts=8 maxTopK=2 maxMoeDim=32 maxMlpDim=192
+kindIndex 0L 0F 1L 1F
+deltanet keyHeads=2 valueHeads=4 keyDim=32 valueDim=32 conv=4 tiled=false group=2 keyWidth=64 valueWidth=128 convDim=256 projDim=392 stateSize=4096 convStateSize=768 keyHeadOf(5)=2 keyHeadOf(dn.valueHeads-1)=1
+attention gqa heads=4 kv=2 hd=64 window=0 rope=0 qkNorm=true bias=false outBias=false scale=f3e000000 softcap=f00000000 sinks=false chunk=0 l2=false tempFloor=0 tempScale=f00000000 kEqV=false vNorm=false qDim=256 kvDim=128 outDim=256 special=false first(0)=0 first(1000)=0 temp(10)=f3f800000 temp(100000)=f3f800000 forCtx(64)=true forCtx(4096)=0/0
+rope dim=16 theta=d412e848000000000 scaling=none pairing=HALF mrope=[] mropeInterleaved=false activePairs=8
+  invfreq ctx=64 amp=d3ff0000000000000: 3ff0000000000000 3fc6c310e3769f3e 3fa030dc4ea03a72 3f77089380241edf 3f50624dd2f1a9fc 3f274eea61c12623 3f009456549be1bd 3ed7961810874a9f
+  invfreq ctx=131072 amp=d3ff0000000000000: 3ff0000000000000 3fc6c310e3769f3e 3fa030dc4ea03a72 3f77089380241edf 3f50624dd2f1a9fc 3f274eea61c12623 3f009456549be1bd 3ed7961810874a9f
+  cossin pos=0: 3f800000/00000000 3f800000/00000000 3f800000/00000000 3f800000/00000000 3f800000/00000000 3f800000/00000000 3f800000/00000000 3f800000/00000000
+  cossin pos=1: 3f0a5140/3f576aa4 3f7bf683/3e35233a 3f7fdf3c/3d01815c 3f7ffef7/3bb8445c 3f7ffff8/3a83126d 3f800000/393a7753 3f800000/3804a2b3 3f800000/36bcb0c1
+  cossin pos=2: bed51133/3f68c7b7 3f6ffaa5/3eb247f6 3f7f7cf9/3d8170c8 3f7ffbdb/3c38439d 3f7fffde/3b031269 3f7fffff/39ba7753 3f800000/3884a2b3 3f800000/373cb0c1
+  cossin pos=3: bf7d7026/3e1081c3 3f5c6d29/3f022f6d 3f7ed94f/3dc1ffc1 3f7ff6ad/3c8a31c7 3f7fffb5/3b449b93 3f7ffffe/3a0bd97e 3f800000/38c6f40c 3f800000/378d8490
+  cossin pos=4: bf275530/bf41bdcf 3f41ebed/3f271fbc 3f7df469/3e012e88 3f7fef6c/3cb840a2 3f7fff7a/3b831258 3f7ffffc/3a3a7752 3f800000/3904a2b3 3f800000/37bcb0c1
+  cossin pos=5: 3e913c2c/bf757c10 3f214cf1/3f46caab 3f7cce81/3e213c1e 3f7fe619/3ce64dfe 3f7fff2e/3ba3d6de 3f7ffff9/3a691526 3f800000/3925cb5f 3f800000/37ebdcf1
+  cossin pos=6: 3f75cdb8/be8f0f8c 3ef72f34/3f603089 3f7b67e3/3e41206f 3f7fdab3/3d0a2cbf 3f7ffed2/3bc49b59 3f7ffff6/3a8bd97d 3f800000/3946f40c 3f800000/380d8490
+  cossin pos=7: 3f40ffbd/3f283046 3ea3f8b9/3f728444 3f79c0ea/3e60d350 3f7fcd3b/3d213160 3f7ffe65/3be55fc7 3f7ffff3/3aa32866 3f800000/39681cb9 3f800000/38251aa8
+  cossin pos=131070: bf6d0ed5/3ec14855 bf687227/bed68596 bf02568b/bf5c5609 beb311a0/3f6fd519 3f23b927/bf44cd19 be80ac1d/bf77c8ad bf09a058/bf57dbd6 3f3d8df3/3f2c0fb2
+  cossin pos=131071: bf51675e/bf13430a bf51ce82/bf12aff2 bef69ce3/bf6058ce beb5c36b/3f6f533c 3f23eb83/bf44a329 be80958d/bf77cb9b bf099e99/bf57dcf3 3f3d8db4/3f2c0ff8
+mlp 0 dense(192,SILU,gated=true)
+mlp 1 moe(experts=8,topK=2,moeDim=32,normTopK=true,router=softmax,shared=dense(64,SILU,gated=true),spec=(f00000000,f00000000,false,false,false,clamped=false,special=false))
+mlp 2 moe(experts=8,topK=2,moeDim=32,normTopK=true,router=softmax,shared=dense(64,SILU,gated=true),spec=(f00000000,f00000000,false,false,false,clamped=false,special=false))
+mlp 3 moe(experts=8,topK=2,moeDim=32,normTopK=true,router=softmax,shared=dense(64,SILU,gated=true),spec=(f00000000,f00000000,false,false,false,clamped=false,special=false))
+toString Qwen3NextForCausalLM dim=128 ffn=192 layers=4 heads=4/2 headDim=64 rotary=16 vocab=1000 theta=1000000 gdn(k=2x32 v=4x32 conv=4) kinds=lALA experts=2/8 moeDim=32 shared=64

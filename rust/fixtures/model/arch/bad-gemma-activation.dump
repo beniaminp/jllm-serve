@@ -1,0 +1,1 @@
+ERROR IllegalArgumentException: unsupported hidden_activation 'silu': Gemma needs gelu_pytorch_tanh

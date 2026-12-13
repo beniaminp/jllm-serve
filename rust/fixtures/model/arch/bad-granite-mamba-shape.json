@@ -1,0 +1,14 @@
+{
+ "model_type": "granitemoehybrid",
+ "hidden_size": 64,
+ "num_hidden_layers": 2,
+ "vocab_size": 10,
+ "num_attention_heads": 4,
+ "layer_types": [
+  "mamba",
+  "mamba"
+ ],
+ "mamba_n_heads": 3,
+ "mamba_d_head": 7,
+ "num_local_experts": 0
+}

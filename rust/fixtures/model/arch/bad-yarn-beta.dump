@@ -1,0 +1,1 @@
+ERROR IllegalArgumentException: invalid yarn rope_scaling: {type=yarn, factor=4.0, beta_fast=1.0, beta_slow=2.0, original_max_position_embeddings=64}

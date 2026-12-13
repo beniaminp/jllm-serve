@@ -1,0 +1,9 @@
+{
+ "model_type": "qwen3_next",
+ "hidden_size": 64,
+ "num_hidden_layers": 2,
+ "vocab_size": 10,
+ "num_attention_heads": 4,
+ "linear_num_key_heads": 3,
+ "linear_num_value_heads": 4
+}

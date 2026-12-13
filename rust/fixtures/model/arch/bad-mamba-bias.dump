@@ -1,0 +1,1 @@
+ERROR IllegalArgumentException: mamba models with in_proj/out_proj biases (use_bias=true) are not supported; no released checkpoint uses them

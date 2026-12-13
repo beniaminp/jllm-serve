@@ -1,0 +1,12 @@
+{
+ "model_type": "llama4_text",
+ "hidden_size": 64,
+ "num_hidden_layers": 3,
+ "vocab_size": 10,
+ "num_attention_heads": 4,
+ "intermediate_size": 8,
+ "intermediate_size_mlp": 8,
+ "no_rope_layers": [
+  1
+ ]
+}

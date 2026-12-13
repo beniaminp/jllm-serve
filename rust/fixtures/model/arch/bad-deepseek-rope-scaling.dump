@@ -1,0 +1,1 @@
+ERROR IllegalArgumentException: unsupported DeepSeek rope_scaling type 'linear' (supported: yarn, none)

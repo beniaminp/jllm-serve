@@ -1,0 +1,19 @@
+{
+ "model_type": "phi3",
+ "hidden_size": 64,
+ "num_hidden_layers": 2,
+ "vocab_size": 10,
+ "num_attention_heads": 4,
+ "intermediate_size": 8,
+ "rope_scaling": {
+  "type": "longrope",
+  "short_factor": [
+   1.0,
+   2.0
+  ],
+  "long_factor": [
+   1.0,
+   2.0
+  ]
+ }
+}

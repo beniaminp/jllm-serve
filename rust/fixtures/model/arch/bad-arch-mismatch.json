@@ -1,0 +1,7 @@
+{
+ "model_type": "llama",
+ "architectures": [
+  "MistralForCausalLM"
+ ],
+ "hidden_size": 8
+}

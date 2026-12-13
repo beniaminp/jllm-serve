@@ -1,0 +1,12 @@
+{
+ "architectures": [
+  "MambaForCausalLM"
+ ],
+ "hidden_size": 100,
+ "model_type": "mamba",
+ "num_hidden_layers": 2,
+ "time_step_rank": "auto",
+ "vocab_size": 50,
+ "tie_word_embeddings": false,
+ "intermediate_size": 300
+}

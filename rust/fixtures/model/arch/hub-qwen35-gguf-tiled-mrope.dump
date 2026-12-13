@@ -1,0 +1,29 @@
+kind qwen3next
+core architecture=Qwen3NextForCausalLM modelType=qwen3_5 dim=1024 layers=8 vocab=1000 normEps=f358637bd tied=false bos=-1 eos=[] maxPos=32768 embedScale=f3f800000 finalSoftcap=f00000000 normPlusOne=false
+description Qwen3NextForCausalLM dim=1024 ffn=3584 layers=8 heads=8/2 headDim=128 rotary=32 vocab=1000 theta=10000000 gdn(k=8x64 v=16x64 conv=4 tiled) kinds=lllallla
+full=[false, false, false, true, false, false, false, true] fullLayers=2 linearLayers=6 anyMoe=false maxExperts=0 maxTopK=0 maxMoeDim=0 maxMlpDim=3584
+kindIndex 0L 1L 2L 0F 3L 4L 5L 1F
+deltanet keyHeads=8 valueHeads=16 keyDim=64 valueDim=64 conv=4 tiled=true group=2 keyWidth=512 valueWidth=1024 convDim=2048 projDim=3104 stateSize=65536 convStateSize=6144 keyHeadOf(5)=5 keyHeadOf(dn.valueHeads-1)=7
+attention gqa heads=8 kv=2 hd=128 window=0 rope=0 qkNorm=true bias=false outBias=false scale=f3db504f3 softcap=f00000000 sinks=false chunk=0 l2=false tempFloor=0 tempScale=f00000000 kEqV=false vNorm=false qDim=1024 kvDim=256 outDim=1024 special=false first(0)=0 first(1000)=0 temp(10)=f3f800000 temp(100000)=f3f800000 forCtx(64)=true forCtx(4096)=0/0
+rope dim=32 theta=d416312d000000000 scaling=none pairing=HALF mrope=[6, 5, 5] mropeInterleaved=true activePairs=16
+  invfreq ctx=64 amp=d3ff0000000000000: 3ff0000000000000 3fd75f034d79e964 3fc111aedafb9a9d 3fa8eec7def5d56c 3f9235a71c5ee5cc 3f7a99428b3d26b4 3f636d219065ac0b 3f4c603c39630446 3f34b96be9c2da2c 3f1e459c57e28a47 3f061bea27213860 3ef025b57369650c 3ed7961810874a9f 3ec139e9527f964e 3ea9298ace36f12e 3e926091b11c8665
+  invfreq ctx=131072 amp=d3ff0000000000000: 3ff0000000000000 3fd75f034d79e964 3fc111aedafb9a9d 3fa8eec7def5d56c 3f9235a71c5ee5cc 3f7a99428b3d26b4 3f636d219065ac0b 3f4c603c39630446 3f34b96be9c2da2c 3f1e459c57e28a47 3f061bea27213860 3ef025b57369650c 3ed7961810874a9f 3ec139e9527f964e 3ea9298ace36f12e 3e926091b11c8665
+  cossin pos=0: 3f800000/00000000 3f800000/00000000 3f800000/00000000 3f800000/00000000 3f800000/00000000 3f800000/00000000 3f800000/00000000 3f800000/00000000 3f800000/00000000 3f800000/00000000 3f800000/00000000 3f800000/00000000 3f800000/00000000 3f800000/00000000 3f800000/00000000 3f800000/00000000
+  cossin pos=1: 3f0a5140/3f576aa4 3f6f1ea9/3eb6d760 3f7dba28/3e0825f3 3f7fb24f/3d476211 3f7ff5a3/3c91ab42 3f7ffe9e/3bd4c9b2 3f7fffd1/3b1b6903 3f7ffffa/3a6301e0 3f7fffff/39a5cb5f 3f800000/38f22ce3 3f800000/3830df51 3f800000/37812dac 3f800000/36bcb0c1 3f800000/3609cf4b 3f800000/35494c56 3f800000/3493048e
+  cossin pos=2: bed51133/3f68c7b7 3f3eb487/3f2ac8f9 3f76f2f5/3e86f082 3f7ec96d/3dc7258f 3f7fd68e/3d11a55c 3f7ffa79/3c54c88c 3f7fff43/3b9b68e6 3f7fffe7/3ae301da 3f7ffffd/3a25cb5f 3f800000/39722ce3 3f800000/38b0df51 3f800000/38012dac 3f800000/373cb0c1 3f800000/3689cf4b 3f800000/35c94c56 3f800000/3513048e
+  cossin pos=3: bf7d7026/3e1081c3 3eea4832/3f63a07a 3f6bc937/3ec768a7 3f7d45e5/3e15109b 3f7fa2c3/3d5a694d 3f7ff390/3c9f94fa 3f7ffe57/3be91d12 3f7fffc7/3b2a415d 3f7ffff8/3a78b10d 3f7fffff/39b5a1aa 3f800000/3904a77d 3f800000/3841c481 3f800000/378d8490 3f800000/36ceb6f0 3f800000/3616f941 3f800000/355c86d4
+  cossin pos=4: bf275530/bf41bdcf 3de10776/3f7e7330 3f5c6fab/3f022b2d 3f7b28a5/3e4633f5 3f7f5a47/3d918dc8 3f7fe9e4/3cd4c3f4 3f7ffd0d/3c1b6874 3f7fff9b/3b6301c4 3f7ffff3/3aa5cb5c 3f7ffffe/39f22ce2 3f800000/3930df51 3f800000/38812dac 3f800000/37bcb0c1 3f800000/3709cf4b 3f800000/36494c56 3f800000/3593048e
+  cossin pos=5: 3e913c2c/bf757c10 be812fbc/3f77b78e 3f492c19/3f1e5254 3f7872f3/3e76df02 3f7efd1e/3db5db21 3f7fdd75/3d04f851 3f7ffb65/3c424225 3f7fff63/3b8de110 3f7fffeb/3acf3e31 3f7ffffd/3a175c0d 3f800000/395d1725 3f800000/38a17916 3f800000/37ebdcf1 3f800000/372c431d 3f800000/367b9f6c 3f800000/35b7c5b1
+  cossin pos=6: 3f75cdb8/be8f0f8c bf14cbf8/3f5050e0 3f325611/3f37a9cd 3f752675/3e937a1c 3f7e8b51/3dda19c1 3f7fce43/3d1f8d39 3f7ff95e/3c691b8f 3f7fff1e/3baa4137 3f7fffe2/3af8b105 3f7ffffc/3a35a1a9 3f7fffff/3984a77d 3f800000/38c1c481 3f800000/380d8490 3f800000/374eb6f0 3f800000/3696f941 3f800000/35dc86d4
+  cossin pos=7: 3f40ffbd/3f283046 bf5560a0/3f0d715c 3f185561/3f4dbe68 3f71452c/3eab2b35 3f7e04e9/3dfe46ba 3f7fbc4d/3d3a2068 3f7ff6f9/3c87fa52 3f7ffecc/3bc6a156 3f7fffd7/3b1111ec 3f7ffffb/3a53e745 3f7fffff/399ac367 3f800000/38e20fec 3f800000/38251aa8 3f800000/37712ac3 3f800000/36b022cc 3f800000/3600a3fc
+  cossin pos=131070: bf6d0ed5/3ec14855 beb5544f/bf6f684d 3e5a2697/bf7a1f8d 3f0326fb/bf5bda37 3f76a979/be890603 bf796d31/3e668fac bf7acf24/3e4d2a14 3f6b5467/3ec98da4 bf523aca/bf121497 bf57379d/3f0aa099 3f3a42a7/bf2f9f39 bedd96a7/3f66c85c 3f3d8df3/3f2c0fb2 3f76c86e/3e882655 3f7ec3b2/3dc8f89f 3f7fd5ca/3d12fbe6
+  cossin pos=131071: bf51675e/bf13430a 3b4f1211/bf7fffac 3eae9e4e/bf70a6c3 3f0db2dc/bf553526 3f77d75d/be803ac7 bf79cbab/3e6013d5 bf7aee19/3e4ac8e5 3f6b3e0a/3ec9f5f6 bf522ef6/bf12259c bf573bb6/3f0a9a3c 3f3a448d/bf2f9d37 bedd9879/3f66c7ec 3f3d8db4/3f2c0ff8 3f76c865/3e882698 3f7ec3b1/3dc8f903 3f7fd5ca/3d12fc2f
+mlp 0 dense(3584,SILU,gated=true)
+mlp 1 dense(3584,SILU,gated=true)
+mlp 2 dense(3584,SILU,gated=true)
+mlp 3 dense(3584,SILU,gated=true)
+mlp 4 dense(3584,SILU,gated=true)
+mlp 5 dense(3584,SILU,gated=true)
+mlp 6 dense(3584,SILU,gated=true)
+mlp 7 dense(3584,SILU,gated=true)
+toString Qwen3NextForCausalLM dim=1024 ffn=3584 layers=8 heads=8/2 headDim=128 rotary=32 vocab=1000 theta=10000000 gdn(k=8x64 v=16x64 conv=4 tiled) kinds=lllallla

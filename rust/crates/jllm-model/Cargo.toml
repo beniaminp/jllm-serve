@@ -6,8 +6,9 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 
+# jllm-tokenizer is not a dependency yet: nothing in M1 / M2 needs it (the model crate gets it with the converter, M4).
 [dependencies]
 jllm-base.workspace = true
 jllm-formats.workspace = true
-jllm-tokenizer.workspace = true
 jllm-kv.workspace = true
+indexmap = "2.15.0"

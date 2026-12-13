@@ -1,0 +1,1 @@
+ERROR IllegalArgumentException: unsupported topk_method 'magic' (supported: greedy, group_limited_greedy, noaux_tc)

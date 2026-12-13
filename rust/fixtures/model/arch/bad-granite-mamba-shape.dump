@@ -1,0 +1,1 @@
+ERROR IllegalArgumentException: invalid mamba config: mamba_n_heads=3 mamba_d_head=7 expand=2 hidden_size=64 n_groups=1 d_state=256 d_conv=4

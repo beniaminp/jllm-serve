@@ -1,0 +1,7 @@
+{
+ "model_type": "mamba",
+ "hidden_size": 64,
+ "num_hidden_layers": 2,
+ "vocab_size": 10,
+ "use_bias": true
+}

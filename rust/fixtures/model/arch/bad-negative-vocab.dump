@@ -1,0 +1,1 @@
+ERROR IllegalArgumentException: config.json: vocab_size must be a positive integer, got -5

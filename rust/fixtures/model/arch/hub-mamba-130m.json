@@ -1,0 +1,20 @@
+{
+ "architectures": [
+  "MambaForCausalLM"
+ ],
+ "bos_token_id": 0,
+ "conv_kernel": 4,
+ "eos_token_id": 0,
+ "expand": 2,
+ "hidden_act": "silu",
+ "hidden_size": 768,
+ "layer_norm_epsilon": 1e-05,
+ "model_type": "mamba",
+ "num_hidden_layers": 24,
+ "pad_token_id": 0,
+ "state_size": 16,
+ "time_step_rank": 48,
+ "use_bias": false,
+ "use_conv_bias": true,
+ "vocab_size": 50280
+}

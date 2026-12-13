@@ -1,0 +1,30 @@
+{
+  "architectures": [
+    "Gemma2ForCausalLM"
+  ],
+  "model_type": "gemma2",
+  "hidden_size": 128,
+  "intermediate_size": 192,
+  "num_hidden_layers": 4,
+  "num_attention_heads": 4,
+  "num_key_value_heads": 2,
+  "head_dim": 64,
+  "vocab_size": 1000,
+  "max_position_embeddings": 512,
+  "rms_norm_eps": 1e-06,
+  "rope_theta": 10000.0,
+  "hidden_act": "gelu_pytorch_tanh",
+  "hidden_activation": "gelu_pytorch_tanh",
+  "attn_logit_softcapping": 1.0,
+  "final_logit_softcapping": 30.0,
+  "query_pre_attn_scalar": 48,
+  "sliding_window": 6,
+  "attention_bias": false,
+  "tie_word_embeddings": true,
+  "bos_token_id": 2,
+  "eos_token_id": [
+    1,
+    107
+  ],
+  "torch_dtype": "float32"
+}

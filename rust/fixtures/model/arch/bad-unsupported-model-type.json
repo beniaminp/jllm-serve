@@ -1,0 +1,7 @@
+{
+ "model_type": "bert",
+ "architectures": [
+  "BertModel"
+ ],
+ "hidden_size": 8
+}

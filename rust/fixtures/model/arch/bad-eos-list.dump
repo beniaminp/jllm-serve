@@ -1,0 +1,1 @@
+ERROR IllegalArgumentException: config.json: eos_token_id must be an int or a list of ints, got [1, x]

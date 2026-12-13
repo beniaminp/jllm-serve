@@ -1,0 +1,26 @@
+{
+  "architectures": [
+    "Glm4ForCausalLM"
+  ],
+  "model_type": "glm4",
+  "hidden_size": 128,
+  "intermediate_size": 192,
+  "num_hidden_layers": 3,
+  "num_attention_heads": 4,
+  "num_key_value_heads": 2,
+  "head_dim": 64,
+  "vocab_size": 1000,
+  "max_position_embeddings": 512,
+  "rms_norm_eps": 1e-05,
+  "rope_theta": 10000.0,
+  "hidden_act": "silu",
+  "attention_bias": true,
+  "partial_rotary_factor": 0.5,
+  "tie_word_embeddings": false,
+  "eos_token_id": [
+    998,
+    999
+  ],
+  "pad_token_id": 998,
+  "torch_dtype": "float32"
+}

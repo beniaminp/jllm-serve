@@ -1,0 +1,1 @@
+ERROR IllegalArgumentException: invalid llama3 rope_scaling: {rope_type=llama3, factor=-1.0}
