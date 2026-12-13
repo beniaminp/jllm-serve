@@ -1,0 +1,99 @@
+# Scripted scenario for the pool trace test (docs/09 §9.9). Interpreted by the Java 21 oracle (KvPool.java compiled in the
+# scratchpad) and by tests/java_trace.rs; both print one block of lines per operation and the outputs must be identical.
+#
+# config B <block tokens> | config max <max blocks> | config hot <hot cap> | config spill none|file <max bytes>
+# tok <name> gen <seed> <n> | tok <name> fork <other> <keep> <seed> <n> | tok <name> lit <ints...>
+# seq <i> <max positions> | write <i> <tok> <from> <to> | publish <i> <tok> <n> | match <i> <tok> <max> | adopt <i> <tok> <n>
+# trunc <i> <n> | clear <i> | close <i> | share <i> <from i> <n> | snap <i> <from i> <n> | suspend <i> <tok> <n> | resume <i> <tok>
+# persist <tok> <n> | evictall | reclaim <i> | noreclaim | hash <tok> <n> | sharing on|off
+config B 4
+config max 20
+config spill file 100000000
+tok A gen 1 40
+tok B fork A 10 2 30
+tok C gen 3 24
+tok D fork A 40 4 8
+tok E lit -1 -2 -2147483648 2147483647 0 7 -9 100 5 5 5 5
+hash A 40
+hash E 12
+hash B 40
+seq 0 128
+seq 1 128
+seq 2 128
+seq 3 128
+write 0 A 0 40
+publish 0 A 40
+match 1 B 39
+adopt 1 B 9
+write 1 B 9 39
+publish 1 B 39
+match 2 A 40
+adopt 2 A 40
+write 2 D 40 48
+publish 2 D 48
+seq 4 128
+write 4 A 0 40
+publish 4 A 40
+trunc 0 17
+write 0 C 17 24
+clear 1
+clear 4
+write 3 C 0 24
+publish 3 C 24
+publish 0 C 24
+clear 0
+clear 2
+clear 3
+evictall
+match 0 A 40
+adopt 0 A 40
+write 0 D 40 48
+write 1 E 0 12
+publish 1 E 12
+seq 5 128
+write 5 C 0 24
+write 5 C 24 24
+write 2 A 40 40
+close 0
+close 1
+close 5
+match 2 D 48
+adopt 2 D 48
+suspend 2 D 46
+seq 6 128
+write 6 C 0 24
+publish 6 C 24
+seq 7 128
+write 7 B 0 30
+write 7 A 0 40
+write 7 D 40 48
+resume 2 D
+clear 6
+clear 7
+match 3 D 48
+adopt 3 D 48
+persist D 48
+sharing off
+match 3 D 48
+sharing on
+snap 4 3 40
+write 3 D 20 30
+seq 5 128
+share 5 3 30
+write 5 D 30 36
+clear 3
+clear 4
+clear 5
+evictall
+persist A 40
+seq 0 128
+match 0 A 40
+adopt 0 A 40
+seq 8 128
+write 8 B 0 30
+reclaim 0
+write 8 A 0 40
+write 8 C 0 24
+write 8 D 0 40
+noreclaim
+clear 8

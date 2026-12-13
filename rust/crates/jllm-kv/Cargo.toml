@@ -9,3 +9,15 @@ license.workspace = true
 [dependencies]
 jllm-base.workspace = true
 jllm-formats.workspace = true
+memmap2 = "0.9.12"
+sha2 = "0.10"
+
+[dev-dependencies]
+tempfile = "3"
+
+# the pool's mutex becomes loom's under --cfg loom; the model-checking tests (tests/loom_pool.rs): RUSTFLAGS="--cfg loom" cargo test -p jllm-kv --test loom_pool --release
+[target.'cfg(loom)'.dependencies]
+loom = "0.7"
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(loom)'] }
