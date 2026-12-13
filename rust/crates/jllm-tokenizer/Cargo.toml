@@ -9,3 +9,17 @@ license.workspace = true
 [dependencies]
 jllm-base.workspace = true
 jllm-formats.workspace = true
+# lookahead (`\s+(?!\S)`) and Unicode classes for the pre-tokenizer regexes (docs/30 §30.5)
+fancy-regex = "0.14"
+# NFC / NFD / NFKC / NFKD of the normalizers (java.text.Normalizer)
+unicode-normalization = "0.1"
+# extended grapheme clusters for the Precompiled normalizer (Java regex \X)
+unicode-segmentation = "1"
+# General_Category of a code point (Character.getType)
+unicode-general-category = "1"
+base64 = "0.22"
+indexmap = "2.15.0"
+# the local date of the Llama 3.x system prompt (LocalDate.now())
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
+
+[dev-dependencies]

@@ -11,6 +11,7 @@ the math, they say what is different in Rust and why.
 | 00 | [Oracles and fixtures](00-oracles-and-fixtures.md) | the numpy/gguf reference, the downloaded models, the golden files and how to regenerate them |
 | 01 | [Base crate: JSON, settings, errors](01-base-json-settings.md) | the Java-exact JSON writer, `Double.toString`, `.properties` parsing, layered raw settings |
 | 02 | [Formats: ggml block types, GGUF, safetensors](02-formats.md) | block layouts and dequantizers, the QTensor page layout, the GGUF and safetensors readers, and how each is checked bit for bit |
+| 03 | [Tokenizer](03-tokenizer.md) | Java-exact BPE / Unigram / WordPiece, GGUF vocabularies, the 20 chat templates, the prompt cache, and how they are checked against Java and Hugging Face |
 
 The plan the port follows is [docs/30](../../docs/30-rust-rewrite.md); the status of every work package is in
 [`../PORTING.md`](../PORTING.md).
