@@ -1,0 +1,4 @@
+config plain
+send "GET /"
+repeat 70000 "a"
+send " HTTP/1.1\r\n\r\n"

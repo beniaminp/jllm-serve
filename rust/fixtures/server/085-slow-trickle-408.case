@@ -1,0 +1,14 @@
+config plain
+send "GET /health HTTP/1.1\r\nHost: x\r\nX-Slow: "
+sleep 150
+send "x"
+sleep 150
+send "x"
+sleep 150
+send "x"
+sleep 150
+send "x"
+sleep 150
+send "x"
+sleep 150
+send "x"

@@ -1,0 +1,10 @@
+HTTP/1.1 204 No Content
+Content-Type: text/plain
+Content-Length: 0
+Access-Control-Allow-Origin: https://app.example.com
+Vary: Origin
+Access-Control-Allow-Methods: GET, POST, OPTIONS
+Access-Control-Allow-Headers: Content-Type, Authorization, X-Priority
+Access-Control-Max-Age: 86400
+Connection: keep-alive
+

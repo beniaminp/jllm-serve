@@ -1,0 +1,5 @@
+config plain
+send "GET /health HTTP/1.1\r\nHost: x\r\n\r\n"
+sleep 100
+send "GET /nope HTTP/1.1\r\nHost: x\r\n\r\n"
+halfclose

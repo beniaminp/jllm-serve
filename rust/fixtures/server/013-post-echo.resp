@@ -1,0 +1,12 @@
+HTTP/1.1 200 OK
+Content-Type: text/plain; charset=utf-8
+Content-Length: 91
+Connection: keep-alive
+
+POST /echo
+http10=false
+host: x
+content-type: application/json
+content-length: 7
+--
+{"a":1}

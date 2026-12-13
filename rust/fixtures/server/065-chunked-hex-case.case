@@ -1,0 +1,3 @@
+config plain
+send "POST /echo HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\nA\r\n0123456789\r\na\r\nabcdefghij\r\n0\r\n\r\n"
+halfclose

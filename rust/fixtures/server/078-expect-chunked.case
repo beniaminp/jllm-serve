@@ -1,0 +1,5 @@
+config plain
+send "POST /echo HTTP/1.1\r\nExpect: 100-continue\r\nTransfer-Encoding: chunked\r\n\r\n"
+sleep 150
+send "2\r\nhi\r\n0\r\n\r\n"
+halfclose

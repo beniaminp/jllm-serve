@@ -1,0 +1,26 @@
+HTTP/1.1 200 OK
+Content-Type: text/event-stream; charset=utf-8
+Transfer-Encoding: chunked
+Cache-Control: no-cache
+Connection: keep-alive
+
+f
+data: {"n":1}
+
+
+12
+data: héllo ✓
+
+
+e
+data: [DONE]
+
+
+0
+
+HTTP/1.1 200 OK
+Content-Type: application/json
+Content-Length: 15
+Connection: keep-alive
+
+{"status":"ok"}

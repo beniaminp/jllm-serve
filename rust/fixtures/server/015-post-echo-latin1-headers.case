@@ -1,0 +1,3 @@
+config plain
+send "POST /echo HTTP/1.1\r\nHost: x\r\n\xc9X: caf\xe9\r\nX-Nul: a\x00b\r\nContent-Length: 6\r\n\r\nh\xc3\xa9llo"
+halfclose

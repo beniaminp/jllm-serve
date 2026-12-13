@@ -1,0 +1,5 @@
+config plain
+send "GET /echo HTTP/1.1\r\n"
+repeat 300 "X-A: 1\r\n"
+send "\r\n"
+halfclose

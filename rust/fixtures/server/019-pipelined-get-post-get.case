@@ -1,0 +1,3 @@
+config plain
+send "GET /health HTTP/1.1\r\nHost: x\r\n\r\nPOST /echo HTTP/1.1\r\nHost: x\r\nContent-Length: 5\r\n\r\nbody!GET /health?z HTTP/1.1\r\nHost: x\r\n\r\n"
+halfclose

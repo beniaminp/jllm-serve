@@ -1,0 +1,4 @@
+config plain
+send "POST /v1/chat/completions HTTP/1.1\r\nContent-Length: 1024\r\n\r\n"
+repeat 1024 "a"
+halfclose

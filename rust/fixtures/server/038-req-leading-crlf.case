@@ -1,0 +1,3 @@
+config plain
+send "\r\n\r\nGET /health HTTP/1.1\r\nHost: x\r\n\r\n"
+halfclose

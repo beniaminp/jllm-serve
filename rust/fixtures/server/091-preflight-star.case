@@ -1,0 +1,3 @@
+config star
+send "OPTIONS /v1/chat/completions HTTP/1.1\r\nHost: x\r\nOrigin: http://o\r\n\r\n"
+halfclose

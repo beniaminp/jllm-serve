@@ -1,0 +1,5 @@
+config plain
+send "POST /echo HTTP/1.1\r\nExpect: 100-CONTINUE\r\nContent-Length: 5\r\n\r\n"
+sleep 150
+send "hello"
+halfclose

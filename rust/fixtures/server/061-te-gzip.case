@@ -1,0 +1,2 @@
+config plain
+send "POST /echo HTTP/1.1\r\nTransfer-Encoding: gzip\r\n\r\n"

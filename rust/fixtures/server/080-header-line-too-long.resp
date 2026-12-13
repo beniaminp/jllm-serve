@@ -1,0 +1,6 @@
+HTTP/1.1 431 Request Header Fields Too Large
+Content-Type: application/json
+Content-Length: 101
+Connection: close
+
+{"error":{"message":"request line or header longer than 65536 bytes","type":"invalid_request_error"}}

@@ -1,0 +1,8 @@
+HTTP/1.1 200 OK
+Content-Type: application/json
+Content-Length: 15
+Access-Control-Allow-Origin: https://app.example.com
+Vary: Origin
+Connection: keep-alive
+
+{"status":"ok"}

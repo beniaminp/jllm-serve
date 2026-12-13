@@ -1,0 +1,10 @@
+HTTP/1.1 200 OK
+Content-Type: text/plain; charset=utf-8
+Content-Length: 53
+Connection: keep-alive
+
+POST /echo
+http10=false
+host: x
+content-length: 0
+--

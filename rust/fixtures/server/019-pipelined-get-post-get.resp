@@ -1,0 +1,21 @@
+HTTP/1.1 200 OK
+Content-Type: application/json
+Content-Length: 15
+Connection: keep-alive
+
+{"status":"ok"}HTTP/1.1 200 OK
+Content-Type: text/plain; charset=utf-8
+Content-Length: 58
+Connection: keep-alive
+
+POST /echo
+http10=false
+host: x
+content-length: 5
+--
+body!HTTP/1.1 200 OK
+Content-Type: application/json
+Content-Length: 15
+Connection: keep-alive
+
+{"status":"ok"}

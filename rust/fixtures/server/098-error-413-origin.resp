@@ -1,0 +1,8 @@
+HTTP/1.1 413 Content Too Large
+Content-Type: application/json
+Content-Length: 90
+Access-Control-Allow-Origin: https://app.example.com
+Vary: Origin
+Connection: close
+
+{"error":{"message":"request body larger than 1024 bytes","type":"invalid_request_error"}}

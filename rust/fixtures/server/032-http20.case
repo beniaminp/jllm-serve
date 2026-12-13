@@ -1,0 +1,2 @@
+config plain
+send "GET /health HTTP/2.0\r\n\r\n"

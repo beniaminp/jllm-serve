@@ -1,0 +1,6 @@
+config plain
+send "POST /echo HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n190\r\n"
+repeat 400 "a"
+send "\r\n190\r\n"
+repeat 400 "b"
+send "\r\n190\r\n"

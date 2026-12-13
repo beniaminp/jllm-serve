@@ -1,0 +1,6 @@
+HTTP/1.1 408 Request Timeout
+Content-Type: application/json
+Content-Length: 89
+Connection: close
+
+{"error":{"message":"request not received within 400 ms","type":"invalid_request_error"}}

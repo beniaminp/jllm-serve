@@ -1,0 +1,2 @@
+config star
+send "GET\r\n\r\n"

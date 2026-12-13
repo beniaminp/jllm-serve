@@ -1,0 +1,11 @@
+HTTP/1.1 200 OK
+Content-Type: application/json
+Content-Length: 15
+Connection: keep-alive
+
+{"status":"ok"}HTTP/1.1 404 Not Found
+Content-Type: application/json
+Content-Length: 71
+Connection: keep-alive
+
+{"error":{"message":"not found: /nope","type":"invalid_request_error"}}

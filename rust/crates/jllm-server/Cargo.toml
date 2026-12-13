@@ -5,10 +5,8 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
+build = "build.rs"
 
+# SV1 needs only the base crate. The engine, tokenizer, model and media dependencies come back with SV2.
 [dependencies]
 jllm-base.workspace = true
-jllm-tokenizer.workspace = true
-jllm-model.workspace = true
-jllm-engine.workspace = true
-jllm-media.workspace = true

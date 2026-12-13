@@ -1,0 +1,6 @@
+HTTP/1.1 400 Bad Request
+Content-Type: application/json
+Content-Length: 77
+Connection: close
+
+{"error":{"message":"malformed request line","type":"invalid_request_error"}}

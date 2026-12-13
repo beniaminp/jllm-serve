@@ -1,0 +1,3 @@
+config plain
+send "POST /echo HTTP/1.1\r\nHost:x\r\nX-Dup: 1\r\nx-dup:   2  \r\nNoColonLine\r\n: nameless\r\nFoo Bar : v\r\nUPPER-case:\tTabbed\t\r\nEmpty:\r\nContent-Length: 2\r\n\r\nhi"
+halfclose
