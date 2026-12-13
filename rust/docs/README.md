@@ -22,6 +22,7 @@ the math, they say what is different in Rust and why.
 | 12 | [Media front ends](12-media-front-ends.md) | audio files, log-mel, resampling, picture decoding, resize and preprocessing, URL fetching |
 | 10 | [CPU KV caches and attention](10-cpu-kv-cache.md) | f32 / f16 / q8 / q4 layouts with rotated keys and the recent window, the tiled and decode attention kernels, the saved-state format, `CpuKvStorage` slabs, speed |
 | 13 | [The converter](13-converter.md) | rules and units, shard release and low-disk mode, FP8 and MLX, byte-identical to Java |
+| 15 | [Whisper on the CPU](15-whisper.md) | the encoder, the decoder with its two KV caches, cross-attention, and their checks against Java and numpy |
 
 The plan the port follows is [docs/30](../../docs/30-rust-rewrite.md); the status of every work package is in
 [`../PORTING.md`](../PORTING.md).

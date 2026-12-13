@@ -1,0 +1,45 @@
+{
+  "seed": 20260613,
+  "generator": "rust/xtask/py/make_tiny_whisper.py",
+  "mel": {
+    "file": "mel.f32",
+    "shape": [
+      80,
+      100
+    ],
+    "dtype": "float32 little-endian"
+  },
+  "tokens": [
+    50,
+    12,
+    7,
+    33,
+    88,
+    4
+  ],
+  "numpy_encoder": {
+    "file": "numpy-encoder.f32",
+    "shape": [
+      50,
+      64
+    ],
+    "dtype": "float32 little-endian"
+  },
+  "numpy_logits": {
+    "file": "numpy-logits.f32",
+    "shape": [
+      6,
+      100
+    ],
+    "dtype": "float32 little-endian",
+    "rows": "logits after prefix token i, full causal pass"
+  },
+  "java_encoder": {
+    "file": "java-encoder.f32",
+    "note": "written by the Java 21 harness of docs/15-whisper.md \u00a715.8"
+  },
+  "java_logits": {
+    "file": "java-logits.f32",
+    "note": "one row per prefix token, decoded token by token with the KV cache"
+  }
+}

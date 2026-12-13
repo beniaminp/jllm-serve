@@ -8,7 +8,10 @@ license.workspace = true
 
 [dependencies]
 jllm-base.workspace = true
-# engine / cpu / metal / model / tokenizer dependencies come back with the later media packages (V2, A2.., D*)
+# A2: the SafeTensors reader and the dense f32 product / vector kernels of Whisper (CPU); the engine, metal, model and
+# tokenizer dependencies come back with the later media packages (V2, A3.., D*)
+jllm-formats.workspace = true
+jllm-cpu.workspace = true
 
 # A1: FFT for LogMel (and WavTokenizer later) from the libraries of docs/30 section 30.5
 rustfft = "6.4"

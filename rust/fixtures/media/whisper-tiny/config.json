@@ -1,0 +1,20 @@
+{
+  "architectures": [
+    "WhisperForConditionalGeneration"
+  ],
+  "d_model": 64,
+  "encoder_layers": 2,
+  "decoder_layers": 2,
+  "encoder_attention_heads": 4,
+  "decoder_attention_heads": 4,
+  "encoder_ffn_dim": 128,
+  "decoder_ffn_dim": 128,
+  "num_mel_bins": 80,
+  "vocab_size": 100,
+  "max_source_positions": 50,
+  "max_target_positions": 32,
+  "scale_embedding": false,
+  "model_type": "whisper",
+  "tie_word_embeddings": true,
+  "activation_function": "gelu"
+}
