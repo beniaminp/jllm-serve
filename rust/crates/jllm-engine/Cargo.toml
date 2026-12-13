@@ -15,3 +15,5 @@ jllm-model.workspace = true
 jllm-cpu.workspace = true
 jllm-metal.workspace = true
 indexmap = "2.15.0"
+parking_lot = "0.13.0"
+sha2 = "0.10"
