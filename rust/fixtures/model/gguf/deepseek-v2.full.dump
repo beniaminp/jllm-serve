@@ -1,0 +1,898 @@
+family DEEPSEEK2
+config {"model_type":"deepseek_v2","hidden_size":128,"num_hidden_layers":27,"num_attention_heads":4,"num_key_value_heads":1,"intermediate_size":192,"vocab_size":272,"rope_theta":10000.0,"rms_norm_eps":9.999999974752427E-7,"max_position_embeddings":512,"tie_word_embeddings":false,"bos_token_id":998,"eos_token_id":[999],"hidden_act":"silu","attention_bias":false,"kv_lora_rank":64,"qk_rope_head_dim":32,"qk_nope_head_dim":32,"v_head_dim":32,"q_lora_rank":null,"first_k_dense_replace":2,"moe_layer_freq":1,"n_routed_experts":8,"num_experts_per_tok":2,"moe_intermediate_size":32,"n_shared_experts":2,"scoring_func":"softmax","routed_scaling_factor":1.0,"norm_topk_prob":false,"n_group":1,"topk_group":1,"topk_method":"greedy","rope_scaling":{"rope_type":"yarn","factor":4.0,"original_max_position_embeddings":64,"beta_fast":32.0,"beta_slow":1.0,"mscale":0.7069999724626541,"mscale_all_dim":0.7069999724626541}}
+toString DeepseekV2ForCausalLM dim=128 ffn=192 layers=27 heads=4/4 headDim=64 vocab=272 theta=10000 experts=2/8 moeDim=32 mla(q=0 kv=64 nope=32 rope=32 v=32) shared=2 dense=2 greedy yarnx4.0
+arch kind decoder
+arch core architecture=DeepseekV2ForCausalLM modelType=deepseek_v2 dim=128 layers=27 vocab=272 normEps=f358637bd tied=false bos=998 eos=[999] maxPos=512 embedScale=f3f800000 finalSoftcap=f00000000 normPlusOne=false
+arch description DeepseekV2ForCausalLM dim=128 ffn=192 layers=27 heads=4/4 headDim=64 vocab=272 theta=10000 experts=2/8 moeDim=32 mla(q=0 kv=64 nope=32 rope=32 v=32) shared=2 dense=2 greedy yarnx4.0
+arch uniformShape=true maxMlpDim=192 anyMoe=true maxExperts=8 maxTopK=2 maxMoeDim=32
+arch tables 1
+arch table 0 uses=true rope dim=32 theta=d40c3880000000000 scaling=yarn(d4010000000000000,64,d4040000000000000,d3ff0000000000000,d3fe69fbe68000000,d3fe69fbe68000000,d0000000000000000,true) pairing=INTERLEAVED mrope=[] mropeInterleaved=false activePairs=16
+arch layer 0 mla heads=4 qLora=0 kvLora=64 nope=32 rope=32 v=32 table=0 scale=f3e1a5206 qk=64 latent=96 qDim=256 outDim=128 mlp=dense(192,SILU,gated=true) norms=PRE ffnNorm=post_attention_layernorm postAttn=null postMlp=null post=false
+arch layer 1 mla heads=4 qLora=0 kvLora=64 nope=32 rope=32 v=32 table=0 scale=f3e1a5206 qk=64 latent=96 qDim=256 outDim=128 mlp=dense(192,SILU,gated=true) norms=PRE ffnNorm=post_attention_layernorm postAttn=null postMlp=null post=false
+arch layer 2 mla heads=4 qLora=0 kvLora=64 nope=32 rope=32 v=32 table=0 scale=f3e1a5206 qk=64 latent=96 qDim=256 outDim=128 mlp=moe(experts=8,topK=2,moeDim=32,normTopK=false,router=deepseek(sigmoid=false,GREEDY,1,1,d3ff0000000000000,scaleAlways=false,groups=false,bias=false),shared=dense(64,SILU,gated=true),spec=(f00000000,f00000000,false,false,false,clamped=false,special=false)) norms=PRE ffnNorm=post_attention_layernorm postAttn=null postMlp=null post=false
+arch layer 3 mla heads=4 qLora=0 kvLora=64 nope=32 rope=32 v=32 table=0 scale=f3e1a5206 qk=64 latent=96 qDim=256 outDim=128 mlp=moe(experts=8,topK=2,moeDim=32,normTopK=false,router=deepseek(sigmoid=false,GREEDY,1,1,d3ff0000000000000,scaleAlways=false,groups=false,bias=false),shared=dense(64,SILU,gated=true),spec=(f00000000,f00000000,false,false,false,clamped=false,special=false)) norms=PRE ffnNorm=post_attention_layernorm postAttn=null postMlp=null post=false
+arch layer 4 mla heads=4 qLora=0 kvLora=64 nope=32 rope=32 v=32 table=0 scale=f3e1a5206 qk=64 latent=96 qDim=256 outDim=128 mlp=moe(experts=8,topK=2,moeDim=32,normTopK=false,router=deepseek(sigmoid=false,GREEDY,1,1,d3ff0000000000000,scaleAlways=false,groups=false,bias=false),shared=dense(64,SILU,gated=true),spec=(f00000000,f00000000,false,false,false,clamped=false,special=false)) norms=PRE ffnNorm=post_attention_layernorm postAttn=null postMlp=null post=false
+arch layer 5 mla heads=4 qLora=0 kvLora=64 nope=32 rope=32 v=32 table=0 scale=f3e1a5206 qk=64 latent=96 qDim=256 outDim=128 mlp=moe(experts=8,topK=2,moeDim=32,normTopK=false,router=deepseek(sigmoid=false,GREEDY,1,1,d3ff0000000000000,scaleAlways=false,groups=false,bias=false),shared=dense(64,SILU,gated=true),spec=(f00000000,f00000000,false,false,false,clamped=false,special=false)) norms=PRE ffnNorm=post_attention_layernorm postAttn=null postMlp=null post=false
+arch layer 6 mla heads=4 qLora=0 kvLora=64 nope=32 rope=32 v=32 table=0 scale=f3e1a5206 qk=64 latent=96 qDim=256 outDim=128 mlp=moe(experts=8,topK=2,moeDim=32,normTopK=false,router=deepseek(sigmoid=false,GREEDY,1,1,d3ff0000000000000,scaleAlways=false,groups=false,bias=false),shared=dense(64,SILU,gated=true),spec=(f00000000,f00000000,false,false,false,clamped=false,special=false)) norms=PRE ffnNorm=post_attention_layernorm postAttn=null postMlp=null post=false
+arch layer 7 mla heads=4 qLora=0 kvLora=64 nope=32 rope=32 v=32 table=0 scale=f3e1a5206 qk=64 latent=96 qDim=256 outDim=128 mlp=moe(experts=8,topK=2,moeDim=32,normTopK=false,router=deepseek(sigmoid=false,GREEDY,1,1,d3ff0000000000000,scaleAlways=false,groups=false,bias=false),shared=dense(64,SILU,gated=true),spec=(f00000000,f00000000,false,false,false,clamped=false,special=false)) norms=PRE ffnNorm=post_attention_layernorm postAttn=null postMlp=null post=false
+arch layer 8 mla heads=4 qLora=0 kvLora=64 nope=32 rope=32 v=32 table=0 scale=f3e1a5206 qk=64 latent=96 qDim=256 outDim=128 mlp=moe(experts=8,topK=2,moeDim=32,normTopK=false,router=deepseek(sigmoid=false,GREEDY,1,1,d3ff0000000000000,scaleAlways=false,groups=false,bias=false),shared=dense(64,SILU,gated=true),spec=(f00000000,f00000000,false,false,false,clamped=false,special=false)) norms=PRE ffnNorm=post_attention_layernorm postAttn=null postMlp=null post=false
+arch layer 9 mla heads=4 qLora=0 kvLora=64 nope=32 rope=32 v=32 table=0 scale=f3e1a5206 qk=64 latent=96 qDim=256 outDim=128 mlp=moe(experts=8,topK=2,moeDim=32,normTopK=false,router=deepseek(sigmoid=false,GREEDY,1,1,d3ff0000000000000,scaleAlways=false,groups=false,bias=false),shared=dense(64,SILU,gated=true),spec=(f00000000,f00000000,false,false,false,clamped=false,special=false)) norms=PRE ffnNorm=post_attention_layernorm postAttn=null postMlp=null post=false
+arch layer 10 mla heads=4 qLora=0 kvLora=64 nope=32 rope=32 v=32 table=0 scale=f3e1a5206 qk=64 latent=96 qDim=256 outDim=128 mlp=moe(experts=8,topK=2,moeDim=32,normTopK=false,router=deepseek(sigmoid=false,GREEDY,1,1,d3ff0000000000000,scaleAlways=false,groups=false,bias=false),shared=dense(64,SILU,gated=true),spec=(f00000000,f00000000,false,false,false,clamped=false,special=false)) norms=PRE ffnNorm=post_attention_layernorm postAttn=null postMlp=null post=false
+arch layer 11 mla heads=4 qLora=0 kvLora=64 nope=32 rope=32 v=32 table=0 scale=f3e1a5206 qk=64 latent=96 qDim=256 outDim=128 mlp=moe(experts=8,topK=2,moeDim=32,normTopK=false,router=deepseek(sigmoid=false,GREEDY,1,1,d3ff0000000000000,scaleAlways=false,groups=false,bias=false),shared=dense(64,SILU,gated=true),spec=(f00000000,f00000000,false,false,false,clamped=false,special=false)) norms=PRE ffnNorm=post_attention_layernorm postAttn=null postMlp=null post=false
+arch layer 12 mla heads=4 qLora=0 kvLora=64 nope=32 rope=32 v=32 table=0 scale=f3e1a5206 qk=64 latent=96 qDim=256 outDim=128 mlp=moe(experts=8,topK=2,moeDim=32,normTopK=false,router=deepseek(sigmoid=false,GREEDY,1,1,d3ff0000000000000,scaleAlways=false,groups=false,bias=false),shared=dense(64,SILU,gated=true),spec=(f00000000,f00000000,false,false,false,clamped=false,special=false)) norms=PRE ffnNorm=post_attention_layernorm postAttn=null postMlp=null post=false
+arch layer 13 mla heads=4 qLora=0 kvLora=64 nope=32 rope=32 v=32 table=0 scale=f3e1a5206 qk=64 latent=96 qDim=256 outDim=128 mlp=moe(experts=8,topK=2,moeDim=32,normTopK=false,router=deepseek(sigmoid=false,GREEDY,1,1,d3ff0000000000000,scaleAlways=false,groups=false,bias=false),shared=dense(64,SILU,gated=true),spec=(f00000000,f00000000,false,false,false,clamped=false,special=false)) norms=PRE ffnNorm=post_attention_layernorm postAttn=null postMlp=null post=false
+arch layer 14 mla heads=4 qLora=0 kvLora=64 nope=32 rope=32 v=32 table=0 scale=f3e1a5206 qk=64 latent=96 qDim=256 outDim=128 mlp=moe(experts=8,topK=2,moeDim=32,normTopK=false,router=deepseek(sigmoid=false,GREEDY,1,1,d3ff0000000000000,scaleAlways=false,groups=false,bias=false),shared=dense(64,SILU,gated=true),spec=(f00000000,f00000000,false,false,false,clamped=false,special=false)) norms=PRE ffnNorm=post_attention_layernorm postAttn=null postMlp=null post=false
+arch layer 15 mla heads=4 qLora=0 kvLora=64 nope=32 rope=32 v=32 table=0 scale=f3e1a5206 qk=64 latent=96 qDim=256 outDim=128 mlp=moe(experts=8,topK=2,moeDim=32,normTopK=false,router=deepseek(sigmoid=false,GREEDY,1,1,d3ff0000000000000,scaleAlways=false,groups=false,bias=false),shared=dense(64,SILU,gated=true),spec=(f00000000,f00000000,false,false,false,clamped=false,special=false)) norms=PRE ffnNorm=post_attention_layernorm postAttn=null postMlp=null post=false
+arch layer 16 mla heads=4 qLora=0 kvLora=64 nope=32 rope=32 v=32 table=0 scale=f3e1a5206 qk=64 latent=96 qDim=256 outDim=128 mlp=moe(experts=8,topK=2,moeDim=32,normTopK=false,router=deepseek(sigmoid=false,GREEDY,1,1,d3ff0000000000000,scaleAlways=false,groups=false,bias=false),shared=dense(64,SILU,gated=true),spec=(f00000000,f00000000,false,false,false,clamped=false,special=false)) norms=PRE ffnNorm=post_attention_layernorm postAttn=null postMlp=null post=false
+arch layer 17 mla heads=4 qLora=0 kvLora=64 nope=32 rope=32 v=32 table=0 scale=f3e1a5206 qk=64 latent=96 qDim=256 outDim=128 mlp=moe(experts=8,topK=2,moeDim=32,normTopK=false,router=deepseek(sigmoid=false,GREEDY,1,1,d3ff0000000000000,scaleAlways=false,groups=false,bias=false),shared=dense(64,SILU,gated=true),spec=(f00000000,f00000000,false,false,false,clamped=false,special=false)) norms=PRE ffnNorm=post_attention_layernorm postAttn=null postMlp=null post=false
+arch layer 18 mla heads=4 qLora=0 kvLora=64 nope=32 rope=32 v=32 table=0 scale=f3e1a5206 qk=64 latent=96 qDim=256 outDim=128 mlp=moe(experts=8,topK=2,moeDim=32,normTopK=false,router=deepseek(sigmoid=false,GREEDY,1,1,d3ff0000000000000,scaleAlways=false,groups=false,bias=false),shared=dense(64,SILU,gated=true),spec=(f00000000,f00000000,false,false,false,clamped=false,special=false)) norms=PRE ffnNorm=post_attention_layernorm postAttn=null postMlp=null post=false
+arch layer 19 mla heads=4 qLora=0 kvLora=64 nope=32 rope=32 v=32 table=0 scale=f3e1a5206 qk=64 latent=96 qDim=256 outDim=128 mlp=moe(experts=8,topK=2,moeDim=32,normTopK=false,router=deepseek(sigmoid=false,GREEDY,1,1,d3ff0000000000000,scaleAlways=false,groups=false,bias=false),shared=dense(64,SILU,gated=true),spec=(f00000000,f00000000,false,false,false,clamped=false,special=false)) norms=PRE ffnNorm=post_attention_layernorm postAttn=null postMlp=null post=false
+arch layer 20 mla heads=4 qLora=0 kvLora=64 nope=32 rope=32 v=32 table=0 scale=f3e1a5206 qk=64 latent=96 qDim=256 outDim=128 mlp=moe(experts=8,topK=2,moeDim=32,normTopK=false,router=deepseek(sigmoid=false,GREEDY,1,1,d3ff0000000000000,scaleAlways=false,groups=false,bias=false),shared=dense(64,SILU,gated=true),spec=(f00000000,f00000000,false,false,false,clamped=false,special=false)) norms=PRE ffnNorm=post_attention_layernorm postAttn=null postMlp=null post=false
+arch layer 21 mla heads=4 qLora=0 kvLora=64 nope=32 rope=32 v=32 table=0 scale=f3e1a5206 qk=64 latent=96 qDim=256 outDim=128 mlp=moe(experts=8,topK=2,moeDim=32,normTopK=false,router=deepseek(sigmoid=false,GREEDY,1,1,d3ff0000000000000,scaleAlways=false,groups=false,bias=false),shared=dense(64,SILU,gated=true),spec=(f00000000,f00000000,false,false,false,clamped=false,special=false)) norms=PRE ffnNorm=post_attention_layernorm postAttn=null postMlp=null post=false
+arch layer 22 mla heads=4 qLora=0 kvLora=64 nope=32 rope=32 v=32 table=0 scale=f3e1a5206 qk=64 latent=96 qDim=256 outDim=128 mlp=moe(experts=8,topK=2,moeDim=32,normTopK=false,router=deepseek(sigmoid=false,GREEDY,1,1,d3ff0000000000000,scaleAlways=false,groups=false,bias=false),shared=dense(64,SILU,gated=true),spec=(f00000000,f00000000,false,false,false,clamped=false,special=false)) norms=PRE ffnNorm=post_attention_layernorm postAttn=null postMlp=null post=false
+arch layer 23 mla heads=4 qLora=0 kvLora=64 nope=32 rope=32 v=32 table=0 scale=f3e1a5206 qk=64 latent=96 qDim=256 outDim=128 mlp=moe(experts=8,topK=2,moeDim=32,normTopK=false,router=deepseek(sigmoid=false,GREEDY,1,1,d3ff0000000000000,scaleAlways=false,groups=false,bias=false),shared=dense(64,SILU,gated=true),spec=(f00000000,f00000000,false,false,false,clamped=false,special=false)) norms=PRE ffnNorm=post_attention_layernorm postAttn=null postMlp=null post=false
+arch layer 24 mla heads=4 qLora=0 kvLora=64 nope=32 rope=32 v=32 table=0 scale=f3e1a5206 qk=64 latent=96 qDim=256 outDim=128 mlp=moe(experts=8,topK=2,moeDim=32,normTopK=false,router=deepseek(sigmoid=false,GREEDY,1,1,d3ff0000000000000,scaleAlways=false,groups=false,bias=false),shared=dense(64,SILU,gated=true),spec=(f00000000,f00000000,false,false,false,clamped=false,special=false)) norms=PRE ffnNorm=post_attention_layernorm postAttn=null postMlp=null post=false
+arch layer 25 mla heads=4 qLora=0 kvLora=64 nope=32 rope=32 v=32 table=0 scale=f3e1a5206 qk=64 latent=96 qDim=256 outDim=128 mlp=moe(experts=8,topK=2,moeDim=32,normTopK=false,router=deepseek(sigmoid=false,GREEDY,1,1,d3ff0000000000000,scaleAlways=false,groups=false,bias=false),shared=dense(64,SILU,gated=true),spec=(f00000000,f00000000,false,false,false,clamped=false,special=false)) norms=PRE ffnNorm=post_attention_layernorm postAttn=null postMlp=null post=false
+arch layer 26 mla heads=4 qLora=0 kvLora=64 nope=32 rope=32 v=32 table=0 scale=f3e1a5206 qk=64 latent=96 qDim=256 outDim=128 mlp=moe(experts=8,topK=2,moeDim=32,normTopK=false,router=deepseek(sigmoid=false,GREEDY,1,1,d3ff0000000000000,scaleAlways=false,groups=false,bias=false),shared=dense(64,SILU,gated=true),spec=(f00000000,f00000000,false,false,false,clamped=false,special=false)) norms=PRE ffnNorm=post_attention_layernorm postAttn=null postMlp=null post=false
+tensor model.embed_tokens.weight Q8_0G 272x128 split=false il=0 bytes=36992 h=14852e3af798e1cc
+floats model.embed_tokens.weight ERROR token_embd.weight Q8_0 [128, 272] is quantized; a float vector (norm, bias, router) was expected
+tensor lm_head.weight Q8_0G 272x128 split=false il=0 bytes=36992 h=e8424a4b28f9eae6
+floats lm_head.weight ERROR output.weight Q8_0 [128, 272] is quantized; a float vector (norm, bias, router) was expected
+tensor model.norm.weight Q8_0 1x128 split=false il=0 bytes=16384 h=705ea0adedd0f911
+floats model.norm.weight 128 8d5ed8b245403dc2
+tensor backbone.embeddings.weight Q8_0G 272x128 split=false il=0 bytes=36992 h=14852e3af798e1cc
+floats backbone.embeddings.weight ERROR token_embd.weight Q8_0 [128, 272] is quantized; a float vector (norm, bias, router) was expected
+tensor backbone.norm_f.weight Q8_0 1x128 split=false il=0 bytes=16384 h=705ea0adedd0f911
+floats backbone.norm_f.weight 128 8d5ed8b245403dc2
+tensor model.layers.0.input_layernorm.weight Q8_0 1x128 split=false il=0 bytes=16384 h=8199a8b53f57ee96
+floats model.layers.0.input_layernorm.weight 128 167e8e7acd40150f
+tensor model.layers.0.post_attention_layernorm.weight Q8_0 1x128 split=false il=0 bytes=16384 h=954799f1a408758d
+floats model.layers.0.post_attention_layernorm.weight 128 f94f9fe8150a9850
+tensor model.layers.0.pre_feedforward_layernorm.weight Q8_0 1x128 split=false il=0 bytes=16384 h=954799f1a408758d
+floats model.layers.0.pre_feedforward_layernorm.weight 128 f94f9fe8150a9850
+tensor model.layers.0.self_attn.kv_a_layernorm.weight Q8_0 1x64 split=false il=0 bytes=16384 h=2a2d45573c4f0518
+floats model.layers.0.self_attn.kv_a_layernorm.weight 64 4afb58ce1ca56be
+tensor model.layers.0.self_attn.k_b_proj.weight Q8_0G 256x32 split=false il=0 bytes=8704 h=e203c1401ae7c981
+floats model.layers.0.self_attn.k_b_proj.weight ERROR blk.0.attn_k_b.weight Q8_0 [32, 64, 4] is quantized; a float vector (norm, bias, router) was expected
+tensor model.layers.0.self_attn.v_b_proj.weight Q8_0G 128x64 split=false il=0 bytes=8704 h=d7aad6fc67cbec56
+floats model.layers.0.self_attn.v_b_proj.weight ERROR blk.0.attn_v_b.weight Q8_0 [64, 32, 4] is quantized; a float vector (norm, bias, router) was expected
+tensor model.layers.0.self_attn.kv_a_latent.weight Q8_0G 64x128 split=false il=0 bytes=8704 h=bb15c77525f7cb5
+floats model.layers.0.self_attn.kv_a_latent.weight ERROR blk.0.attn_kv_a_mqa.weight[0+64] Q8_0 [128, 64] is quantized; a float vector (norm, bias, router) was expected
+tensor model.layers.0.self_attn.k_pe_proj.weight Q8_0G 32x128 split=false il=0 bytes=4352 h=c5d99e8237667f01
+floats model.layers.0.self_attn.k_pe_proj.weight ERROR blk.0.attn_kv_a_mqa.weight[64+32] Q8_0 [128, 32] is quantized; a float vector (norm, bias, router) was expected
+tensor model.layers.0.self_attn.q_proj.weight Q8_0G 256x128 split=false il=0 bytes=34816 h=cf2c2ac5c94a2ed3
+floats model.layers.0.self_attn.q_proj.weight ERROR blk.0.attn_q.weight Q8_0 [128, 256] is quantized; a float vector (norm, bias, router) was expected
+tensor model.layers.0.self_attn.o_proj.weight Q8_0G 128x128 split=false il=0 bytes=17408 h=e244b3e2118c9497
+floats model.layers.0.self_attn.o_proj.weight ERROR blk.0.attn_output.weight Q8_0 [128, 128] is quantized; a float vector (norm, bias, router) was expected
+tensor model.layers.0.mlp.gate_up Q8_0G 384x128 split=true il=0 bytes=26112 h=4d593e47937aa807 second=Q8_0G/192x128/9ac65966052bc0bf
+floats model.layers.0.mlp.gate_up ERROR blk.0.ffn_gate.weight Q8_0 [128, 192] is quantized; a float vector (norm, bias, router) was expected
+tensor model.layers.0.mlp.down_proj.weight Q8_0G 128x192 split=false il=0 bytes=26112 h=8f67c736f6c1704d
+floats model.layers.0.mlp.down_proj.weight ERROR blk.0.ffn_down.weight Q8_0 [192, 128] is quantized; a float vector (norm, bias, router) was expected
+tensor backbone.layers.0.norm.weight Q8_0 1x128 split=false il=0 bytes=16384 h=8199a8b53f57ee96
+floats backbone.layers.0.norm.weight 128 167e8e7acd40150f
+tensor model.layers.1.input_layernorm.weight Q8_0 1x128 split=false il=0 bytes=16384 h=39bc76e1ce76e612
+floats model.layers.1.input_layernorm.weight 128 5d882ed08e45a2f
+tensor model.layers.1.post_attention_layernorm.weight Q8_0 1x128 split=false il=0 bytes=16384 h=b318ef86121e2c29
+floats model.layers.1.post_attention_layernorm.weight 128 fb62ef167270d174
+tensor model.layers.1.pre_feedforward_layernorm.weight Q8_0 1x128 split=false il=0 bytes=16384 h=b318ef86121e2c29
+floats model.layers.1.pre_feedforward_layernorm.weight 128 fb62ef167270d174
+tensor model.layers.1.self_attn.kv_a_layernorm.weight Q8_0 1x64 split=false il=0 bytes=16384 h=1247963a8fce4a0e
+floats model.layers.1.self_attn.kv_a_layernorm.weight 64 b59098fa7d191561
+tensor model.layers.1.self_attn.k_b_proj.weight Q8_0G 256x32 split=false il=0 bytes=8704 h=c3d207b0a2c351b6
+floats model.layers.1.self_attn.k_b_proj.weight ERROR blk.1.attn_k_b.weight Q8_0 [32, 64, 4] is quantized; a float vector (norm, bias, router) was expected
+tensor model.layers.1.self_attn.v_b_proj.weight Q8_0G 128x64 split=false il=0 bytes=8704 h=d8e0f7559dd88555
+floats model.layers.1.self_attn.v_b_proj.weight ERROR blk.1.attn_v_b.weight Q8_0 [64, 32, 4] is quantized; a float vector (norm, bias, router) was expected
+tensor model.layers.1.self_attn.kv_a_latent.weight Q8_0G 64x128 split=false il=0 bytes=8704 h=3168f3a0194233df
+floats model.layers.1.self_attn.kv_a_latent.weight ERROR blk.1.attn_kv_a_mqa.weight[0+64] Q8_0 [128, 64] is quantized; a float vector (norm, bias, router) was expected
+tensor model.layers.1.self_attn.k_pe_proj.weight Q8_0G 32x128 split=false il=0 bytes=4352 h=add8f2f8dd5046ea
+floats model.layers.1.self_attn.k_pe_proj.weight ERROR blk.1.attn_kv_a_mqa.weight[64+32] Q8_0 [128, 32] is quantized; a float vector (norm, bias, router) was expected
+tensor model.layers.1.self_attn.q_proj.weight Q8_0G 256x128 split=false il=0 bytes=34816 h=70f05e388666197b
+floats model.layers.1.self_attn.q_proj.weight ERROR blk.1.attn_q.weight Q8_0 [128, 256] is quantized; a float vector (norm, bias, router) was expected
+tensor model.layers.1.self_attn.o_proj.weight Q8_0G 128x128 split=false il=0 bytes=17408 h=a3b799a4a020af9a
+floats model.layers.1.self_attn.o_proj.weight ERROR blk.1.attn_output.weight Q8_0 [128, 128] is quantized; a float vector (norm, bias, router) was expected
+tensor model.layers.1.mlp.gate_up Q8_0G 384x128 split=true il=0 bytes=26112 h=b3381bf6112948c4 second=Q8_0G/192x128/f1d549c187b68f1b
+floats model.layers.1.mlp.gate_up ERROR blk.1.ffn_gate.weight Q8_0 [128, 192] is quantized; a float vector (norm, bias, router) was expected
+tensor model.layers.1.mlp.down_proj.weight Q8_0G 128x192 split=false il=0 bytes=26112 h=e8daadcec8fa4816
+floats model.layers.1.mlp.down_proj.weight ERROR blk.1.ffn_down.weight Q8_0 [192, 128] is quantized; a float vector (norm, bias, router) was expected
+tensor backbone.layers.1.norm.weight Q8_0 1x128 split=false il=0 bytes=16384 h=39bc76e1ce76e612
+floats backbone.layers.1.norm.weight 128 5d882ed08e45a2f
+tensor model.layers.2.input_layernorm.weight Q8_0 1x128 split=false il=0 bytes=16384 h=66e5822a9b764990
+floats model.layers.2.input_layernorm.weight 128 d2f385ecb83dafad
+tensor model.layers.2.post_attention_layernorm.weight Q8_0 1x128 split=false il=0 bytes=16384 h=344604076d2b5aa7
+floats model.layers.2.post_attention_layernorm.weight 128 8634daf25f8789b8
+tensor model.layers.2.pre_feedforward_layernorm.weight Q8_0 1x128 split=false il=0 bytes=16384 h=344604076d2b5aa7
+floats model.layers.2.pre_feedforward_layernorm.weight 128 8634daf25f8789b8
+tensor model.layers.2.self_attn.kv_a_layernorm.weight Q8_0 1x64 split=false il=0 bytes=16384 h=f325020e917c17de
+floats model.layers.2.self_attn.kv_a_layernorm.weight 64 a35ff35a718e4393
+tensor model.layers.2.self_attn.k_b_proj.weight Q8_0G 256x32 split=false il=0 bytes=8704 h=6d48c14a86cf5a1d
+floats model.layers.2.self_attn.k_b_proj.weight ERROR blk.2.attn_k_b.weight Q8_0 [32, 64, 4] is quantized; a float vector (norm, bias, router) was expected
+tensor model.layers.2.self_attn.v_b_proj.weight Q8_0G 128x64 split=false il=0 bytes=8704 h=9bf6bd8231d9e572
+floats model.layers.2.self_attn.v_b_proj.weight ERROR blk.2.attn_v_b.weight Q8_0 [64, 32, 4] is quantized; a float vector (norm, bias, router) was expected
+tensor model.layers.2.self_attn.kv_a_latent.weight Q8_0G 64x128 split=false il=0 bytes=8704 h=e39517c529f6d378
+floats model.layers.2.self_attn.kv_a_latent.weight ERROR blk.2.attn_kv_a_mqa.weight[0+64] Q8_0 [128, 64] is quantized; a float vector (norm, bias, router) was expected
+tensor model.layers.2.self_attn.k_pe_proj.weight Q8_0G 32x128 split=false il=0 bytes=4352 h=1a66f94090fabf05
+floats model.layers.2.self_attn.k_pe_proj.weight ERROR blk.2.attn_kv_a_mqa.weight[64+32] Q8_0 [128, 32] is quantized; a float vector (norm, bias, router) was expected
+tensor model.layers.2.mlp.shared.gate_up Q8_0G 128x128 split=true il=0 bytes=8704 h=8dc43c668b17a8d8 second=Q8_0G/64x128/ff313c2b08a34c35
+floats model.layers.2.mlp.shared.gate_up ERROR blk.2.ffn_gate_shexp.weight Q8_0 [128, 64] is quantized; a float vector (norm, bias, router) was expected
+tensor model.layers.2.mlp.shared.down Q8_0G 128x64 split=false il=0 bytes=8704 h=6918b43a3faf1aec
+floats model.layers.2.mlp.shared.down ERROR blk.2.ffn_down_shexp.weight Q8_0 [64, 128] is quantized; a float vector (norm, bias, router) was expected
+tensor model.layers.2.self_attn.q_proj.weight Q8_0G 256x128 split=false il=0 bytes=34816 h=c75e94ebd8891666
+floats model.layers.2.self_attn.q_proj.weight ERROR blk.2.attn_q.weight Q8_0 [128, 256] is quantized; a float vector (norm, bias, router) was expected
+tensor model.layers.2.self_attn.o_proj.weight Q8_0G 128x128 split=false il=0 bytes=17408 h=3869c2dfc581e354
+floats model.layers.2.self_attn.o_proj.weight ERROR blk.2.attn_output.weight Q8_0 [128, 128] is quantized; a float vector (norm, bias, router) was expected
+tensor model.layers.2.mlp.router Q8_0 8x128 split=false il=0 bytes=16384 h=c85c910776f1418d
+floats model.layers.2.mlp.router 1024 894ebebf75f0d1fa
+tensor model.layers.2.mlp.experts.gate_up Q8_0G 512x128 split=true il=32 bytes=34816 h=9544a063f431199 second=Q8_0G/256x128/eb93859335047d38
+floats model.layers.2.mlp.experts.gate_up ERROR blk.2.ffn_gate_exps.weight Q8_0 [128, 32, 8] is quantized; a float vector (norm, bias, router) was expected
+tensor model.layers.2.mlp.experts.down Q8_0G 1024x32 split=false il=0 bytes=34816 h=4cb673a96fffb913
+floats model.layers.2.mlp.experts.down ERROR blk.2.ffn_down_exps.weight Q8_0 [32, 128, 8] is quantized; a float vector (norm, bias, router) was expected
+tensor backbone.layers.2.norm.weight Q8_0 1x128 split=false il=0 bytes=16384 h=66e5822a9b764990
+floats backbone.layers.2.norm.weight 128 d2f385ecb83dafad
+tensor model.layers.3.input_layernorm.weight Q8_0 1x128 split=false il=0 bytes=16384 h=ea8bb742ec3958b0
+floats model.layers.3.input_layernorm.weight 128 ff35731258881f4c
+tensor model.layers.3.post_attention_layernorm.weight Q8_0 1x128 split=false il=0 bytes=16384 h=3b537343be545b8e
+floats model.layers.3.post_attention_layernorm.weight 128 d76284b061f3dad9
+tensor model.layers.3.pre_feedforward_layernorm.weight Q8_0 1x128 split=false il=0 bytes=16384 h=3b537343be545b8e
+floats model.layers.3.pre_feedforward_layernorm.weight 128 d76284b061f3dad9
+tensor model.layers.3.self_attn.kv_a_layernorm.weight Q8_0 1x64 split=false il=0 bytes=16384 h=a924ca39c1c312c1
+floats model.layers.3.self_attn.kv_a_layernorm.weight 64 e6c111dcd0763f16
+tensor model.layers.3.self_attn.k_b_proj.weight Q8_0G 256x32 split=false il=0 bytes=8704 h=6dc526ee014d301d
+floats model.layers.3.self_attn.k_b_proj.weight ERROR blk.3.attn_k_b.weight Q8_0 [32, 64, 4] is quantized; a float vector (norm, bias, router) was expected
+tensor model.layers.3.self_attn.v_b_proj.weight Q8_0G 128x64 split=false il=0 bytes=8704 h=269cc96cf2700f8
+floats model.layers.3.self_attn.v_b_proj.weight ERROR blk.3.attn_v_b.weight Q8_0 [64, 32, 4] is quantized; a float vector (norm, bias, router) was expected
+tensor model.layers.3.self_attn.kv_a_latent.weight Q8_0G 64x128 split=false il=0 bytes=8704 h=a8a6644789776c52
+floats model.layers.3.self_attn.kv_a_latent.weight ERROR blk.3.attn_kv_a_mqa.weight[0+64] Q8_0 [128, 64] is quantized; a float vector (norm, bias, router) was expected
+tensor model.layers.3.self_attn.k_pe_proj.weight Q8_0G 32x128 split=false il=0 bytes=4352 h=e9b9e3609a29be6f
+floats model.layers.3.self_attn.k_pe_proj.weight ERROR blk.3.attn_kv_a_mqa.weight[64+32] Q8_0 [128, 32] is quantized; a float vector (norm, bias, router) was expected
+tensor model.layers.3.mlp.shared.gate_up Q8_0G 128x128 split=true il=0 bytes=8704 h=34f91c756ab8bbef second=Q8_0G/64x128/38c7db3512e34467
+floats model.layers.3.mlp.shared.gate_up ERROR blk.3.ffn_gate_shexp.weight Q8_0 [128, 64] is quantized; a float vector (norm, bias, router) was expected
+tensor model.layers.3.mlp.shared.down Q8_0G 128x64 split=false il=0 bytes=8704 h=4c7f6bb50f6693d6
+floats model.layers.3.mlp.shared.down ERROR blk.3.ffn_down_shexp.weight Q8_0 [64, 128] is quantized; a float vector (norm, bias, router) was expected
+tensor model.layers.3.self_attn.q_proj.weight Q8_0G 256x128 split=false il=0 bytes=34816 h=f3f9beb993519240
+floats model.layers.3.self_attn.q_proj.weight ERROR blk.3.attn_q.weight Q8_0 [128, 256] is quantized; a float vector (norm, bias, router) was expected
+tensor model.layers.3.self_attn.o_proj.weight Q8_0G 128x128 split=false il=0 bytes=17408 h=b77c8291c327c42d
+floats model.layers.3.self_attn.o_proj.weight ERROR blk.3.attn_output.weight Q8_0 [128, 128] is quantized; a float vector (norm, bias, router) was expected
+tensor model.layers.3.mlp.router Q8_0 8x128 split=false il=0 bytes=16384 h=5c6ead3f52742c84
+floats model.layers.3.mlp.router 1024 31646a4b65f320f4
+tensor model.layers.3.mlp.experts.gate_up Q8_0G 512x128 split=true il=32 bytes=34816 h=e659fdf0b3286548 second=Q8_0G/256x128/944bccf02943128f
+floats model.layers.3.mlp.experts.gate_up ERROR blk.3.ffn_gate_exps.weight Q8_0 [128, 32, 8] is quantized; a float vector (norm, bias, router) was expected
+tensor model.layers.3.mlp.experts.down Q8_0G 1024x32 split=false il=0 bytes=34816 h=277dfb4e9a70016f
+floats model.layers.3.mlp.experts.down ERROR blk.3.ffn_down_exps.weight Q8_0 [32, 128, 8] is quantized; a float vector (norm, bias, router) was expected
+tensor backbone.layers.3.norm.weight Q8_0 1x128 split=false il=0 bytes=16384 h=ea8bb742ec3958b0
+floats backbone.layers.3.norm.weight 128 ff35731258881f4c
+tensor model.layers.4.input_layernorm.weight Q8_0 1x128 split=false il=0 bytes=16384 h=ba868a963072b0c9
+floats model.layers.4.input_layernorm.weight 128 633a6a1aaeb8a353
+tensor model.layers.4.post_attention_layernorm.weight Q8_0 1x128 split=false il=0 bytes=16384 h=df70ee28f10e3a2c
+floats model.layers.4.post_attention_layernorm.weight 128 807aea4cdbbb5984
+tensor model.layers.4.pre_feedforward_layernorm.weight Q8_0 1x128 split=false il=0 bytes=16384 h=df70ee28f10e3a2c
+floats model.layers.4.pre_feedforward_layernorm.weight 128 807aea4cdbbb5984
+tensor model.layers.4.self_attn.kv_a_layernorm.weight Q8_0 1x64 split=false il=0 bytes=16384 h=a9cb7734d09abec0
+floats model.layers.4.self_attn.kv_a_layernorm.weight 64 396bc35a8eaa70ef
+tensor model.layers.4.self_attn.k_b_proj.weight Q8_0G 256x32 split=false il=0 bytes=8704 h=bf4242e3e1130930
+floats model.layers.4.self_attn.k_b_proj.weight ERROR blk.4.attn_k_b.weight Q8_0 [32, 64, 4] is quantized; a float vector (norm, bias, router) was expected
+tensor model.layers.4.self_attn.v_b_proj.weight Q8_0G 128x64 split=false il=0 bytes=8704 h=70863bd2617615bd
+floats model.layers.4.self_attn.v_b_proj.weight ERROR blk.4.attn_v_b.weight Q8_0 [64, 32, 4] is quantized; a float vector (norm, bias, router) was expected
+tensor model.layers.4.self_attn.kv_a_latent.weight Q8_0G 64x128 split=false il=0 bytes=8704 h=3605729b0de1e59c
+floats model.layers.4.self_attn.kv_a_latent.weight ERROR blk.4.attn_kv_a_mqa.weight[0+64] Q8_0 [128, 64] is quantized; a float vector (norm, bias, router) was expected
+tensor model.layers.4.self_attn.k_pe_proj.weight Q8_0G 32x128 split=false il=0 bytes=4352 h=957cd87bda5c73b0
+floats model.layers.4.self_attn.k_pe_proj.weight ERROR blk.4.attn_kv_a_mqa.weight[64+32] Q8_0 [128, 32] is quantized; a float vector (norm, bias, router) was expected
+tensor model.layers.4.mlp.shared.gate_up Q8_0G 128x128 split=true il=0 bytes=8704 h=1d282196123de225 second=Q8_0G/64x128/14d076568bbc35da
+floats model.layers.4.mlp.shared.gate_up ERROR blk.4.ffn_gate_shexp.weight Q8_0 [128, 64] is quantized; a float vector (norm, bias, router) was expected
+tensor model.layers.4.mlp.shared.down Q8_0G 128x64 split=false il=0 bytes=8704 h=e5627decddc12aa8
+floats model.layers.4.mlp.shared.down ERROR blk.4.ffn_down_shexp.weight Q8_0 [64, 128] is quantized; a float vector (norm, bias, router) was expected
+tensor model.layers.4.self_attn.q_proj.weight Q8_0G 256x128 split=false il=0 bytes=34816 h=7aec5586e034cd14
+floats model.layers.4.self_attn.q_proj.weight ERROR blk.4.attn_q.weight Q8_0 [128, 256] is quantized; a float vector (norm, bias, router) was expected
+tensor model.layers.4.self_attn.o_proj.weight Q8_0G 128x128 split=false il=0 bytes=17408 h=ceb0c494f82702b9
+floats model.layers.4.self_attn.o_proj.weight ERROR blk.4.attn_output.weight Q8_0 [128, 128] is quantized; a float vector (norm, bias, router) was expected
+tensor model.layers.4.mlp.router Q8_0 8x128 split=false il=0 bytes=16384 h=98970f122838fafe
+floats model.layers.4.mlp.router 1024 871ff9b8fe669983
+tensor model.layers.4.mlp.experts.gate_up Q8_0G 512x128 split=true il=32 bytes=34816 h=9a4a6f5d4e13fc21 second=Q8_0G/256x128/a269e5cb4835a1ab
+floats model.layers.4.mlp.experts.gate_up ERROR blk.4.ffn_gate_exps.weight Q8_0 [128, 32, 8] is quantized; a float vector (norm, bias, router) was expected
+tensor model.layers.4.mlp.experts.down Q8_0G 1024x32 split=false il=0 bytes=34816 h=a0f7dd47b10f5ae3
+floats model.layers.4.mlp.experts.down ERROR blk.4.ffn_down_exps.weight Q8_0 [32, 128, 8] is quantized; a float vector (norm, bias, router) was expected
+tensor backbone.layers.4.norm.weight Q8_0 1x128 split=false il=0 bytes=16384 h=ba868a963072b0c9
+floats backbone.layers.4.norm.weight 128 633a6a1aaeb8a353
+tensor model.layers.5.input_layernorm.weight Q8_0 1x128 split=false il=0 bytes=16384 h=c264f5bf9e912e08
+floats model.layers.5.input_layernorm.weight 128 1374daa56f00e949
+tensor model.layers.5.post_attention_layernorm.weight Q8_0 1x128 split=false il=0 bytes=16384 h=e96a07c59e470c35
+floats model.layers.5.post_attention_layernorm.weight 128 725c8e71d3656d84
+tensor model.layers.5.pre_feedforward_layernorm.weight Q8_0 1x128 split=false il=0 bytes=16384 h=e96a07c59e470c35
+floats model.layers.5.pre_feedforward_layernorm.weight 128 725c8e71d3656d84
+tensor model.layers.5.self_attn.kv_a_layernorm.weight Q8_0 1x64 split=false il=0 bytes=16384 h=d68e3158128af805
+floats model.layers.5.self_attn.kv_a_layernorm.weight 64 2f05f283c4ddc3f9
+tensor model.layers.5.self_attn.k_b_proj.weight Q8_0G 256x32 split=false il=0 bytes=8704 h=2fbc258cd2274427
+floats model.layers.5.self_attn.k_b_proj.weight ERROR blk.5.attn_k_b.weight Q8_0 [32, 64, 4] is quantized; a float vector (norm, bias, router) was expected
+tensor model.layers.5.self_attn.v_b_proj.weight Q8_0G 128x64 split=false il=0 bytes=8704 h=bbf14c9e02969e35
+floats model.layers.5.self_attn.v_b_proj.weight ERROR blk.5.attn_v_b.weight Q8_0 [64, 32, 4] is quantized; a float vector (norm, bias, router) was expected
+tensor model.layers.5.self_attn.kv_a_latent.weight Q8_0G 64x128 split=false il=0 bytes=8704 h=24a7b76e2bec111d
+floats model.layers.5.self_attn.kv_a_latent.weight ERROR blk.5.attn_kv_a_mqa.weight[0+64] Q8_0 [128, 64] is quantized; a float vector (norm, bias, router) was expected
+tensor model.layers.5.self_attn.k_pe_proj.weight Q8_0G 32x128 split=false il=0 bytes=4352 h=6d5ec56a041a3c37
+floats model.layers.5.self_attn.k_pe_proj.weight ERROR blk.5.attn_kv_a_mqa.weight[64+32] Q8_0 [128, 32] is quantized; a float vector (norm, bias, router) was expected
+tensor model.layers.5.mlp.shared.gate_up Q8_0G 128x128 split=true il=0 bytes=8704 h=5ee3cc99aa96ef9b second=Q8_0G/64x128/b47fb4586a615985
+floats model.layers.5.mlp.shared.gate_up ERROR blk.5.ffn_gate_shexp.weight Q8_0 [128, 64] is quantized; a float vector (norm, bias, router) was expected
+tensor model.layers.5.mlp.shared.down Q8_0G 128x64 split=false il=0 bytes=8704 h=588eaa669de0007f
+floats model.layers.5.mlp.shared.down ERROR blk.5.ffn_down_shexp.weight Q8_0 [64, 128] is quantized; a float vector (norm, bias, router) was expected
+tensor model.layers.5.self_attn.q_proj.weight Q8_0G 256x128 split=false il=0 bytes=34816 h=721ba578b62ef44b
+floats model.layers.5.self_attn.q_proj.weight ERROR blk.5.attn_q.weight Q8_0 [128, 256] is quantized; a float vector (norm, bias, router) was expected
+tensor model.layers.5.self_attn.o_proj.weight Q8_0G 128x128 split=false il=0 bytes=17408 h=3939faf3f3403ded
+floats model.layers.5.self_attn.o_proj.weight ERROR blk.5.attn_output.weight Q8_0 [128, 128] is quantized; a float vector (norm, bias, router) was expected
+tensor model.layers.5.mlp.router Q8_0 8x128 split=false il=0 bytes=16384 h=ac9a2045b956e429
+floats model.layers.5.mlp.router 1024 ea804cb1c6aa151c
+tensor model.layers.5.mlp.experts.gate_up Q8_0G 512x128 split=true il=32 bytes=34816 h=2798c2a37ac06d15 second=Q8_0G/256x128/ce094dfce04f8678
+floats model.layers.5.mlp.experts.gate_up ERROR blk.5.ffn_gate_exps.weight Q8_0 [128, 32, 8] is quantized; a float vector (norm, bias, router) was expected
+tensor model.layers.5.mlp.experts.down Q8_0G 1024x32 split=false il=0 bytes=34816 h=75f551c8230ac1a1
+floats model.layers.5.mlp.experts.down ERROR blk.5.ffn_down_exps.weight Q8_0 [32, 128, 8] is quantized; a float vector (norm, bias, router) was expected
+tensor backbone.layers.5.norm.weight Q8_0 1x128 split=false il=0 bytes=16384 h=c264f5bf9e912e08
+floats backbone.layers.5.norm.weight 128 1374daa56f00e949
+tensor model.layers.6.input_layernorm.weight Q8_0 1x128 split=false il=0 bytes=16384 h=8f5f22afda438d6b
+floats model.layers.6.input_layernorm.weight 128 230dff816d095a0e
+tensor model.layers.6.post_attention_layernorm.weight Q8_0 1x128 split=false il=0 bytes=16384 h=11e0e4d3901db37a
+floats model.layers.6.post_attention_layernorm.weight 128 27885ce54f8d4c73
+tensor model.layers.6.pre_feedforward_layernorm.weight Q8_0 1x128 split=false il=0 bytes=16384 h=11e0e4d3901db37a
+floats model.layers.6.pre_feedforward_layernorm.weight 128 27885ce54f8d4c73
+tensor model.layers.6.self_attn.kv_a_layernorm.weight Q8_0 1x64 split=false il=0 bytes=16384 h=a61067902018834c
+floats model.layers.6.self_attn.kv_a_layernorm.weight 64 3eaf77af58a91441
+tensor model.layers.6.self_attn.k_b_proj.weight Q8_0G 256x32 split=false il=0 bytes=8704 h=82b493ae31b31c35
+floats model.layers.6.self_attn.k_b_proj.weight ERROR blk.6.attn_k_b.weight Q8_0 [32, 64, 4] is quantized; a float vector (norm, bias, router) was expected
+tensor model.layers.6.self_attn.v_b_proj.weight Q8_0G 128x64 split=false il=0 bytes=8704 h=53a64bac07b00971
+floats model.layers.6.self_attn.v_b_proj.weight ERROR blk.6.attn_v_b.weight Q8_0 [64, 32, 4] is quantized; a float vector (norm, bias, router) was expected
+tensor model.layers.6.self_attn.kv_a_latent.weight Q8_0G 64x128 split=false il=0 bytes=8704 h=6862d957d479e9a1
+floats model.layers.6.self_attn.kv_a_latent.weight ERROR blk.6.attn_kv_a_mqa.weight[0+64] Q8_0 [128, 64] is quantized; a float vector (norm, bias, router) was expected
+tensor model.layers.6.self_attn.k_pe_proj.weight Q8_0G 32x128 split=false il=0 bytes=4352 h=36c354ee01e8001c
+floats model.layers.6.self_attn.k_pe_proj.weight ERROR blk.6.attn_kv_a_mqa.weight[64+32] Q8_0 [128, 32] is quantized; a float vector (norm, bias, router) was expected
+tensor model.layers.6.mlp.shared.gate_up Q8_0G 128x128 split=true il=0 bytes=8704 h=6894a378132c980c second=Q8_0G/64x128/689d78d6ec633630
+floats model.layers.6.mlp.shared.gate_up ERROR blk.6.ffn_gate_shexp.weight Q8_0 [128, 64] is quantized; a float vector (norm, bias, router) was expected
+tensor model.layers.6.mlp.shared.down Q8_0G 128x64 split=false il=0 bytes=8704 h=7f79f6c48ebda30d
+floats model.layers.6.mlp.shared.down ERROR blk.6.ffn_down_shexp.weight Q8_0 [64, 128] is quantized; a float vector (norm, bias, router) was expected
+tensor model.layers.6.self_attn.q_proj.weight Q8_0G 256x128 split=false il=0 bytes=34816 h=38a05b9af97bc775
+floats model.layers.6.self_attn.q_proj.weight ERROR blk.6.attn_q.weight Q8_0 [128, 256] is quantized; a float vector (norm, bias, router) was expected
+tensor model.layers.6.self_attn.o_proj.weight Q8_0G 128x128 split=false il=0 bytes=17408 h=ae7bc9fc3664e06f
+floats model.layers.6.self_attn.o_proj.weight ERROR blk.6.attn_output.weight Q8_0 [128, 128] is quantized; a float vector (norm, bias, router) was expected
+tensor model.layers.6.mlp.router Q8_0 8x128 split=false il=0 bytes=16384 h=c2b8d7b453138700
+floats model.layers.6.mlp.router 1024 9a2a2c57bd17e85a
+tensor model.layers.6.mlp.experts.gate_up Q8_0G 512x128 split=true il=32 bytes=34816 h=88f91d97f6519ca9 second=Q8_0G/256x128/6216c7762de19d65
+floats model.layers.6.mlp.experts.gate_up ERROR blk.6.ffn_gate_exps.weight Q8_0 [128, 32, 8] is quantized; a float vector (norm, bias, router) was expected
+tensor model.layers.6.mlp.experts.down Q8_0G 1024x32 split=false il=0 bytes=34816 h=2d6ebfd2f048eaa9
+floats model.layers.6.mlp.experts.down ERROR blk.6.ffn_down_exps.weight Q8_0 [32, 128, 8] is quantized; a float vector (norm, bias, router) was expected
+tensor backbone.layers.6.norm.weight Q8_0 1x128 split=false il=0 bytes=16384 h=8f5f22afda438d6b
+floats backbone.layers.6.norm.weight 128 230dff816d095a0e
+tensor model.layers.7.input_layernorm.weight Q8_0 1x128 split=false il=0 bytes=16384 h=ddcdc6f95a95f3aa
+floats model.layers.7.input_layernorm.weight 128 ef72f5f2cb219807
+tensor model.layers.7.post_attention_layernorm.weight Q8_0 1x128 split=false il=0 bytes=16384 h=99cb5494f9155814
+floats model.layers.7.post_attention_layernorm.weight 128 12a94e9119f0f569
+tensor model.layers.7.pre_feedforward_layernorm.weight Q8_0 1x128 split=false il=0 bytes=16384 h=99cb5494f9155814
+floats model.layers.7.pre_feedforward_layernorm.weight 128 12a94e9119f0f569
+tensor model.layers.7.self_attn.kv_a_layernorm.weight Q8_0 1x64 split=false il=0 bytes=16384 h=f7768993ca4dd626
+floats model.layers.7.self_attn.kv_a_layernorm.weight 64 bf553e7e5911825d
+tensor model.layers.7.self_attn.k_b_proj.weight Q8_0G 256x32 split=false il=0 bytes=8704 h=91873ea76b9fe604
+floats model.layers.7.self_attn.k_b_proj.weight ERROR blk.7.attn_k_b.weight Q8_0 [32, 64, 4] is quantized; a float vector (norm, bias, router) was expected
+tensor model.layers.7.self_attn.v_b_proj.weight Q8_0G 128x64 split=false il=0 bytes=8704 h=5af2831886b35592
+floats model.layers.7.self_attn.v_b_proj.weight ERROR blk.7.attn_v_b.weight Q8_0 [64, 32, 4] is quantized; a float vector (norm, bias, router) was expected
+tensor model.layers.7.self_attn.kv_a_latent.weight Q8_0G 64x128 split=false il=0 bytes=8704 h=af2c59ae5e7f0f19
+floats model.layers.7.self_attn.kv_a_latent.weight ERROR blk.7.attn_kv_a_mqa.weight[0+64] Q8_0 [128, 64] is quantized; a float vector (norm, bias, router) was expected
+tensor model.layers.7.self_attn.k_pe_proj.weight Q8_0G 32x128 split=false il=0 bytes=4352 h=8739280fd48b5fbd
+floats model.layers.7.self_attn.k_pe_proj.weight ERROR blk.7.attn_kv_a_mqa.weight[64+32] Q8_0 [128, 32] is quantized; a float vector (norm, bias, router) was expected
+tensor model.layers.7.mlp.shared.gate_up Q8_0G 128x128 split=true il=0 bytes=8704 h=b6e89659791fc243 second=Q8_0G/64x128/ca659625d33c6533
+floats model.layers.7.mlp.shared.gate_up ERROR blk.7.ffn_gate_shexp.weight Q8_0 [128, 64] is quantized; a float vector (norm, bias, router) was expected
+tensor model.layers.7.mlp.shared.down Q8_0G 128x64 split=false il=0 bytes=8704 h=30a92f2df6a62b6c
+floats model.layers.7.mlp.shared.down ERROR blk.7.ffn_down_shexp.weight Q8_0 [64, 128] is quantized; a float vector (norm, bias, router) was expected
+tensor model.layers.7.self_attn.q_proj.weight Q8_0G 256x128 split=false il=0 bytes=34816 h=e786faf683ccb0f5
+floats model.layers.7.self_attn.q_proj.weight ERROR blk.7.attn_q.weight Q8_0 [128, 256] is quantized; a float vector (norm, bias, router) was expected
+tensor model.layers.7.self_attn.o_proj.weight Q8_0G 128x128 split=false il=0 bytes=17408 h=7a1864d9e35d0aa7
+floats model.layers.7.self_attn.o_proj.weight ERROR blk.7.attn_output.weight Q8_0 [128, 128] is quantized; a float vector (norm, bias, router) was expected
+tensor model.layers.7.mlp.router Q8_0 8x128 split=false il=0 bytes=16384 h=416b87172fbf73e0
+floats model.layers.7.mlp.router 1024 55795fe1cdb9f2fa
+tensor model.layers.7.mlp.experts.gate_up Q8_0G 512x128 split=true il=32 bytes=34816 h=ee5d5f2542c89ef1 second=Q8_0G/256x128/28f6efeb5ba4955b
+floats model.layers.7.mlp.experts.gate_up ERROR blk.7.ffn_gate_exps.weight Q8_0 [128, 32, 8] is quantized; a float vector (norm, bias, router) was expected
+tensor model.layers.7.mlp.experts.down Q8_0G 1024x32 split=false il=0 bytes=34816 h=cde2ca2bb986bdf6
+floats model.layers.7.mlp.experts.down ERROR blk.7.ffn_down_exps.weight Q8_0 [32, 128, 8] is quantized; a float vector (norm, bias, router) was expected
+tensor backbone.layers.7.norm.weight Q8_0 1x128 split=false il=0 bytes=16384 h=ddcdc6f95a95f3aa
+floats backbone.layers.7.norm.weight 128 ef72f5f2cb219807
+tensor model.layers.8.input_layernorm.weight Q8_0 1x128 split=false il=0 bytes=16384 h=34da1a48c1bc8c10
+floats model.layers.8.input_layernorm.weight 128 150ba6600cf3b683
+tensor model.layers.8.post_attention_layernorm.weight Q8_0 1x128 split=false il=0 bytes=16384 h=4d9cd4a50d9f2fef
+floats model.layers.8.post_attention_layernorm.weight 128 51b49f3d34fbfa82
+tensor model.layers.8.pre_feedforward_layernorm.weight Q8_0 1x128 split=false il=0 bytes=16384 h=4d9cd4a50d9f2fef
+floats model.layers.8.pre_feedforward_layernorm.weight 128 51b49f3d34fbfa82
+tensor model.layers.8.self_attn.kv_a_layernorm.weight Q8_0 1x64 split=false il=0 bytes=16384 h=c73853b31ad4f598
+floats model.layers.8.self_attn.kv_a_layernorm.weight 64 79c77b534d215dff
+tensor model.layers.8.self_attn.k_b_proj.weight Q8_0G 256x32 split=false il=0 bytes=8704 h=158ba2e0b3a494a6
+floats model.layers.8.self_attn.k_b_proj.weight ERROR blk.8.attn_k_b.weight Q8_0 [32, 64, 4] is quantized; a float vector (norm, bias, router) was expected
+tensor model.layers.8.self_attn.v_b_proj.weight Q8_0G 128x64 split=false il=0 bytes=8704 h=6c3d6a90c75a40fd
+floats model.layers.8.self_attn.v_b_proj.weight ERROR blk.8.attn_v_b.weight Q8_0 [64, 32, 4] is quantized; a float vector (norm, bias, router) was expected
+tensor model.layers.8.self_attn.kv_a_latent.weight Q8_0G 64x128 split=false il=0 bytes=8704 h=3d8b70d4b093ab8
+floats model.layers.8.self_attn.kv_a_latent.weight ERROR blk.8.attn_kv_a_mqa.weight[0+64] Q8_0 [128, 64] is quantized; a float vector (norm, bias, router) was expected
+tensor model.layers.8.self_attn.k_pe_proj.weight Q8_0G 32x128 split=false il=0 bytes=4352 h=893bd2a222d0baa
+floats model.layers.8.self_attn.k_pe_proj.weight ERROR blk.8.attn_kv_a_mqa.weight[64+32] Q8_0 [128, 32] is quantized; a float vector (norm, bias, router) was expected
+tensor model.layers.8.mlp.shared.gate_up Q8_0G 128x128 split=true il=0 bytes=8704 h=2f73173ff3795ddc second=Q8_0G/64x128/f6f27e923e0b5d12
+floats model.layers.8.mlp.shared.gate_up ERROR blk.8.ffn_gate_shexp.weight Q8_0 [128, 64] is quantized; a float vector (norm, bias, router) was expected
+tensor model.layers.8.mlp.shared.down Q8_0G 128x64 split=false il=0 bytes=8704 h=5b3b4ea2a3ebe4a
+floats model.layers.8.mlp.shared.down ERROR blk.8.ffn_down_shexp.weight Q8_0 [64, 128] is quantized; a float vector (norm, bias, router) was expected
+tensor model.layers.8.self_attn.q_proj.weight Q8_0G 256x128 split=false il=0 bytes=34816 h=1a86587641f9119f
+floats model.layers.8.self_attn.q_proj.weight ERROR blk.8.attn_q.weight Q8_0 [128, 256] is quantized; a float vector (norm, bias, router) was expected
+tensor model.layers.8.self_attn.o_proj.weight Q8_0G 128x128 split=false il=0 bytes=17408 h=7a95f58f79c2ed4c
+floats model.layers.8.self_attn.o_proj.weight ERROR blk.8.attn_output.weight Q8_0 [128, 128] is quantized; a float vector (norm, bias, router) was expected
+tensor model.layers.8.mlp.router Q8_0 8x128 split=false il=0 bytes=16384 h=41b6a3d54d534931
+floats model.layers.8.mlp.router 1024 4bfc418a42b3850f
+tensor model.layers.8.mlp.experts.gate_up Q8_0G 512x128 split=true il=32 bytes=34816 h=530331e5108b7f24 second=Q8_0G/256x128/51578320bbedd745
+floats model.layers.8.mlp.experts.gate_up ERROR blk.8.ffn_gate_exps.weight Q8_0 [128, 32, 8] is quantized; a float vector (norm, bias, router) was expected
+tensor model.layers.8.mlp.experts.down Q8_0G 1024x32 split=false il=0 bytes=34816 h=e49bdee000258586
+floats model.layers.8.mlp.experts.down ERROR blk.8.ffn_down_exps.weight Q8_0 [32, 128, 8] is quantized; a float vector (norm, bias, router) was expected
+tensor backbone.layers.8.norm.weight Q8_0 1x128 split=false il=0 bytes=16384 h=34da1a48c1bc8c10
+floats backbone.layers.8.norm.weight 128 150ba6600cf3b683
+tensor model.layers.9.input_layernorm.weight Q8_0 1x128 split=false il=0 bytes=16384 h=80bc841333142817
+floats model.layers.9.input_layernorm.weight 128 36e7edbc22f8c5bb
+tensor model.layers.9.post_attention_layernorm.weight Q8_0 1x128 split=false il=0 bytes=16384 h=f9c8d07638bdf4b3
+floats model.layers.9.post_attention_layernorm.weight 128 211bfe1f183ac879
+tensor model.layers.9.pre_feedforward_layernorm.weight Q8_0 1x128 split=false il=0 bytes=16384 h=f9c8d07638bdf4b3
+floats model.layers.9.pre_feedforward_layernorm.weight 128 211bfe1f183ac879
+tensor model.layers.9.self_attn.kv_a_layernorm.weight Q8_0 1x64 split=false il=0 bytes=16384 h=15d222d95f800fe1
+floats model.layers.9.self_attn.kv_a_layernorm.weight 64 66254d6303503a68
+tensor model.layers.9.self_attn.k_b_proj.weight Q8_0G 256x32 split=false il=0 bytes=8704 h=1b60674ab234fd1e
+floats model.layers.9.self_attn.k_b_proj.weight ERROR blk.9.attn_k_b.weight Q8_0 [32, 64, 4] is quantized; a float vector (norm, bias, router) was expected
+tensor model.layers.9.self_attn.v_b_proj.weight Q8_0G 128x64 split=false il=0 bytes=8704 h=31a0cb3635eb2e83
+floats model.layers.9.self_attn.v_b_proj.weight ERROR blk.9.attn_v_b.weight Q8_0 [64, 32, 4] is quantized; a float vector (norm, bias, router) was expected
+tensor model.layers.9.self_attn.kv_a_latent.weight Q8_0G 64x128 split=false il=0 bytes=8704 h=e6a35ad9117b1b82
+floats model.layers.9.self_attn.kv_a_latent.weight ERROR blk.9.attn_kv_a_mqa.weight[0+64] Q8_0 [128, 64] is quantized; a float vector (norm, bias, router) was expected
+tensor model.layers.9.self_attn.k_pe_proj.weight Q8_0G 32x128 split=false il=0 bytes=4352 h=f3bd944173eeef53
+floats model.layers.9.self_attn.k_pe_proj.weight ERROR blk.9.attn_kv_a_mqa.weight[64+32] Q8_0 [128, 32] is quantized; a float vector (norm, bias, router) was expected
+tensor model.layers.9.mlp.shared.gate_up Q8_0G 128x128 split=true il=0 bytes=8704 h=71f3474a16e110d7 second=Q8_0G/64x128/5ed24550174344cc
+floats model.layers.9.mlp.shared.gate_up ERROR blk.9.ffn_gate_shexp.weight Q8_0 [128, 64] is quantized; a float vector (norm, bias, router) was expected
+tensor model.layers.9.mlp.shared.down Q8_0G 128x64 split=false il=0 bytes=8704 h=ed9bc12d7b373088
+floats model.layers.9.mlp.shared.down ERROR blk.9.ffn_down_shexp.weight Q8_0 [64, 128] is quantized; a float vector (norm, bias, router) was expected
+tensor model.layers.9.self_attn.q_proj.weight Q8_0G 256x128 split=false il=0 bytes=34816 h=9777f7be02a13aeb
+floats model.layers.9.self_attn.q_proj.weight ERROR blk.9.attn_q.weight Q8_0 [128, 256] is quantized; a float vector (norm, bias, router) was expected
+tensor model.layers.9.self_attn.o_proj.weight Q8_0G 128x128 split=false il=0 bytes=17408 h=da4f838ceaac3e20
+floats model.layers.9.self_attn.o_proj.weight ERROR blk.9.attn_output.weight Q8_0 [128, 128] is quantized; a float vector (norm, bias, router) was expected
+tensor model.layers.9.mlp.router Q8_0 8x128 split=false il=0 bytes=16384 h=4e9da3558f6fe926
+floats model.layers.9.mlp.router 1024 9fc15618266e3755
+tensor model.layers.9.mlp.experts.gate_up Q8_0G 512x128 split=true il=32 bytes=34816 h=31b7196c88135816 second=Q8_0G/256x128/ad8637fe39b271b5
+floats model.layers.9.mlp.experts.gate_up ERROR blk.9.ffn_gate_exps.weight Q8_0 [128, 32, 8] is quantized; a float vector (norm, bias, router) was expected
+tensor model.layers.9.mlp.experts.down Q8_0G 1024x32 split=false il=0 bytes=34816 h=4c5dac36fab04b3c
+floats model.layers.9.mlp.experts.down ERROR blk.9.ffn_down_exps.weight Q8_0 [32, 128, 8] is quantized; a float vector (norm, bias, router) was expected
+tensor backbone.layers.9.norm.weight Q8_0 1x128 split=false il=0 bytes=16384 h=80bc841333142817
+floats backbone.layers.9.norm.weight 128 36e7edbc22f8c5bb
+tensor model.layers.10.input_layernorm.weight Q8_0 1x128 split=false il=0 bytes=16384 h=29e7e4b26233b6eb
+floats model.layers.10.input_layernorm.weight 128 4a158d67656b429a
+tensor model.layers.10.post_attention_layernorm.weight Q8_0 1x128 split=false il=0 bytes=16384 h=afec2257c5eef2cc
+floats model.layers.10.post_attention_layernorm.weight 128 52a328bd00e31a35
+tensor model.layers.10.pre_feedforward_layernorm.weight Q8_0 1x128 split=false il=0 bytes=16384 h=afec2257c5eef2cc
+floats model.layers.10.pre_feedforward_layernorm.weight 128 52a328bd00e31a35
+tensor model.layers.10.self_attn.kv_a_layernorm.weight Q8_0 1x64 split=false il=0 bytes=16384 h=a6543e0a653507ec
+floats model.layers.10.self_attn.kv_a_layernorm.weight 64 679395d29abfade4
+tensor model.layers.10.self_attn.k_b_proj.weight Q8_0G 256x32 split=false il=0 bytes=8704 h=bf81f908074c600b
+floats model.layers.10.self_attn.k_b_proj.weight ERROR blk.10.attn_k_b.weight Q8_0 [32, 64, 4] is quantized; a float vector (norm, bias, router) was expected
+tensor model.layers.10.self_attn.v_b_proj.weight Q8_0G 128x64 split=false il=0 bytes=8704 h=a0b2cef7421820ed
+floats model.layers.10.self_attn.v_b_proj.weight ERROR blk.10.attn_v_b.weight Q8_0 [64, 32, 4] is quantized; a float vector (norm, bias, router) was expected
+tensor model.layers.10.self_attn.kv_a_latent.weight Q8_0G 64x128 split=false il=0 bytes=8704 h=62475ed7f5b8fe2f
+floats model.layers.10.self_attn.kv_a_latent.weight ERROR blk.10.attn_kv_a_mqa.weight[0+64] Q8_0 [128, 64] is quantized; a float vector (norm, bias, router) was expected
+tensor model.layers.10.self_attn.k_pe_proj.weight Q8_0G 32x128 split=false il=0 bytes=4352 h=699c0dc0a52b442
+floats model.layers.10.self_attn.k_pe_proj.weight ERROR blk.10.attn_kv_a_mqa.weight[64+32] Q8_0 [128, 32] is quantized; a float vector (norm, bias, router) was expected
+tensor model.layers.10.mlp.shared.gate_up Q8_0G 128x128 split=true il=0 bytes=8704 h=d0dbf982c19eb4f4 second=Q8_0G/64x128/2e86afdb577188a1
+floats model.layers.10.mlp.shared.gate_up ERROR blk.10.ffn_gate_shexp.weight Q8_0 [128, 64] is quantized; a float vector (norm, bias, router) was expected
+tensor model.layers.10.mlp.shared.down Q8_0G 128x64 split=false il=0 bytes=8704 h=594d1c906d1c433d
+floats model.layers.10.mlp.shared.down ERROR blk.10.ffn_down_shexp.weight Q8_0 [64, 128] is quantized; a float vector (norm, bias, router) was expected
+tensor model.layers.10.self_attn.q_proj.weight Q8_0G 256x128 split=false il=0 bytes=34816 h=456784fb8de4246e
+floats model.layers.10.self_attn.q_proj.weight ERROR blk.10.attn_q.weight Q8_0 [128, 256] is quantized; a float vector (norm, bias, router) was expected
+tensor model.layers.10.self_attn.o_proj.weight Q8_0G 128x128 split=false il=0 bytes=17408 h=dbdbc385c80f1a88
+floats model.layers.10.self_attn.o_proj.weight ERROR blk.10.attn_output.weight Q8_0 [128, 128] is quantized; a float vector (norm, bias, router) was expected
+tensor model.layers.10.mlp.router Q8_0 8x128 split=false il=0 bytes=16384 h=653925b3d10a6abf
+floats model.layers.10.mlp.router 1024 493c942b45c232cc
+tensor model.layers.10.mlp.experts.gate_up Q8_0G 512x128 split=true il=32 bytes=34816 h=a4a35e99173fdb94 second=Q8_0G/256x128/57f2f1a3a9d2053b
+floats model.layers.10.mlp.experts.gate_up ERROR blk.10.ffn_gate_exps.weight Q8_0 [128, 32, 8] is quantized; a float vector (norm, bias, router) was expected
+tensor model.layers.10.mlp.experts.down Q8_0G 1024x32 split=false il=0 bytes=34816 h=d52a5f8f70604a52
+floats model.layers.10.mlp.experts.down ERROR blk.10.ffn_down_exps.weight Q8_0 [32, 128, 8] is quantized; a float vector (norm, bias, router) was expected
+tensor backbone.layers.10.norm.weight Q8_0 1x128 split=false il=0 bytes=16384 h=29e7e4b26233b6eb
+floats backbone.layers.10.norm.weight 128 4a158d67656b429a
+tensor model.layers.11.input_layernorm.weight Q8_0 1x128 split=false il=0 bytes=16384 h=7abbb51a3101921b
+floats model.layers.11.input_layernorm.weight 128 eb65969ee4aa6086
+tensor model.layers.11.post_attention_layernorm.weight Q8_0 1x128 split=false il=0 bytes=16384 h=aad8e39891b2c02
+floats model.layers.11.post_attention_layernorm.weight 128 492d817e8c87420c
+tensor model.layers.11.pre_feedforward_layernorm.weight Q8_0 1x128 split=false il=0 bytes=16384 h=aad8e39891b2c02
+floats model.layers.11.pre_feedforward_layernorm.weight 128 492d817e8c87420c
+tensor model.layers.11.self_attn.kv_a_layernorm.weight Q8_0 1x64 split=false il=0 bytes=16384 h=b600ac69ca76edbc
+floats model.layers.11.self_attn.kv_a_layernorm.weight 64 8cc4280a35efbae0
+tensor model.layers.11.self_attn.k_b_proj.weight Q8_0G 256x32 split=false il=0 bytes=8704 h=6fd954d9326015c8
+floats model.layers.11.self_attn.k_b_proj.weight ERROR blk.11.attn_k_b.weight Q8_0 [32, 64, 4] is quantized; a float vector (norm, bias, router) was expected
+tensor model.layers.11.self_attn.v_b_proj.weight Q8_0G 128x64 split=false il=0 bytes=8704 h=b937edd80e8630b1
+floats model.layers.11.self_attn.v_b_proj.weight ERROR blk.11.attn_v_b.weight Q8_0 [64, 32, 4] is quantized; a float vector (norm, bias, router) was expected
+tensor model.layers.11.self_attn.kv_a_latent.weight Q8_0G 64x128 split=false il=0 bytes=8704 h=d0ad98bfe0a2df9
+floats model.layers.11.self_attn.kv_a_latent.weight ERROR blk.11.attn_kv_a_mqa.weight[0+64] Q8_0 [128, 64] is quantized; a float vector (norm, bias, router) was expected
+tensor model.layers.11.self_attn.k_pe_proj.weight Q8_0G 32x128 split=false il=0 bytes=4352 h=24f77f52237f667f
+floats model.layers.11.self_attn.k_pe_proj.weight ERROR blk.11.attn_kv_a_mqa.weight[64+32] Q8_0 [128, 32] is quantized; a float vector (norm, bias, router) was expected
+tensor model.layers.11.mlp.shared.gate_up Q8_0G 128x128 split=true il=0 bytes=8704 h=1c443ee5b6f84855 second=Q8_0G/64x128/828860188e5babc8
+floats model.layers.11.mlp.shared.gate_up ERROR blk.11.ffn_gate_shexp.weight Q8_0 [128, 64] is quantized; a float vector (norm, bias, router) was expected
+tensor model.layers.11.mlp.shared.down Q8_0G 128x64 split=false il=0 bytes=8704 h=ce65f1c8ac947424
+floats model.layers.11.mlp.shared.down ERROR blk.11.ffn_down_shexp.weight Q8_0 [64, 128] is quantized; a float vector (norm, bias, router) was expected
+tensor model.layers.11.self_attn.q_proj.weight Q8_0G 256x128 split=false il=0 bytes=34816 h=1267309f0f830723
+floats model.layers.11.self_attn.q_proj.weight ERROR blk.11.attn_q.weight Q8_0 [128, 256] is quantized; a float vector (norm, bias, router) was expected
+tensor model.layers.11.self_attn.o_proj.weight Q8_0G 128x128 split=false il=0 bytes=17408 h=92676dd24374d592
+floats model.layers.11.self_attn.o_proj.weight ERROR blk.11.attn_output.weight Q8_0 [128, 128] is quantized; a float vector (norm, bias, router) was expected
+tensor model.layers.11.mlp.router Q8_0 8x128 split=false il=0 bytes=16384 h=261188f46bbfe3fa
+floats model.layers.11.mlp.router 1024 aa89767aab19df52
+tensor model.layers.11.mlp.experts.gate_up Q8_0G 512x128 split=true il=32 bytes=34816 h=872ac7f828b4b1dc second=Q8_0G/256x128/ed583155b523c1db
+floats model.layers.11.mlp.experts.gate_up ERROR blk.11.ffn_gate_exps.weight Q8_0 [128, 32, 8] is quantized; a float vector (norm, bias, router) was expected
+tensor model.layers.11.mlp.experts.down Q8_0G 1024x32 split=false il=0 bytes=34816 h=68ca86e03c365b76
+floats model.layers.11.mlp.experts.down ERROR blk.11.ffn_down_exps.weight Q8_0 [32, 128, 8] is quantized; a float vector (norm, bias, router) was expected
+tensor backbone.layers.11.norm.weight Q8_0 1x128 split=false il=0 bytes=16384 h=7abbb51a3101921b
+floats backbone.layers.11.norm.weight 128 eb65969ee4aa6086
+tensor model.layers.12.input_layernorm.weight Q8_0 1x128 split=false il=0 bytes=16384 h=a73bd0f8b457aac3
+floats model.layers.12.input_layernorm.weight 128 aed6861230523bc7
+tensor model.layers.12.post_attention_layernorm.weight Q8_0 1x128 split=false il=0 bytes=16384 h=a0e6b5d5e424912
+floats model.layers.12.post_attention_layernorm.weight 128 b59e9c6a542acc4f
+tensor model.layers.12.pre_feedforward_layernorm.weight Q8_0 1x128 split=false il=0 bytes=16384 h=a0e6b5d5e424912
+floats model.layers.12.pre_feedforward_layernorm.weight 128 b59e9c6a542acc4f
+tensor model.layers.12.self_attn.kv_a_layernorm.weight Q8_0 1x64 split=false il=0 bytes=16384 h=2ad6a222bff129aa
+floats model.layers.12.self_attn.kv_a_layernorm.weight 64 30a196ca75a6da32
+tensor model.layers.12.self_attn.k_b_proj.weight Q8_0G 256x32 split=false il=0 bytes=8704 h=6ceeb3e20a91dd3c
+floats model.layers.12.self_attn.k_b_proj.weight ERROR blk.12.attn_k_b.weight Q8_0 [32, 64, 4] is quantized; a float vector (norm, bias, router) was expected
+tensor model.layers.12.self_attn.v_b_proj.weight Q8_0G 128x64 split=false il=0 bytes=8704 h=1979ee0dbc21e44f
+floats model.layers.12.self_attn.v_b_proj.weight ERROR blk.12.attn_v_b.weight Q8_0 [64, 32, 4] is quantized; a float vector (norm, bias, router) was expected
+tensor model.layers.12.self_attn.kv_a_latent.weight Q8_0G 64x128 split=false il=0 bytes=8704 h=a614d23ab688c91f
+floats model.layers.12.self_attn.kv_a_latent.weight ERROR blk.12.attn_kv_a_mqa.weight[0+64] Q8_0 [128, 64] is quantized; a float vector (norm, bias, router) was expected
+tensor model.layers.12.self_attn.k_pe_proj.weight Q8_0G 32x128 split=false il=0 bytes=4352 h=698598ed84eb8d2c
+floats model.layers.12.self_attn.k_pe_proj.weight ERROR blk.12.attn_kv_a_mqa.weight[64+32] Q8_0 [128, 32] is quantized; a float vector (norm, bias, router) was expected
+tensor model.layers.12.mlp.shared.gate_up Q8_0G 128x128 split=true il=0 bytes=8704 h=86e1103ca2d90633 second=Q8_0G/64x128/b105c05345cac415
+floats model.layers.12.mlp.shared.gate_up ERROR blk.12.ffn_gate_shexp.weight Q8_0 [128, 64] is quantized; a float vector (norm, bias, router) was expected
+tensor model.layers.12.mlp.shared.down Q8_0G 128x64 split=false il=0 bytes=8704 h=72c0324102e6dce1
+floats model.layers.12.mlp.shared.down ERROR blk.12.ffn_down_shexp.weight Q8_0 [64, 128] is quantized; a float vector (norm, bias, router) was expected
+tensor model.layers.12.self_attn.q_proj.weight Q8_0G 256x128 split=false il=0 bytes=34816 h=c8e6b02eb0877684
+floats model.layers.12.self_attn.q_proj.weight ERROR blk.12.attn_q.weight Q8_0 [128, 256] is quantized; a float vector (norm, bias, router) was expected
+tensor model.layers.12.self_attn.o_proj.weight Q8_0G 128x128 split=false il=0 bytes=17408 h=19672b550ccb8a7c
+floats model.layers.12.self_attn.o_proj.weight ERROR blk.12.attn_output.weight Q8_0 [128, 128] is quantized; a float vector (norm, bias, router) was expected
+tensor model.layers.12.mlp.router Q8_0 8x128 split=false il=0 bytes=16384 h=1035ae4b1dc24878
+floats model.layers.12.mlp.router 1024 f68bdba77d6fb06f
+tensor model.layers.12.mlp.experts.gate_up Q8_0G 512x128 split=true il=32 bytes=34816 h=89929ec93869b55a second=Q8_0G/256x128/b42083c2314ace3f
+floats model.layers.12.mlp.experts.gate_up ERROR blk.12.ffn_gate_exps.weight Q8_0 [128, 32, 8] is quantized; a float vector (norm, bias, router) was expected
+tensor model.layers.12.mlp.experts.down Q8_0G 1024x32 split=false il=0 bytes=34816 h=370e4123f386636b
+floats model.layers.12.mlp.experts.down ERROR blk.12.ffn_down_exps.weight Q8_0 [32, 128, 8] is quantized; a float vector (norm, bias, router) was expected
+tensor backbone.layers.12.norm.weight Q8_0 1x128 split=false il=0 bytes=16384 h=a73bd0f8b457aac3
+floats backbone.layers.12.norm.weight 128 aed6861230523bc7
+tensor model.layers.13.input_layernorm.weight Q8_0 1x128 split=false il=0 bytes=16384 h=7902a14cdf3919dd
+floats model.layers.13.input_layernorm.weight 128 c0c0521dade314f3
+tensor model.layers.13.post_attention_layernorm.weight Q8_0 1x128 split=false il=0 bytes=16384 h=f75feb4e15bc5184
+floats model.layers.13.post_attention_layernorm.weight 128 76eb842f38776a94
+tensor model.layers.13.pre_feedforward_layernorm.weight Q8_0 1x128 split=false il=0 bytes=16384 h=f75feb4e15bc5184
+floats model.layers.13.pre_feedforward_layernorm.weight 128 76eb842f38776a94
+tensor model.layers.13.self_attn.kv_a_layernorm.weight Q8_0 1x64 split=false il=0 bytes=16384 h=1e85dd700b4e2385
+floats model.layers.13.self_attn.kv_a_layernorm.weight 64 4ea5d43d67eb1500
+tensor model.layers.13.self_attn.k_b_proj.weight Q8_0G 256x32 split=false il=0 bytes=8704 h=9624fb32c4f845e5
+floats model.layers.13.self_attn.k_b_proj.weight ERROR blk.13.attn_k_b.weight Q8_0 [32, 64, 4] is quantized; a float vector (norm, bias, router) was expected
+tensor model.layers.13.self_attn.v_b_proj.weight Q8_0G 128x64 split=false il=0 bytes=8704 h=1be6c15b969a0eba
+floats model.layers.13.self_attn.v_b_proj.weight ERROR blk.13.attn_v_b.weight Q8_0 [64, 32, 4] is quantized; a float vector (norm, bias, router) was expected
+tensor model.layers.13.self_attn.kv_a_latent.weight Q8_0G 64x128 split=false il=0 bytes=8704 h=5ab14f96f1d491dc
+floats model.layers.13.self_attn.kv_a_latent.weight ERROR blk.13.attn_kv_a_mqa.weight[0+64] Q8_0 [128, 64] is quantized; a float vector (norm, bias, router) was expected
+tensor model.layers.13.self_attn.k_pe_proj.weight Q8_0G 32x128 split=false il=0 bytes=4352 h=da472da4bba82b57
+floats model.layers.13.self_attn.k_pe_proj.weight ERROR blk.13.attn_kv_a_mqa.weight[64+32] Q8_0 [128, 32] is quantized; a float vector (norm, bias, router) was expected
+tensor model.layers.13.mlp.shared.gate_up Q8_0G 128x128 split=true il=0 bytes=8704 h=942684ace697c903 second=Q8_0G/64x128/57b534d4b6cbd3c7
+floats model.layers.13.mlp.shared.gate_up ERROR blk.13.ffn_gate_shexp.weight Q8_0 [128, 64] is quantized; a float vector (norm, bias, router) was expected
+tensor model.layers.13.mlp.shared.down Q8_0G 128x64 split=false il=0 bytes=8704 h=2571f85c4f880755
+floats model.layers.13.mlp.shared.down ERROR blk.13.ffn_down_shexp.weight Q8_0 [64, 128] is quantized; a float vector (norm, bias, router) was expected
+tensor model.layers.13.self_attn.q_proj.weight Q8_0G 256x128 split=false il=0 bytes=34816 h=b70eb53534858b86
+floats model.layers.13.self_attn.q_proj.weight ERROR blk.13.attn_q.weight Q8_0 [128, 256] is quantized; a float vector (norm, bias, router) was expected
+tensor model.layers.13.self_attn.o_proj.weight Q8_0G 128x128 split=false il=0 bytes=17408 h=3ba5f551fcf08276
+floats model.layers.13.self_attn.o_proj.weight ERROR blk.13.attn_output.weight Q8_0 [128, 128] is quantized; a float vector (norm, bias, router) was expected
+tensor model.layers.13.mlp.router Q8_0 8x128 split=false il=0 bytes=16384 h=e9b47276921f9a08
+floats model.layers.13.mlp.router 1024 dcad1b1380c2fd36
+tensor model.layers.13.mlp.experts.gate_up Q8_0G 512x128 split=true il=32 bytes=34816 h=1b4cbb2c9fe4c27c second=Q8_0G/256x128/baf2f1fb90af6d25
+floats model.layers.13.mlp.experts.gate_up ERROR blk.13.ffn_gate_exps.weight Q8_0 [128, 32, 8] is quantized; a float vector (norm, bias, router) was expected
+tensor model.layers.13.mlp.experts.down Q8_0G 1024x32 split=false il=0 bytes=34816 h=29f98ca41b66694a
+floats model.layers.13.mlp.experts.down ERROR blk.13.ffn_down_exps.weight Q8_0 [32, 128, 8] is quantized; a float vector (norm, bias, router) was expected
+tensor backbone.layers.13.norm.weight Q8_0 1x128 split=false il=0 bytes=16384 h=7902a14cdf3919dd
+floats backbone.layers.13.norm.weight 128 c0c0521dade314f3
+tensor model.layers.14.input_layernorm.weight Q8_0 1x128 split=false il=0 bytes=16384 h=ef2fa89949c1dc3
+floats model.layers.14.input_layernorm.weight 128 c4bef38f6d57a37
+tensor model.layers.14.post_attention_layernorm.weight Q8_0 1x128 split=false il=0 bytes=16384 h=b90018521ce57227
+floats model.layers.14.post_attention_layernorm.weight 128 bedf4859e23d43d3
+tensor model.layers.14.pre_feedforward_layernorm.weight Q8_0 1x128 split=false il=0 bytes=16384 h=b90018521ce57227
+floats model.layers.14.pre_feedforward_layernorm.weight 128 bedf4859e23d43d3
+tensor model.layers.14.self_attn.kv_a_layernorm.weight Q8_0 1x64 split=false il=0 bytes=16384 h=e99af92bee2e611b
+floats model.layers.14.self_attn.kv_a_layernorm.weight 64 c197c992ea78f75
+tensor model.layers.14.self_attn.k_b_proj.weight Q8_0G 256x32 split=false il=0 bytes=8704 h=fc1e31b4c3bbb92
+floats model.layers.14.self_attn.k_b_proj.weight ERROR blk.14.attn_k_b.weight Q8_0 [32, 64, 4] is quantized; a float vector (norm, bias, router) was expected
+tensor model.layers.14.self_attn.v_b_proj.weight Q8_0G 128x64 split=false il=0 bytes=8704 h=102729531f1e3bc7
+floats model.layers.14.self_attn.v_b_proj.weight ERROR blk.14.attn_v_b.weight Q8_0 [64, 32, 4] is quantized; a float vector (norm, bias, router) was expected
+tensor model.layers.14.self_attn.kv_a_latent.weight Q8_0G 64x128 split=false il=0 bytes=8704 h=66a5befc744bd4db
+floats model.layers.14.self_attn.kv_a_latent.weight ERROR blk.14.attn_kv_a_mqa.weight[0+64] Q8_0 [128, 64] is quantized; a float vector (norm, bias, router) was expected
+tensor model.layers.14.self_attn.k_pe_proj.weight Q8_0G 32x128 split=false il=0 bytes=4352 h=75d7294107a06cb6
+floats model.layers.14.self_attn.k_pe_proj.weight ERROR blk.14.attn_kv_a_mqa.weight[64+32] Q8_0 [128, 32] is quantized; a float vector (norm, bias, router) was expected
+tensor model.layers.14.mlp.shared.gate_up Q8_0G 128x128 split=true il=0 bytes=8704 h=3e46b74ed435c019 second=Q8_0G/64x128/73ecd9c75dc6bb3e
+floats model.layers.14.mlp.shared.gate_up ERROR blk.14.ffn_gate_shexp.weight Q8_0 [128, 64] is quantized; a float vector (norm, bias, router) was expected
+tensor model.layers.14.mlp.shared.down Q8_0G 128x64 split=false il=0 bytes=8704 h=32b81201c1d1dec
+floats model.layers.14.mlp.shared.down ERROR blk.14.ffn_down_shexp.weight Q8_0 [64, 128] is quantized; a float vector (norm, bias, router) was expected
+tensor model.layers.14.self_attn.q_proj.weight Q8_0G 256x128 split=false il=0 bytes=34816 h=ba40e4a5e6c621e9
+floats model.layers.14.self_attn.q_proj.weight ERROR blk.14.attn_q.weight Q8_0 [128, 256] is quantized; a float vector (norm, bias, router) was expected
+tensor model.layers.14.self_attn.o_proj.weight Q8_0G 128x128 split=false il=0 bytes=17408 h=d1114eb5c48d526f
+floats model.layers.14.self_attn.o_proj.weight ERROR blk.14.attn_output.weight Q8_0 [128, 128] is quantized; a float vector (norm, bias, router) was expected
+tensor model.layers.14.mlp.router Q8_0 8x128 split=false il=0 bytes=16384 h=1ffad8a34a2bd982
+floats model.layers.14.mlp.router 1024 51dcd423477d161b
+tensor model.layers.14.mlp.experts.gate_up Q8_0G 512x128 split=true il=32 bytes=34816 h=3b07d2ffc6d84106 second=Q8_0G/256x128/70993c641b7ad638
+floats model.layers.14.mlp.experts.gate_up ERROR blk.14.ffn_gate_exps.weight Q8_0 [128, 32, 8] is quantized; a float vector (norm, bias, router) was expected
+tensor model.layers.14.mlp.experts.down Q8_0G 1024x32 split=false il=0 bytes=34816 h=77cffafe2f0b483c
+floats model.layers.14.mlp.experts.down ERROR blk.14.ffn_down_exps.weight Q8_0 [32, 128, 8] is quantized; a float vector (norm, bias, router) was expected
+tensor backbone.layers.14.norm.weight Q8_0 1x128 split=false il=0 bytes=16384 h=ef2fa89949c1dc3
+floats backbone.layers.14.norm.weight 128 c4bef38f6d57a37
+tensor model.layers.15.input_layernorm.weight Q8_0 1x128 split=false il=0 bytes=16384 h=9bd9d4b06c2d5921
+floats model.layers.15.input_layernorm.weight 128 4a81c274a9cf1c8c
+tensor model.layers.15.post_attention_layernorm.weight Q8_0 1x128 split=false il=0 bytes=16384 h=6e27b5dac5a7aa0f
+floats model.layers.15.post_attention_layernorm.weight 128 cd01af95fb7327b6
+tensor model.layers.15.pre_feedforward_layernorm.weight Q8_0 1x128 split=false il=0 bytes=16384 h=6e27b5dac5a7aa0f
+floats model.layers.15.pre_feedforward_layernorm.weight 128 cd01af95fb7327b6
+tensor model.layers.15.self_attn.kv_a_layernorm.weight Q8_0 1x64 split=false il=0 bytes=16384 h=5771b24d81fcfe90
+floats model.layers.15.self_attn.kv_a_layernorm.weight 64 2c7109ba3e61d6ee
+tensor model.layers.15.self_attn.k_b_proj.weight Q8_0G 256x32 split=false il=0 bytes=8704 h=f3d6adc1ff19588d
+floats model.layers.15.self_attn.k_b_proj.weight ERROR blk.15.attn_k_b.weight Q8_0 [32, 64, 4] is quantized; a float vector (norm, bias, router) was expected
+tensor model.layers.15.self_attn.v_b_proj.weight Q8_0G 128x64 split=false il=0 bytes=8704 h=71f86bd1ecee6cd6
+floats model.layers.15.self_attn.v_b_proj.weight ERROR blk.15.attn_v_b.weight Q8_0 [64, 32, 4] is quantized; a float vector (norm, bias, router) was expected
+tensor model.layers.15.self_attn.kv_a_latent.weight Q8_0G 64x128 split=false il=0 bytes=8704 h=7a914f4ee123cfe
+floats model.layers.15.self_attn.kv_a_latent.weight ERROR blk.15.attn_kv_a_mqa.weight[0+64] Q8_0 [128, 64] is quantized; a float vector (norm, bias, router) was expected
+tensor model.layers.15.self_attn.k_pe_proj.weight Q8_0G 32x128 split=false il=0 bytes=4352 h=49e89d929b37f02e
+floats model.layers.15.self_attn.k_pe_proj.weight ERROR blk.15.attn_kv_a_mqa.weight[64+32] Q8_0 [128, 32] is quantized; a float vector (norm, bias, router) was expected
+tensor model.layers.15.mlp.shared.gate_up Q8_0G 128x128 split=true il=0 bytes=8704 h=da6d99f44658ceaa second=Q8_0G/64x128/aa89c5261c1d9c83
+floats model.layers.15.mlp.shared.gate_up ERROR blk.15.ffn_gate_shexp.weight Q8_0 [128, 64] is quantized; a float vector (norm, bias, router) was expected
+tensor model.layers.15.mlp.shared.down Q8_0G 128x64 split=false il=0 bytes=8704 h=e24c87ae6d7f4bef
+floats model.layers.15.mlp.shared.down ERROR blk.15.ffn_down_shexp.weight Q8_0 [64, 128] is quantized; a float vector (norm, bias, router) was expected
+tensor model.layers.15.self_attn.q_proj.weight Q8_0G 256x128 split=false il=0 bytes=34816 h=954ef800fbbd97e7
+floats model.layers.15.self_attn.q_proj.weight ERROR blk.15.attn_q.weight Q8_0 [128, 256] is quantized; a float vector (norm, bias, router) was expected
+tensor model.layers.15.self_attn.o_proj.weight Q8_0G 128x128 split=false il=0 bytes=17408 h=de207158c3c0e6cd
+floats model.layers.15.self_attn.o_proj.weight ERROR blk.15.attn_output.weight Q8_0 [128, 128] is quantized; a float vector (norm, bias, router) was expected
+tensor model.layers.15.mlp.router Q8_0 8x128 split=false il=0 bytes=16384 h=56a599b9b19f7270
+floats model.layers.15.mlp.router 1024 f8a2ddda262a64fb
+tensor model.layers.15.mlp.experts.gate_up Q8_0G 512x128 split=true il=32 bytes=34816 h=60f8fbfc30fbb48 second=Q8_0G/256x128/9800f92072fbb02
+floats model.layers.15.mlp.experts.gate_up ERROR blk.15.ffn_gate_exps.weight Q8_0 [128, 32, 8] is quantized; a float vector (norm, bias, router) was expected
+tensor model.layers.15.mlp.experts.down Q8_0G 1024x32 split=false il=0 bytes=34816 h=d581e5ecfcd4999b
+floats model.layers.15.mlp.experts.down ERROR blk.15.ffn_down_exps.weight Q8_0 [32, 128, 8] is quantized; a float vector (norm, bias, router) was expected
+tensor backbone.layers.15.norm.weight Q8_0 1x128 split=false il=0 bytes=16384 h=9bd9d4b06c2d5921
+floats backbone.layers.15.norm.weight 128 4a81c274a9cf1c8c
+tensor model.layers.16.input_layernorm.weight Q8_0 1x128 split=false il=0 bytes=16384 h=62733a68414f2c53
+floats model.layers.16.input_layernorm.weight 128 aef6addab2f24f74
+tensor model.layers.16.post_attention_layernorm.weight Q8_0 1x128 split=false il=0 bytes=16384 h=91d6e6069661050
+floats model.layers.16.post_attention_layernorm.weight 128 53bb93850c577fab
+tensor model.layers.16.pre_feedforward_layernorm.weight Q8_0 1x128 split=false il=0 bytes=16384 h=91d6e6069661050
+floats model.layers.16.pre_feedforward_layernorm.weight 128 53bb93850c577fab
+tensor model.layers.16.self_attn.kv_a_layernorm.weight Q8_0 1x64 split=false il=0 bytes=16384 h=c0bc189082ec1307
+floats model.layers.16.self_attn.kv_a_layernorm.weight 64 17f892e5eb699cca
+tensor model.layers.16.self_attn.k_b_proj.weight Q8_0G 256x32 split=false il=0 bytes=8704 h=7484260c87434966
+floats model.layers.16.self_attn.k_b_proj.weight ERROR blk.16.attn_k_b.weight Q8_0 [32, 64, 4] is quantized; a float vector (norm, bias, router) was expected
+tensor model.layers.16.self_attn.v_b_proj.weight Q8_0G 128x64 split=false il=0 bytes=8704 h=9667d4fee4263d3f
+floats model.layers.16.self_attn.v_b_proj.weight ERROR blk.16.attn_v_b.weight Q8_0 [64, 32, 4] is quantized; a float vector (norm, bias, router) was expected
+tensor model.layers.16.self_attn.kv_a_latent.weight Q8_0G 64x128 split=false il=0 bytes=8704 h=ca3b6f851feb1ec6
+floats model.layers.16.self_attn.kv_a_latent.weight ERROR blk.16.attn_kv_a_mqa.weight[0+64] Q8_0 [128, 64] is quantized; a float vector (norm, bias, router) was expected
+tensor model.layers.16.self_attn.k_pe_proj.weight Q8_0G 32x128 split=false il=0 bytes=4352 h=6a849c05e0ea6d1d
+floats model.layers.16.self_attn.k_pe_proj.weight ERROR blk.16.attn_kv_a_mqa.weight[64+32] Q8_0 [128, 32] is quantized; a float vector (norm, bias, router) was expected
+tensor model.layers.16.mlp.shared.gate_up Q8_0G 128x128 split=true il=0 bytes=8704 h=305481d255c54140 second=Q8_0G/64x128/9431a0cd79159aca
+floats model.layers.16.mlp.shared.gate_up ERROR blk.16.ffn_gate_shexp.weight Q8_0 [128, 64] is quantized; a float vector (norm, bias, router) was expected
+tensor model.layers.16.mlp.shared.down Q8_0G 128x64 split=false il=0 bytes=8704 h=596766dffbe55482
+floats model.layers.16.mlp.shared.down ERROR blk.16.ffn_down_shexp.weight Q8_0 [64, 128] is quantized; a float vector (norm, bias, router) was expected
+tensor model.layers.16.self_attn.q_proj.weight Q8_0G 256x128 split=false il=0 bytes=34816 h=3c846928278b995d
+floats model.layers.16.self_attn.q_proj.weight ERROR blk.16.attn_q.weight Q8_0 [128, 256] is quantized; a float vector (norm, bias, router) was expected
+tensor model.layers.16.self_attn.o_proj.weight Q8_0G 128x128 split=false il=0 bytes=17408 h=5351de0660538fd3
+floats model.layers.16.self_attn.o_proj.weight ERROR blk.16.attn_output.weight Q8_0 [128, 128] is quantized; a float vector (norm, bias, router) was expected
+tensor model.layers.16.mlp.router Q8_0 8x128 split=false il=0 bytes=16384 h=ae2b2712579c39b6
+floats model.layers.16.mlp.router 1024 dc229e6e6eca5ae3
+tensor model.layers.16.mlp.experts.gate_up Q8_0G 512x128 split=true il=32 bytes=34816 h=58e6ce5797a84840 second=Q8_0G/256x128/12344967a75c82bb
+floats model.layers.16.mlp.experts.gate_up ERROR blk.16.ffn_gate_exps.weight Q8_0 [128, 32, 8] is quantized; a float vector (norm, bias, router) was expected
+tensor model.layers.16.mlp.experts.down Q8_0G 1024x32 split=false il=0 bytes=34816 h=fa698e8620ba0243
+floats model.layers.16.mlp.experts.down ERROR blk.16.ffn_down_exps.weight Q8_0 [32, 128, 8] is quantized; a float vector (norm, bias, router) was expected
+tensor backbone.layers.16.norm.weight Q8_0 1x128 split=false il=0 bytes=16384 h=62733a68414f2c53
+floats backbone.layers.16.norm.weight 128 aef6addab2f24f74
+tensor model.layers.17.input_layernorm.weight Q8_0 1x128 split=false il=0 bytes=16384 h=d0ceb317fe4e6013
+floats model.layers.17.input_layernorm.weight 128 d795c4f917dae3a3
+tensor model.layers.17.post_attention_layernorm.weight Q8_0 1x128 split=false il=0 bytes=16384 h=1e16a305d00e20c4
+floats model.layers.17.post_attention_layernorm.weight 128 15dcf8fa116f61ba
+tensor model.layers.17.pre_feedforward_layernorm.weight Q8_0 1x128 split=false il=0 bytes=16384 h=1e16a305d00e20c4
+floats model.layers.17.pre_feedforward_layernorm.weight 128 15dcf8fa116f61ba
+tensor model.layers.17.self_attn.kv_a_layernorm.weight Q8_0 1x64 split=false il=0 bytes=16384 h=231a2441bfadafcc
+floats model.layers.17.self_attn.kv_a_layernorm.weight 64 1b9caf89cb6fbc59
+tensor model.layers.17.self_attn.k_b_proj.weight Q8_0G 256x32 split=false il=0 bytes=8704 h=5157ac47adef0d3d
+floats model.layers.17.self_attn.k_b_proj.weight ERROR blk.17.attn_k_b.weight Q8_0 [32, 64, 4] is quantized; a float vector (norm, bias, router) was expected
+tensor model.layers.17.self_attn.v_b_proj.weight Q8_0G 128x64 split=false il=0 bytes=8704 h=7776bb636eaaf642
+floats model.layers.17.self_attn.v_b_proj.weight ERROR blk.17.attn_v_b.weight Q8_0 [64, 32, 4] is quantized; a float vector (norm, bias, router) was expected
+tensor model.layers.17.self_attn.kv_a_latent.weight Q8_0G 64x128 split=false il=0 bytes=8704 h=b25b9a58bc713f32
+floats model.layers.17.self_attn.kv_a_latent.weight ERROR blk.17.attn_kv_a_mqa.weight[0+64] Q8_0 [128, 64] is quantized; a float vector (norm, bias, router) was expected
+tensor model.layers.17.self_attn.k_pe_proj.weight Q8_0G 32x128 split=false il=0 bytes=4352 h=938ee149dabd99dd
+floats model.layers.17.self_attn.k_pe_proj.weight ERROR blk.17.attn_kv_a_mqa.weight[64+32] Q8_0 [128, 32] is quantized; a float vector (norm, bias, router) was expected
+tensor model.layers.17.mlp.shared.gate_up Q8_0G 128x128 split=true il=0 bytes=8704 h=6a872595d14f33f8 second=Q8_0G/64x128/6a2d80d42d9ca4f
+floats model.layers.17.mlp.shared.gate_up ERROR blk.17.ffn_gate_shexp.weight Q8_0 [128, 64] is quantized; a float vector (norm, bias, router) was expected
+tensor model.layers.17.mlp.shared.down Q8_0G 128x64 split=false il=0 bytes=8704 h=29db9ff203a89ad2
+floats model.layers.17.mlp.shared.down ERROR blk.17.ffn_down_shexp.weight Q8_0 [64, 128] is quantized; a float vector (norm, bias, router) was expected
+tensor model.layers.17.self_attn.q_proj.weight Q8_0G 256x128 split=false il=0 bytes=34816 h=1f5084b5b98edf97
+floats model.layers.17.self_attn.q_proj.weight ERROR blk.17.attn_q.weight Q8_0 [128, 256] is quantized; a float vector (norm, bias, router) was expected
+tensor model.layers.17.self_attn.o_proj.weight Q8_0G 128x128 split=false il=0 bytes=17408 h=fa5458e9e07d38c
+floats model.layers.17.self_attn.o_proj.weight ERROR blk.17.attn_output.weight Q8_0 [128, 128] is quantized; a float vector (norm, bias, router) was expected
+tensor model.layers.17.mlp.router Q8_0 8x128 split=false il=0 bytes=16384 h=50fff5afcc3cfa92
+floats model.layers.17.mlp.router 1024 2c1ea453820a2dbd
+tensor model.layers.17.mlp.experts.gate_up Q8_0G 512x128 split=true il=32 bytes=34816 h=d5667db695990220 second=Q8_0G/256x128/aa8bcf9392ab6bae
+floats model.layers.17.mlp.experts.gate_up ERROR blk.17.ffn_gate_exps.weight Q8_0 [128, 32, 8] is quantized; a float vector (norm, bias, router) was expected
+tensor model.layers.17.mlp.experts.down Q8_0G 1024x32 split=false il=0 bytes=34816 h=c065342f02845bbb
+floats model.layers.17.mlp.experts.down ERROR blk.17.ffn_down_exps.weight Q8_0 [32, 128, 8] is quantized; a float vector (norm, bias, router) was expected
+tensor backbone.layers.17.norm.weight Q8_0 1x128 split=false il=0 bytes=16384 h=d0ceb317fe4e6013
+floats backbone.layers.17.norm.weight 128 d795c4f917dae3a3
+tensor model.layers.18.input_layernorm.weight Q8_0 1x128 split=false il=0 bytes=16384 h=8f0313684b64c0b5
+floats model.layers.18.input_layernorm.weight 128 67e7cfc89078f090
+tensor model.layers.18.post_attention_layernorm.weight Q8_0 1x128 split=false il=0 bytes=16384 h=740fe3950f7051f0
+floats model.layers.18.post_attention_layernorm.weight 128 9ee96e60099d4c5a
+tensor model.layers.18.pre_feedforward_layernorm.weight Q8_0 1x128 split=false il=0 bytes=16384 h=740fe3950f7051f0
+floats model.layers.18.pre_feedforward_layernorm.weight 128 9ee96e60099d4c5a
+tensor model.layers.18.self_attn.kv_a_layernorm.weight Q8_0 1x64 split=false il=0 bytes=16384 h=23c182ced1c7c492
+floats model.layers.18.self_attn.kv_a_layernorm.weight 64 f240ecf354803a79
+tensor model.layers.18.self_attn.k_b_proj.weight Q8_0G 256x32 split=false il=0 bytes=8704 h=8443f330b515ec51
+floats model.layers.18.self_attn.k_b_proj.weight ERROR blk.18.attn_k_b.weight Q8_0 [32, 64, 4] is quantized; a float vector (norm, bias, router) was expected
+tensor model.layers.18.self_attn.v_b_proj.weight Q8_0G 128x64 split=false il=0 bytes=8704 h=a6380af14d53f6b
+floats model.layers.18.self_attn.v_b_proj.weight ERROR blk.18.attn_v_b.weight Q8_0 [64, 32, 4] is quantized; a float vector (norm, bias, router) was expected
+tensor model.layers.18.self_attn.kv_a_latent.weight Q8_0G 64x128 split=false il=0 bytes=8704 h=dd92a3da8e13804c
+floats model.layers.18.self_attn.kv_a_latent.weight ERROR blk.18.attn_kv_a_mqa.weight[0+64] Q8_0 [128, 64] is quantized; a float vector (norm, bias, router) was expected
+tensor model.layers.18.self_attn.k_pe_proj.weight Q8_0G 32x128 split=false il=0 bytes=4352 h=d482105ab6ee7783
+floats model.layers.18.self_attn.k_pe_proj.weight ERROR blk.18.attn_kv_a_mqa.weight[64+32] Q8_0 [128, 32] is quantized; a float vector (norm, bias, router) was expected
+tensor model.layers.18.mlp.shared.gate_up Q8_0G 128x128 split=true il=0 bytes=8704 h=72ebb5fa692304d second=Q8_0G/64x128/3885731de42643a9
+floats model.layers.18.mlp.shared.gate_up ERROR blk.18.ffn_gate_shexp.weight Q8_0 [128, 64] is quantized; a float vector (norm, bias, router) was expected
+tensor model.layers.18.mlp.shared.down Q8_0G 128x64 split=false il=0 bytes=8704 h=dcbb76d029de45d4
+floats model.layers.18.mlp.shared.down ERROR blk.18.ffn_down_shexp.weight Q8_0 [64, 128] is quantized; a float vector (norm, bias, router) was expected
+tensor model.layers.18.self_attn.q_proj.weight Q8_0G 256x128 split=false il=0 bytes=34816 h=bb8d4107e7fcb8ac
+floats model.layers.18.self_attn.q_proj.weight ERROR blk.18.attn_q.weight Q8_0 [128, 256] is quantized; a float vector (norm, bias, router) was expected
+tensor model.layers.18.self_attn.o_proj.weight Q8_0G 128x128 split=false il=0 bytes=17408 h=aa04e9b9bfcbde12
+floats model.layers.18.self_attn.o_proj.weight ERROR blk.18.attn_output.weight Q8_0 [128, 128] is quantized; a float vector (norm, bias, router) was expected
+tensor model.layers.18.mlp.router Q8_0 8x128 split=false il=0 bytes=16384 h=3afd51d243e2bbe4
+floats model.layers.18.mlp.router 1024 ca21183d2f0eb22e
+tensor model.layers.18.mlp.experts.gate_up Q8_0G 512x128 split=true il=32 bytes=34816 h=a8b6189416a77f07 second=Q8_0G/256x128/aa5e24bd7c5c836
+floats model.layers.18.mlp.experts.gate_up ERROR blk.18.ffn_gate_exps.weight Q8_0 [128, 32, 8] is quantized; a float vector (norm, bias, router) was expected
+tensor model.layers.18.mlp.experts.down Q8_0G 1024x32 split=false il=0 bytes=34816 h=9e95eee397079987
+floats model.layers.18.mlp.experts.down ERROR blk.18.ffn_down_exps.weight Q8_0 [32, 128, 8] is quantized; a float vector (norm, bias, router) was expected
+tensor backbone.layers.18.norm.weight Q8_0 1x128 split=false il=0 bytes=16384 h=8f0313684b64c0b5
+floats backbone.layers.18.norm.weight 128 67e7cfc89078f090
+tensor model.layers.19.input_layernorm.weight Q8_0 1x128 split=false il=0 bytes=16384 h=d1ffec709df8171b
+floats model.layers.19.input_layernorm.weight 128 9f84c1cb1a7319c6
+tensor model.layers.19.post_attention_layernorm.weight Q8_0 1x128 split=false il=0 bytes=16384 h=bb80e3ccd57b2545
+floats model.layers.19.post_attention_layernorm.weight 128 b84887756ce08d6d
+tensor model.layers.19.pre_feedforward_layernorm.weight Q8_0 1x128 split=false il=0 bytes=16384 h=bb80e3ccd57b2545
+floats model.layers.19.pre_feedforward_layernorm.weight 128 b84887756ce08d6d
+tensor model.layers.19.self_attn.kv_a_layernorm.weight Q8_0 1x64 split=false il=0 bytes=16384 h=d0761655a20c012e
+floats model.layers.19.self_attn.kv_a_layernorm.weight 64 59130e56c76f801b
+tensor model.layers.19.self_attn.k_b_proj.weight Q8_0G 256x32 split=false il=0 bytes=8704 h=fdb13905284bc7
+floats model.layers.19.self_attn.k_b_proj.weight ERROR blk.19.attn_k_b.weight Q8_0 [32, 64, 4] is quantized; a float vector (norm, bias, router) was expected
+tensor model.layers.19.self_attn.v_b_proj.weight Q8_0G 128x64 split=false il=0 bytes=8704 h=f87691c65ba407b7
+floats model.layers.19.self_attn.v_b_proj.weight ERROR blk.19.attn_v_b.weight Q8_0 [64, 32, 4] is quantized; a float vector (norm, bias, router) was expected
+tensor model.layers.19.self_attn.kv_a_latent.weight Q8_0G 64x128 split=false il=0 bytes=8704 h=196c6cf61edf2649
+floats model.layers.19.self_attn.kv_a_latent.weight ERROR blk.19.attn_kv_a_mqa.weight[0+64] Q8_0 [128, 64] is quantized; a float vector (norm, bias, router) was expected
+tensor model.layers.19.self_attn.k_pe_proj.weight Q8_0G 32x128 split=false il=0 bytes=4352 h=4a1bae33680becb0
+floats model.layers.19.self_attn.k_pe_proj.weight ERROR blk.19.attn_kv_a_mqa.weight[64+32] Q8_0 [128, 32] is quantized; a float vector (norm, bias, router) was expected
+tensor model.layers.19.mlp.shared.gate_up Q8_0G 128x128 split=true il=0 bytes=8704 h=c069ec4d881b6a3f second=Q8_0G/64x128/99c6cfc77ec1a8e2
+floats model.layers.19.mlp.shared.gate_up ERROR blk.19.ffn_gate_shexp.weight Q8_0 [128, 64] is quantized; a float vector (norm, bias, router) was expected
+tensor model.layers.19.mlp.shared.down Q8_0G 128x64 split=false il=0 bytes=8704 h=238618af17fa09d1
+floats model.layers.19.mlp.shared.down ERROR blk.19.ffn_down_shexp.weight Q8_0 [64, 128] is quantized; a float vector (norm, bias, router) was expected
+tensor model.layers.19.self_attn.q_proj.weight Q8_0G 256x128 split=false il=0 bytes=34816 h=f9f87afff13a7a94
+floats model.layers.19.self_attn.q_proj.weight ERROR blk.19.attn_q.weight Q8_0 [128, 256] is quantized; a float vector (norm, bias, router) was expected
+tensor model.layers.19.self_attn.o_proj.weight Q8_0G 128x128 split=false il=0 bytes=17408 h=d579e315fc121835
+floats model.layers.19.self_attn.o_proj.weight ERROR blk.19.attn_output.weight Q8_0 [128, 128] is quantized; a float vector (norm, bias, router) was expected
+tensor model.layers.19.mlp.router Q8_0 8x128 split=false il=0 bytes=16384 h=9d0e99e7bf8b2092
+floats model.layers.19.mlp.router 1024 f3895c77da89be07
+tensor model.layers.19.mlp.experts.gate_up Q8_0G 512x128 split=true il=32 bytes=34816 h=e49f5e8ae55ddc87 second=Q8_0G/256x128/9037f01c778140e8
+floats model.layers.19.mlp.experts.gate_up ERROR blk.19.ffn_gate_exps.weight Q8_0 [128, 32, 8] is quantized; a float vector (norm, bias, router) was expected
+tensor model.layers.19.mlp.experts.down Q8_0G 1024x32 split=false il=0 bytes=34816 h=45c49d2c8f7efb7a
+floats model.layers.19.mlp.experts.down ERROR blk.19.ffn_down_exps.weight Q8_0 [32, 128, 8] is quantized; a float vector (norm, bias, router) was expected
+tensor backbone.layers.19.norm.weight Q8_0 1x128 split=false il=0 bytes=16384 h=d1ffec709df8171b
+floats backbone.layers.19.norm.weight 128 9f84c1cb1a7319c6
+tensor model.layers.20.input_layernorm.weight Q8_0 1x128 split=false il=0 bytes=16384 h=18f61409aa6d5e5
+floats model.layers.20.input_layernorm.weight 128 449d987921d4f360
+tensor model.layers.20.post_attention_layernorm.weight Q8_0 1x128 split=false il=0 bytes=16384 h=8d0c78562c72a737
+floats model.layers.20.post_attention_layernorm.weight 128 deb4156da63eabee
+tensor model.layers.20.pre_feedforward_layernorm.weight Q8_0 1x128 split=false il=0 bytes=16384 h=8d0c78562c72a737
+floats model.layers.20.pre_feedforward_layernorm.weight 128 deb4156da63eabee
+tensor model.layers.20.self_attn.kv_a_layernorm.weight Q8_0 1x64 split=false il=0 bytes=16384 h=b8a60371202da016
+floats model.layers.20.self_attn.kv_a_layernorm.weight 64 2d8c4c86b18651cf
+tensor model.layers.20.self_attn.k_b_proj.weight Q8_0G 256x32 split=false il=0 bytes=8704 h=85fbefc66ad64729
+floats model.layers.20.self_attn.k_b_proj.weight ERROR blk.20.attn_k_b.weight Q8_0 [32, 64, 4] is quantized; a float vector (norm, bias, router) was expected
+tensor model.layers.20.self_attn.v_b_proj.weight Q8_0G 128x64 split=false il=0 bytes=8704 h=4d0537309d624fe8
+floats model.layers.20.self_attn.v_b_proj.weight ERROR blk.20.attn_v_b.weight Q8_0 [64, 32, 4] is quantized; a float vector (norm, bias, router) was expected
+tensor model.layers.20.self_attn.kv_a_latent.weight Q8_0G 64x128 split=false il=0 bytes=8704 h=2cfe05e2f34cbc16
+floats model.layers.20.self_attn.kv_a_latent.weight ERROR blk.20.attn_kv_a_mqa.weight[0+64] Q8_0 [128, 64] is quantized; a float vector (norm, bias, router) was expected
+tensor model.layers.20.self_attn.k_pe_proj.weight Q8_0G 32x128 split=false il=0 bytes=4352 h=a02bcf24fd59681f
+floats model.layers.20.self_attn.k_pe_proj.weight ERROR blk.20.attn_kv_a_mqa.weight[64+32] Q8_0 [128, 32] is quantized; a float vector (norm, bias, router) was expected
+tensor model.layers.20.mlp.shared.gate_up Q8_0G 128x128 split=true il=0 bytes=8704 h=1ca0e03321b39479 second=Q8_0G/64x128/b3c4bbf6a730be41
+floats model.layers.20.mlp.shared.gate_up ERROR blk.20.ffn_gate_shexp.weight Q8_0 [128, 64] is quantized; a float vector (norm, bias, router) was expected
+tensor model.layers.20.mlp.shared.down Q8_0G 128x64 split=false il=0 bytes=8704 h=1cac037cc830ffc8
+floats model.layers.20.mlp.shared.down ERROR blk.20.ffn_down_shexp.weight Q8_0 [64, 128] is quantized; a float vector (norm, bias, router) was expected
+tensor model.layers.20.self_attn.q_proj.weight Q8_0G 256x128 split=false il=0 bytes=34816 h=bc182f49deb273bd
+floats model.layers.20.self_attn.q_proj.weight ERROR blk.20.attn_q.weight Q8_0 [128, 256] is quantized; a float vector (norm, bias, router) was expected
+tensor model.layers.20.self_attn.o_proj.weight Q8_0G 128x128 split=false il=0 bytes=17408 h=e0c1414f477b1fd1
+floats model.layers.20.self_attn.o_proj.weight ERROR blk.20.attn_output.weight Q8_0 [128, 128] is quantized; a float vector (norm, bias, router) was expected
+tensor model.layers.20.mlp.router Q8_0 8x128 split=false il=0 bytes=16384 h=5b7d710d1d03ea67
+floats model.layers.20.mlp.router 1024 487c080d6f08556f
+tensor model.layers.20.mlp.experts.gate_up Q8_0G 512x128 split=true il=32 bytes=34816 h=b3d7e5f19072ae5a second=Q8_0G/256x128/439072e814e4af9a
+floats model.layers.20.mlp.experts.gate_up ERROR blk.20.ffn_gate_exps.weight Q8_0 [128, 32, 8] is quantized; a float vector (norm, bias, router) was expected
+tensor model.layers.20.mlp.experts.down Q8_0G 1024x32 split=false il=0 bytes=34816 h=3dc1ef6af4cbe578
+floats model.layers.20.mlp.experts.down ERROR blk.20.ffn_down_exps.weight Q8_0 [32, 128, 8] is quantized; a float vector (norm, bias, router) was expected
+tensor backbone.layers.20.norm.weight Q8_0 1x128 split=false il=0 bytes=16384 h=18f61409aa6d5e5
+floats backbone.layers.20.norm.weight 128 449d987921d4f360
+tensor model.layers.21.input_layernorm.weight Q8_0 1x128 split=false il=0 bytes=16384 h=b3cfd2e07d088f59
+floats model.layers.21.input_layernorm.weight 128 90b12740218d14f0
+tensor model.layers.21.post_attention_layernorm.weight Q8_0 1x128 split=false il=0 bytes=16384 h=a6ef7ad76020b137
+floats model.layers.21.post_attention_layernorm.weight 128 e33b0eeb2a4bad70
+tensor model.layers.21.pre_feedforward_layernorm.weight Q8_0 1x128 split=false il=0 bytes=16384 h=a6ef7ad76020b137
+floats model.layers.21.pre_feedforward_layernorm.weight 128 e33b0eeb2a4bad70
+tensor model.layers.21.self_attn.kv_a_layernorm.weight Q8_0 1x64 split=false il=0 bytes=16384 h=f457a0356fd3efc8
+floats model.layers.21.self_attn.kv_a_layernorm.weight 64 c2eecb5fc280880c
+tensor model.layers.21.self_attn.k_b_proj.weight Q8_0G 256x32 split=false il=0 bytes=8704 h=efb995e5bfd6534d
+floats model.layers.21.self_attn.k_b_proj.weight ERROR blk.21.attn_k_b.weight Q8_0 [32, 64, 4] is quantized; a float vector (norm, bias, router) was expected
+tensor model.layers.21.self_attn.v_b_proj.weight Q8_0G 128x64 split=false il=0 bytes=8704 h=f1b62de6dff6e6dd
+floats model.layers.21.self_attn.v_b_proj.weight ERROR blk.21.attn_v_b.weight Q8_0 [64, 32, 4] is quantized; a float vector (norm, bias, router) was expected
+tensor model.layers.21.self_attn.kv_a_latent.weight Q8_0G 64x128 split=false il=0 bytes=8704 h=cddf19e17ee20cfe
+floats model.layers.21.self_attn.kv_a_latent.weight ERROR blk.21.attn_kv_a_mqa.weight[0+64] Q8_0 [128, 64] is quantized; a float vector (norm, bias, router) was expected
+tensor model.layers.21.self_attn.k_pe_proj.weight Q8_0G 32x128 split=false il=0 bytes=4352 h=52c87957a88513c4
+floats model.layers.21.self_attn.k_pe_proj.weight ERROR blk.21.attn_kv_a_mqa.weight[64+32] Q8_0 [128, 32] is quantized; a float vector (norm, bias, router) was expected
+tensor model.layers.21.mlp.shared.gate_up Q8_0G 128x128 split=true il=0 bytes=8704 h=d474ebfd9399cc0a second=Q8_0G/64x128/556a0fc517f28f97
+floats model.layers.21.mlp.shared.gate_up ERROR blk.21.ffn_gate_shexp.weight Q8_0 [128, 64] is quantized; a float vector (norm, bias, router) was expected
+tensor model.layers.21.mlp.shared.down Q8_0G 128x64 split=false il=0 bytes=8704 h=cd4721ea2abd4241
+floats model.layers.21.mlp.shared.down ERROR blk.21.ffn_down_shexp.weight Q8_0 [64, 128] is quantized; a float vector (norm, bias, router) was expected
+tensor model.layers.21.self_attn.q_proj.weight Q8_0G 256x128 split=false il=0 bytes=34816 h=8a9280f3e2f4e524
+floats model.layers.21.self_attn.q_proj.weight ERROR blk.21.attn_q.weight Q8_0 [128, 256] is quantized; a float vector (norm, bias, router) was expected
+tensor model.layers.21.self_attn.o_proj.weight Q8_0G 128x128 split=false il=0 bytes=17408 h=a8f0edcd5be18859
+floats model.layers.21.self_attn.o_proj.weight ERROR blk.21.attn_output.weight Q8_0 [128, 128] is quantized; a float vector (norm, bias, router) was expected
+tensor model.layers.21.mlp.router Q8_0 8x128 split=false il=0 bytes=16384 h=de05c8f4126c91f0
+floats model.layers.21.mlp.router 1024 afa4a39f40e9acaf
+tensor model.layers.21.mlp.experts.gate_up Q8_0G 512x128 split=true il=32 bytes=34816 h=cc154ca45065ec4 second=Q8_0G/256x128/f8c3b730dbf1af70
+floats model.layers.21.mlp.experts.gate_up ERROR blk.21.ffn_gate_exps.weight Q8_0 [128, 32, 8] is quantized; a float vector (norm, bias, router) was expected
+tensor model.layers.21.mlp.experts.down Q8_0G 1024x32 split=false il=0 bytes=34816 h=d2a67ec102d65254
+floats model.layers.21.mlp.experts.down ERROR blk.21.ffn_down_exps.weight Q8_0 [32, 128, 8] is quantized; a float vector (norm, bias, router) was expected
+tensor backbone.layers.21.norm.weight Q8_0 1x128 split=false il=0 bytes=16384 h=b3cfd2e07d088f59
+floats backbone.layers.21.norm.weight 128 90b12740218d14f0
+tensor model.layers.22.input_layernorm.weight Q8_0 1x128 split=false il=0 bytes=16384 h=7702593013b3660a
+floats model.layers.22.input_layernorm.weight 128 1844ceea94a163d
+tensor model.layers.22.post_attention_layernorm.weight Q8_0 1x128 split=false il=0 bytes=16384 h=f6b853cd7cc66d44
+floats model.layers.22.post_attention_layernorm.weight 128 32a07b6ffc71f7e1
+tensor model.layers.22.pre_feedforward_layernorm.weight Q8_0 1x128 split=false il=0 bytes=16384 h=f6b853cd7cc66d44
+floats model.layers.22.pre_feedforward_layernorm.weight 128 32a07b6ffc71f7e1
+tensor model.layers.22.self_attn.kv_a_layernorm.weight Q8_0 1x64 split=false il=0 bytes=16384 h=479cc8f62fc44d9b
+floats model.layers.22.self_attn.kv_a_layernorm.weight 64 5657371315835e21
+tensor model.layers.22.self_attn.k_b_proj.weight Q8_0G 256x32 split=false il=0 bytes=8704 h=7dfda2dadf2806bb
+floats model.layers.22.self_attn.k_b_proj.weight ERROR blk.22.attn_k_b.weight Q8_0 [32, 64, 4] is quantized; a float vector (norm, bias, router) was expected
+tensor model.layers.22.self_attn.v_b_proj.weight Q8_0G 128x64 split=false il=0 bytes=8704 h=6fe6e4f62ddb6d62
+floats model.layers.22.self_attn.v_b_proj.weight ERROR blk.22.attn_v_b.weight Q8_0 [64, 32, 4] is quantized; a float vector (norm, bias, router) was expected
+tensor model.layers.22.self_attn.kv_a_latent.weight Q8_0G 64x128 split=false il=0 bytes=8704 h=8cf02e7fe3f54186
+floats model.layers.22.self_attn.kv_a_latent.weight ERROR blk.22.attn_kv_a_mqa.weight[0+64] Q8_0 [128, 64] is quantized; a float vector (norm, bias, router) was expected
+tensor model.layers.22.self_attn.k_pe_proj.weight Q8_0G 32x128 split=false il=0 bytes=4352 h=ebca67d70030d413
+floats model.layers.22.self_attn.k_pe_proj.weight ERROR blk.22.attn_kv_a_mqa.weight[64+32] Q8_0 [128, 32] is quantized; a float vector (norm, bias, router) was expected
+tensor model.layers.22.mlp.shared.gate_up Q8_0G 128x128 split=true il=0 bytes=8704 h=1fa8a1d812ba2c9 second=Q8_0G/64x128/160a4543ff0100fb
+floats model.layers.22.mlp.shared.gate_up ERROR blk.22.ffn_gate_shexp.weight Q8_0 [128, 64] is quantized; a float vector (norm, bias, router) was expected
+tensor model.layers.22.mlp.shared.down Q8_0G 128x64 split=false il=0 bytes=8704 h=2693d2ff0fc39747
+floats model.layers.22.mlp.shared.down ERROR blk.22.ffn_down_shexp.weight Q8_0 [64, 128] is quantized; a float vector (norm, bias, router) was expected
+tensor model.layers.22.self_attn.q_proj.weight Q8_0G 256x128 split=false il=0 bytes=34816 h=56512a9f9826816
+floats model.layers.22.self_attn.q_proj.weight ERROR blk.22.attn_q.weight Q8_0 [128, 256] is quantized; a float vector (norm, bias, router) was expected
+tensor model.layers.22.self_attn.o_proj.weight Q8_0G 128x128 split=false il=0 bytes=17408 h=38a8458f66b78ad5
+floats model.layers.22.self_attn.o_proj.weight ERROR blk.22.attn_output.weight Q8_0 [128, 128] is quantized; a float vector (norm, bias, router) was expected
+tensor model.layers.22.mlp.router Q8_0 8x128 split=false il=0 bytes=16384 h=4f483eb390762d8c
+floats model.layers.22.mlp.router 1024 99691167a5fef7bd
+tensor model.layers.22.mlp.experts.gate_up Q8_0G 512x128 split=true il=32 bytes=34816 h=90ef3fa169f42d26 second=Q8_0G/256x128/8ccc35c256954092
+floats model.layers.22.mlp.experts.gate_up ERROR blk.22.ffn_gate_exps.weight Q8_0 [128, 32, 8] is quantized; a float vector (norm, bias, router) was expected
+tensor model.layers.22.mlp.experts.down Q8_0G 1024x32 split=false il=0 bytes=34816 h=7678113de07fb685
+floats model.layers.22.mlp.experts.down ERROR blk.22.ffn_down_exps.weight Q8_0 [32, 128, 8] is quantized; a float vector (norm, bias, router) was expected
+tensor backbone.layers.22.norm.weight Q8_0 1x128 split=false il=0 bytes=16384 h=7702593013b3660a
+floats backbone.layers.22.norm.weight 128 1844ceea94a163d
+tensor model.layers.23.input_layernorm.weight Q8_0 1x128 split=false il=0 bytes=16384 h=93124dede6187571
+floats model.layers.23.input_layernorm.weight 128 9689459533cd1906
+tensor model.layers.23.post_attention_layernorm.weight Q8_0 1x128 split=false il=0 bytes=16384 h=948c2b8df04545b2
+floats model.layers.23.post_attention_layernorm.weight 128 a8db0a38213fe907
+tensor model.layers.23.pre_feedforward_layernorm.weight Q8_0 1x128 split=false il=0 bytes=16384 h=948c2b8df04545b2
+floats model.layers.23.pre_feedforward_layernorm.weight 128 a8db0a38213fe907
+tensor model.layers.23.self_attn.kv_a_layernorm.weight Q8_0 1x64 split=false il=0 bytes=16384 h=be88f796f065e023
+floats model.layers.23.self_attn.kv_a_layernorm.weight 64 e774da124a6962a
+tensor model.layers.23.self_attn.k_b_proj.weight Q8_0G 256x32 split=false il=0 bytes=8704 h=7046fa1a2003b9c2
+floats model.layers.23.self_attn.k_b_proj.weight ERROR blk.23.attn_k_b.weight Q8_0 [32, 64, 4] is quantized; a float vector (norm, bias, router) was expected
+tensor model.layers.23.self_attn.v_b_proj.weight Q8_0G 128x64 split=false il=0 bytes=8704 h=80dc4384e644f7b6
+floats model.layers.23.self_attn.v_b_proj.weight ERROR blk.23.attn_v_b.weight Q8_0 [64, 32, 4] is quantized; a float vector (norm, bias, router) was expected
+tensor model.layers.23.self_attn.kv_a_latent.weight Q8_0G 64x128 split=false il=0 bytes=8704 h=28f5105327586479
+floats model.layers.23.self_attn.kv_a_latent.weight ERROR blk.23.attn_kv_a_mqa.weight[0+64] Q8_0 [128, 64] is quantized; a float vector (norm, bias, router) was expected
+tensor model.layers.23.self_attn.k_pe_proj.weight Q8_0G 32x128 split=false il=0 bytes=4352 h=b1b3ab935bf1bcb3
+floats model.layers.23.self_attn.k_pe_proj.weight ERROR blk.23.attn_kv_a_mqa.weight[64+32] Q8_0 [128, 32] is quantized; a float vector (norm, bias, router) was expected
+tensor model.layers.23.mlp.shared.gate_up Q8_0G 128x128 split=true il=0 bytes=8704 h=8edaaa6765af9adf second=Q8_0G/64x128/25537645fc8df21d
+floats model.layers.23.mlp.shared.gate_up ERROR blk.23.ffn_gate_shexp.weight Q8_0 [128, 64] is quantized; a float vector (norm, bias, router) was expected
+tensor model.layers.23.mlp.shared.down Q8_0G 128x64 split=false il=0 bytes=8704 h=f4f135b6a95cbf37
+floats model.layers.23.mlp.shared.down ERROR blk.23.ffn_down_shexp.weight Q8_0 [64, 128] is quantized; a float vector (norm, bias, router) was expected
+tensor model.layers.23.self_attn.q_proj.weight Q8_0G 256x128 split=false il=0 bytes=34816 h=75f96446ad1fe307
+floats model.layers.23.self_attn.q_proj.weight ERROR blk.23.attn_q.weight Q8_0 [128, 256] is quantized; a float vector (norm, bias, router) was expected
+tensor model.layers.23.self_attn.o_proj.weight Q8_0G 128x128 split=false il=0 bytes=17408 h=31335cfab4cd119e
+floats model.layers.23.self_attn.o_proj.weight ERROR blk.23.attn_output.weight Q8_0 [128, 128] is quantized; a float vector (norm, bias, router) was expected
+tensor model.layers.23.mlp.router Q8_0 8x128 split=false il=0 bytes=16384 h=342d62518b45b835
+floats model.layers.23.mlp.router 1024 4c166d526ba0b14b
+tensor model.layers.23.mlp.experts.gate_up Q8_0G 512x128 split=true il=32 bytes=34816 h=ad8aedc2d8651e75 second=Q8_0G/256x128/9f47279f5ac1bfec
+floats model.layers.23.mlp.experts.gate_up ERROR blk.23.ffn_gate_exps.weight Q8_0 [128, 32, 8] is quantized; a float vector (norm, bias, router) was expected
+tensor model.layers.23.mlp.experts.down Q8_0G 1024x32 split=false il=0 bytes=34816 h=96a6e8c9bf45dc8f
+floats model.layers.23.mlp.experts.down ERROR blk.23.ffn_down_exps.weight Q8_0 [32, 128, 8] is quantized; a float vector (norm, bias, router) was expected
+tensor backbone.layers.23.norm.weight Q8_0 1x128 split=false il=0 bytes=16384 h=93124dede6187571
+floats backbone.layers.23.norm.weight 128 9689459533cd1906
+tensor model.layers.24.input_layernorm.weight Q8_0 1x128 split=false il=0 bytes=16384 h=dbaaa730e74378f2
+floats model.layers.24.input_layernorm.weight 128 55315dfb78985159
+tensor model.layers.24.post_attention_layernorm.weight Q8_0 1x128 split=false il=0 bytes=16384 h=29956fb7b0c81343
+floats model.layers.24.post_attention_layernorm.weight 128 a55478837f1b24b2
+tensor model.layers.24.pre_feedforward_layernorm.weight Q8_0 1x128 split=false il=0 bytes=16384 h=29956fb7b0c81343
+floats model.layers.24.pre_feedforward_layernorm.weight 128 a55478837f1b24b2
+tensor model.layers.24.self_attn.kv_a_layernorm.weight Q8_0 1x64 split=false il=0 bytes=16384 h=4672c23c52d29025
+floats model.layers.24.self_attn.kv_a_layernorm.weight 64 d613d09fb26530ce
+tensor model.layers.24.self_attn.k_b_proj.weight Q8_0G 256x32 split=false il=0 bytes=8704 h=b7f9038a1ad50875
+floats model.layers.24.self_attn.k_b_proj.weight ERROR blk.24.attn_k_b.weight Q8_0 [32, 64, 4] is quantized; a float vector (norm, bias, router) was expected
+tensor model.layers.24.self_attn.v_b_proj.weight Q8_0G 128x64 split=false il=0 bytes=8704 h=717564a4d96d13c5
+floats model.layers.24.self_attn.v_b_proj.weight ERROR blk.24.attn_v_b.weight Q8_0 [64, 32, 4] is quantized; a float vector (norm, bias, router) was expected
+tensor model.layers.24.self_attn.kv_a_latent.weight Q8_0G 64x128 split=false il=0 bytes=8704 h=cf64056d73f6fb5c
+floats model.layers.24.self_attn.kv_a_latent.weight ERROR blk.24.attn_kv_a_mqa.weight[0+64] Q8_0 [128, 64] is quantized; a float vector (norm, bias, router) was expected
+tensor model.layers.24.self_attn.k_pe_proj.weight Q8_0G 32x128 split=false il=0 bytes=4352 h=6b46b317a3ec2021
+floats model.layers.24.self_attn.k_pe_proj.weight ERROR blk.24.attn_kv_a_mqa.weight[64+32] Q8_0 [128, 32] is quantized; a float vector (norm, bias, router) was expected
+tensor model.layers.24.mlp.shared.gate_up Q8_0G 128x128 split=true il=0 bytes=8704 h=5122c1346192574f second=Q8_0G/64x128/fc961ef2f6592a64
+floats model.layers.24.mlp.shared.gate_up ERROR blk.24.ffn_gate_shexp.weight Q8_0 [128, 64] is quantized; a float vector (norm, bias, router) was expected
+tensor model.layers.24.mlp.shared.down Q8_0G 128x64 split=false il=0 bytes=8704 h=8156c06b665da892
+floats model.layers.24.mlp.shared.down ERROR blk.24.ffn_down_shexp.weight Q8_0 [64, 128] is quantized; a float vector (norm, bias, router) was expected
+tensor model.layers.24.self_attn.q_proj.weight Q8_0G 256x128 split=false il=0 bytes=34816 h=d82e8dc597bd8b19
+floats model.layers.24.self_attn.q_proj.weight ERROR blk.24.attn_q.weight Q8_0 [128, 256] is quantized; a float vector (norm, bias, router) was expected
+tensor model.layers.24.self_attn.o_proj.weight Q8_0G 128x128 split=false il=0 bytes=17408 h=6fe5ce708c240ca0
+floats model.layers.24.self_attn.o_proj.weight ERROR blk.24.attn_output.weight Q8_0 [128, 128] is quantized; a float vector (norm, bias, router) was expected
+tensor model.layers.24.mlp.router Q8_0 8x128 split=false il=0 bytes=16384 h=70322f2b73c4c47e
+floats model.layers.24.mlp.router 1024 a2aa3047dcccda28
+tensor model.layers.24.mlp.experts.gate_up Q8_0G 512x128 split=true il=32 bytes=34816 h=f01af8b87d567ace second=Q8_0G/256x128/828a3556530a485a
+floats model.layers.24.mlp.experts.gate_up ERROR blk.24.ffn_gate_exps.weight Q8_0 [128, 32, 8] is quantized; a float vector (norm, bias, router) was expected
+tensor model.layers.24.mlp.experts.down Q8_0G 1024x32 split=false il=0 bytes=34816 h=314fd43d692f5e55
+floats model.layers.24.mlp.experts.down ERROR blk.24.ffn_down_exps.weight Q8_0 [32, 128, 8] is quantized; a float vector (norm, bias, router) was expected
+tensor backbone.layers.24.norm.weight Q8_0 1x128 split=false il=0 bytes=16384 h=dbaaa730e74378f2
+floats backbone.layers.24.norm.weight 128 55315dfb78985159
+tensor model.layers.25.input_layernorm.weight Q8_0 1x128 split=false il=0 bytes=16384 h=acf6b61836dd56a6
+floats model.layers.25.input_layernorm.weight 128 c3ea8a50cafdda80
+tensor model.layers.25.post_attention_layernorm.weight Q8_0 1x128 split=false il=0 bytes=16384 h=214d8786c0099d03
+floats model.layers.25.post_attention_layernorm.weight 128 399d400eb57d4275
+tensor model.layers.25.pre_feedforward_layernorm.weight Q8_0 1x128 split=false il=0 bytes=16384 h=214d8786c0099d03
+floats model.layers.25.pre_feedforward_layernorm.weight 128 399d400eb57d4275
+tensor model.layers.25.self_attn.kv_a_layernorm.weight Q8_0 1x64 split=false il=0 bytes=16384 h=5c98a0c8d04eb041
+floats model.layers.25.self_attn.kv_a_layernorm.weight 64 94415ea25597d6f4
+tensor model.layers.25.self_attn.k_b_proj.weight Q8_0G 256x32 split=false il=0 bytes=8704 h=6a5dc3d31a1c0a83
+floats model.layers.25.self_attn.k_b_proj.weight ERROR blk.25.attn_k_b.weight Q8_0 [32, 64, 4] is quantized; a float vector (norm, bias, router) was expected
+tensor model.layers.25.self_attn.v_b_proj.weight Q8_0G 128x64 split=false il=0 bytes=8704 h=222705115a6b88f0
+floats model.layers.25.self_attn.v_b_proj.weight ERROR blk.25.attn_v_b.weight Q8_0 [64, 32, 4] is quantized; a float vector (norm, bias, router) was expected
+tensor model.layers.25.self_attn.kv_a_latent.weight Q8_0G 64x128 split=false il=0 bytes=8704 h=ba2aa580ed54953
+floats model.layers.25.self_attn.kv_a_latent.weight ERROR blk.25.attn_kv_a_mqa.weight[0+64] Q8_0 [128, 64] is quantized; a float vector (norm, bias, router) was expected
+tensor model.layers.25.self_attn.k_pe_proj.weight Q8_0G 32x128 split=false il=0 bytes=4352 h=12f427f5125f555f
+floats model.layers.25.self_attn.k_pe_proj.weight ERROR blk.25.attn_kv_a_mqa.weight[64+32] Q8_0 [128, 32] is quantized; a float vector (norm, bias, router) was expected
+tensor model.layers.25.mlp.shared.gate_up Q8_0G 128x128 split=true il=0 bytes=8704 h=9816dd200198c28 second=Q8_0G/64x128/3da195a3dfd605a8
+floats model.layers.25.mlp.shared.gate_up ERROR blk.25.ffn_gate_shexp.weight Q8_0 [128, 64] is quantized; a float vector (norm, bias, router) was expected
+tensor model.layers.25.mlp.shared.down Q8_0G 128x64 split=false il=0 bytes=8704 h=71e708129cd3a84a
+floats model.layers.25.mlp.shared.down ERROR blk.25.ffn_down_shexp.weight Q8_0 [64, 128] is quantized; a float vector (norm, bias, router) was expected
+tensor model.layers.25.self_attn.q_proj.weight Q8_0G 256x128 split=false il=0 bytes=34816 h=f36a170be9fdc1a3
+floats model.layers.25.self_attn.q_proj.weight ERROR blk.25.attn_q.weight Q8_0 [128, 256] is quantized; a float vector (norm, bias, router) was expected
+tensor model.layers.25.self_attn.o_proj.weight Q8_0G 128x128 split=false il=0 bytes=17408 h=8e3b7ce07171bd42
+floats model.layers.25.self_attn.o_proj.weight ERROR blk.25.attn_output.weight Q8_0 [128, 128] is quantized; a float vector (norm, bias, router) was expected
+tensor model.layers.25.mlp.router Q8_0 8x128 split=false il=0 bytes=16384 h=b3cdb4fcb99de55e
+floats model.layers.25.mlp.router 1024 3ee5cc829b329339
+tensor model.layers.25.mlp.experts.gate_up Q8_0G 512x128 split=true il=32 bytes=34816 h=25f9304aa598e361 second=Q8_0G/256x128/386e2bc800fe34b6
+floats model.layers.25.mlp.experts.gate_up ERROR blk.25.ffn_gate_exps.weight Q8_0 [128, 32, 8] is quantized; a float vector (norm, bias, router) was expected
+tensor model.layers.25.mlp.experts.down Q8_0G 1024x32 split=false il=0 bytes=34816 h=128212c1d38ade83
+floats model.layers.25.mlp.experts.down ERROR blk.25.ffn_down_exps.weight Q8_0 [32, 128, 8] is quantized; a float vector (norm, bias, router) was expected
+tensor backbone.layers.25.norm.weight Q8_0 1x128 split=false il=0 bytes=16384 h=acf6b61836dd56a6
+floats backbone.layers.25.norm.weight 128 c3ea8a50cafdda80
+tensor model.layers.26.input_layernorm.weight Q8_0 1x128 split=false il=0 bytes=16384 h=44fc04d368af204a
+floats model.layers.26.input_layernorm.weight 128 98868c2a7c7f954c
+tensor model.layers.26.post_attention_layernorm.weight Q8_0 1x128 split=false il=0 bytes=16384 h=ec87ee095833bdf4
+floats model.layers.26.post_attention_layernorm.weight 128 5da7374b023abc5e
+tensor model.layers.26.pre_feedforward_layernorm.weight Q8_0 1x128 split=false il=0 bytes=16384 h=ec87ee095833bdf4
+floats model.layers.26.pre_feedforward_layernorm.weight 128 5da7374b023abc5e
+tensor model.layers.26.self_attn.kv_a_layernorm.weight Q8_0 1x64 split=false il=0 bytes=16384 h=48bd8cab825a479a
+floats model.layers.26.self_attn.kv_a_layernorm.weight 64 a5340c9a17a06514
+tensor model.layers.26.self_attn.k_b_proj.weight Q8_0G 256x32 split=false il=0 bytes=8704 h=1aa8a184fa905d36
+floats model.layers.26.self_attn.k_b_proj.weight ERROR blk.26.attn_k_b.weight Q8_0 [32, 64, 4] is quantized; a float vector (norm, bias, router) was expected
+tensor model.layers.26.self_attn.v_b_proj.weight Q8_0G 128x64 split=false il=0 bytes=8704 h=9f952397af66d53c
+floats model.layers.26.self_attn.v_b_proj.weight ERROR blk.26.attn_v_b.weight Q8_0 [64, 32, 4] is quantized; a float vector (norm, bias, router) was expected
+tensor model.layers.26.self_attn.kv_a_latent.weight Q8_0G 64x128 split=false il=0 bytes=8704 h=9d1b71182cc2a2c
+floats model.layers.26.self_attn.kv_a_latent.weight ERROR blk.26.attn_kv_a_mqa.weight[0+64] Q8_0 [128, 64] is quantized; a float vector (norm, bias, router) was expected
+tensor model.layers.26.self_attn.k_pe_proj.weight Q8_0G 32x128 split=false il=0 bytes=4352 h=b83fb27357890c2
+floats model.layers.26.self_attn.k_pe_proj.weight ERROR blk.26.attn_kv_a_mqa.weight[64+32] Q8_0 [128, 32] is quantized; a float vector (norm, bias, router) was expected
+tensor model.layers.26.mlp.shared.gate_up Q8_0G 128x128 split=true il=0 bytes=8704 h=e0cae4df1081c1a4 second=Q8_0G/64x128/9191e4803fd36f3a
+floats model.layers.26.mlp.shared.gate_up ERROR blk.26.ffn_gate_shexp.weight Q8_0 [128, 64] is quantized; a float vector (norm, bias, router) was expected
+tensor model.layers.26.mlp.shared.down Q8_0G 128x64 split=false il=0 bytes=8704 h=778d4a405cf787d3
+floats model.layers.26.mlp.shared.down ERROR blk.26.ffn_down_shexp.weight Q8_0 [64, 128] is quantized; a float vector (norm, bias, router) was expected
+tensor model.layers.26.self_attn.q_proj.weight Q8_0G 256x128 split=false il=0 bytes=34816 h=4ba9bbc3d6f902a8
+floats model.layers.26.self_attn.q_proj.weight ERROR blk.26.attn_q.weight Q8_0 [128, 256] is quantized; a float vector (norm, bias, router) was expected
+tensor model.layers.26.self_attn.o_proj.weight Q8_0G 128x128 split=false il=0 bytes=17408 h=5db122db183ad8ba
+floats model.layers.26.self_attn.o_proj.weight ERROR blk.26.attn_output.weight Q8_0 [128, 128] is quantized; a float vector (norm, bias, router) was expected
+tensor model.layers.26.mlp.router Q8_0 8x128 split=false il=0 bytes=16384 h=f6d0288e7718c434
+floats model.layers.26.mlp.router 1024 49e806e37c5b9e2c
+tensor model.layers.26.mlp.experts.gate_up Q8_0G 512x128 split=true il=32 bytes=34816 h=be387ffc2afaa5c4 second=Q8_0G/256x128/aed2187f6599e652
+floats model.layers.26.mlp.experts.gate_up ERROR blk.26.ffn_gate_exps.weight Q8_0 [128, 32, 8] is quantized; a float vector (norm, bias, router) was expected
+tensor model.layers.26.mlp.experts.down Q8_0G 1024x32 split=false il=0 bytes=34816 h=e0ef77d9ccadfa3f
+floats model.layers.26.mlp.experts.down ERROR blk.26.ffn_down_exps.weight Q8_0 [32, 128, 8] is quantized; a float vector (norm, bias, router) was expected
+tensor backbone.layers.26.norm.weight Q8_0 1x128 split=false il=0 bytes=16384 h=44fc04d368af204a
+floats backbone.layers.26.norm.weight 128 98868c2a7c7f954c

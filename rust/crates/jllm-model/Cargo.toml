@@ -6,9 +6,18 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 
-# jllm-tokenizer is not a dependency yet: nothing in M1 / M2 needs it (the model crate gets it with the converter, M4).
 [dependencies]
 jllm-base.workspace = true
 jllm-formats.workspace = true
 jllm-kv.workspace = true
+# GgufModel::tokenizer (G1)
+jllm-tokenizer.workspace = true
 indexmap = "2.15.0"
+# H1: the Hub downloader. ureq 3 with rustls; redirects are followed by hand (max_redirects 0) so HF_TOKEN never
+# reaches the CDN, and the proxy / CA bundle of the environment are configured explicitly (hub.rs).
+ureq = "3.6.0"
+sha2 = "0.10"
+fs4 = "1.1.1"
+
+[dev-dependencies]
+tempfile = "3"

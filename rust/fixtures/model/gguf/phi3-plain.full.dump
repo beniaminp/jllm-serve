@@ -1,0 +1,82 @@
+family PHI3
+config {"model_type":"phi3","hidden_size":256,"num_hidden_layers":3,"num_attention_heads":4,"num_key_value_heads":4,"intermediate_size":192,"vocab_size":272,"rope_theta":10000.0,"rms_norm_eps":9.999999747378752E-6,"max_position_embeddings":512,"tie_word_embeddings":false,"bos_token_id":1,"eos_token_id":[2],"hidden_act":"silu","attention_bias":false}
+toString Phi3ForCausalLM dim=256 ffn=192 layers=3 heads=4/4 headDim=64 vocab=272 theta=10000
+arch kind decoder
+arch core architecture=Phi3ForCausalLM modelType=phi3 dim=256 layers=3 vocab=272 normEps=f3727c5ac tied=false bos=1 eos=[2] maxPos=512 embedScale=f3f800000 finalSoftcap=f00000000 normPlusOne=false
+arch description Phi3ForCausalLM dim=256 ffn=192 layers=3 heads=4/4 headDim=64 vocab=272 theta=10000
+arch uniformShape=true maxMlpDim=192 anyMoe=false maxExperts=0 maxTopK=0 maxMoeDim=0
+arch tables 1
+arch table 0 uses=true rope dim=64 theta=d40c3880000000000 scaling=none pairing=HALF mrope=[] mropeInterleaved=false activePairs=32
+arch layer 0 gqa heads=4 kv=4 hd=64 window=0 rope=0 qkNorm=false bias=false outBias=false scale=f3e000000 softcap=f00000000 sinks=false chunk=0 l2=false tempFloor=0 tempScale=f00000000 kEqV=false vNorm=false qDim=256 kvDim=256 outDim=256 special=false first(0)=0 first(1000)=0 temp(10)=f3f800000 temp(100000)=f3f800000 forCtx(64)=true forCtx(4096)=0/0 mlp=dense(192,SILU,gated=true) norms=PRE ffnNorm=post_attention_layernorm postAttn=null postMlp=null post=false
+arch layer 1 gqa heads=4 kv=4 hd=64 window=0 rope=0 qkNorm=false bias=false outBias=false scale=f3e000000 softcap=f00000000 sinks=false chunk=0 l2=false tempFloor=0 tempScale=f00000000 kEqV=false vNorm=false qDim=256 kvDim=256 outDim=256 special=false first(0)=0 first(1000)=0 temp(10)=f3f800000 temp(100000)=f3f800000 forCtx(64)=true forCtx(4096)=0/0 mlp=dense(192,SILU,gated=true) norms=PRE ffnNorm=post_attention_layernorm postAttn=null postMlp=null post=false
+arch layer 2 gqa heads=4 kv=4 hd=64 window=0 rope=0 qkNorm=false bias=false outBias=false scale=f3e000000 softcap=f00000000 sinks=false chunk=0 l2=false tempFloor=0 tempScale=f00000000 kEqV=false vNorm=false qDim=256 kvDim=256 outDim=256 special=false first(0)=0 first(1000)=0 temp(10)=f3f800000 temp(100000)=f3f800000 forCtx(64)=true forCtx(4096)=0/0 mlp=dense(192,SILU,gated=true) norms=PRE ffnNorm=post_attention_layernorm postAttn=null postMlp=null post=false
+tensor model.embed_tokens.weight Q8_0G 272x256 split=false il=0 bytes=73984 h=a8ddaa6430fac8d9
+floats model.embed_tokens.weight ERROR token_embd.weight Q8_0 [256, 272] is quantized; a float vector (norm, bias, router) was expected
+tensor lm_head.weight Q8_0G 272x256 split=false il=0 bytes=73984 h=d32b6b3793df0fce
+floats lm_head.weight ERROR output.weight Q8_0 [256, 272] is quantized; a float vector (norm, bias, router) was expected
+tensor model.norm.weight Q8_0 1x256 split=false il=0 bytes=16384 h=ac32fdeda20a11b3
+floats model.norm.weight 256 5832ba9080e8ff07
+tensor backbone.embeddings.weight Q8_0G 272x256 split=false il=0 bytes=73984 h=a8ddaa6430fac8d9
+floats backbone.embeddings.weight ERROR token_embd.weight Q8_0 [256, 272] is quantized; a float vector (norm, bias, router) was expected
+tensor backbone.norm_f.weight Q8_0 1x256 split=false il=0 bytes=16384 h=ac32fdeda20a11b3
+floats backbone.norm_f.weight 256 5832ba9080e8ff07
+tensor model.layers.0.input_layernorm.weight Q8_0 1x256 split=false il=0 bytes=16384 h=5ececfcdd3c36b69
+floats model.layers.0.input_layernorm.weight 256 7c16b415fbe2f7c4
+tensor model.layers.0.post_attention_layernorm.weight Q8_0 1x256 split=false il=0 bytes=16384 h=c31e549e7e55fc88
+floats model.layers.0.post_attention_layernorm.weight 256 377f265ff9cc8402
+tensor model.layers.0.pre_feedforward_layernorm.weight Q8_0 1x256 split=false il=0 bytes=16384 h=c31e549e7e55fc88
+floats model.layers.0.pre_feedforward_layernorm.weight 256 377f265ff9cc8402
+tensor model.layers.0.self_attn.q_proj.weight Q8_0G 256x256 split=false il=0 bytes=69632 h=c17bb579799e7c1e
+floats model.layers.0.self_attn.q_proj.weight ERROR blk.0.attn_qkv.weight[0+256] Q8_0 [256, 256] is quantized; a float vector (norm, bias, router) was expected
+tensor model.layers.0.self_attn.k_proj.weight Q8_0G 256x256 split=false il=0 bytes=69632 h=19ccfad32431abd0
+floats model.layers.0.self_attn.k_proj.weight ERROR blk.0.attn_qkv.weight[256+256] Q8_0 [256, 256] is quantized; a float vector (norm, bias, router) was expected
+tensor model.layers.0.self_attn.v_proj.weight Q8_0G 256x256 split=false il=0 bytes=69632 h=48ebd8fdc2ee910f
+floats model.layers.0.self_attn.v_proj.weight ERROR blk.0.attn_qkv.weight[512+256] Q8_0 [256, 256] is quantized; a float vector (norm, bias, router) was expected
+tensor model.layers.0.self_attn.o_proj.weight Q8_0G 256x256 split=false il=0 bytes=69632 h=6f930102f9a1794
+floats model.layers.0.self_attn.o_proj.weight ERROR blk.0.attn_output.weight Q8_0 [256, 256] is quantized; a float vector (norm, bias, router) was expected
+tensor model.layers.0.mlp.gate_up Q8_0G 384x256 split=true il=0 bytes=52224 h=6f6e78f3724369e3 second=Q8_0G/192x256/27bcf3c4bc06b79b
+floats model.layers.0.mlp.gate_up ERROR blk.0.ffn_up.weight Q8_0 [256, 384] is quantized; a float vector (norm, bias, router) was expected
+tensor model.layers.0.mlp.down_proj.weight Q8_0G 256x192 split=false il=0 bytes=52224 h=7e04d5f4bbe26a33
+floats model.layers.0.mlp.down_proj.weight ERROR blk.0.ffn_down.weight Q8_0 [192, 256] is quantized; a float vector (norm, bias, router) was expected
+tensor backbone.layers.0.norm.weight Q8_0 1x256 split=false il=0 bytes=16384 h=5ececfcdd3c36b69
+floats backbone.layers.0.norm.weight 256 7c16b415fbe2f7c4
+tensor model.layers.1.input_layernorm.weight Q8_0 1x256 split=false il=0 bytes=16384 h=f1f2f07d95abdf9
+floats model.layers.1.input_layernorm.weight 256 dc731460439dd7d4
+tensor model.layers.1.post_attention_layernorm.weight Q8_0 1x256 split=false il=0 bytes=16384 h=49aed40963381c76
+floats model.layers.1.post_attention_layernorm.weight 256 97bc41ae641b64a6
+tensor model.layers.1.pre_feedforward_layernorm.weight Q8_0 1x256 split=false il=0 bytes=16384 h=49aed40963381c76
+floats model.layers.1.pre_feedforward_layernorm.weight 256 97bc41ae641b64a6
+tensor model.layers.1.self_attn.q_proj.weight Q8_0G 256x256 split=false il=0 bytes=69632 h=f59ad0f2fa03c567
+floats model.layers.1.self_attn.q_proj.weight ERROR blk.1.attn_qkv.weight[0+256] Q8_0 [256, 256] is quantized; a float vector (norm, bias, router) was expected
+tensor model.layers.1.self_attn.k_proj.weight Q8_0G 256x256 split=false il=0 bytes=69632 h=5e1682bcc70bd407
+floats model.layers.1.self_attn.k_proj.weight ERROR blk.1.attn_qkv.weight[256+256] Q8_0 [256, 256] is quantized; a float vector (norm, bias, router) was expected
+tensor model.layers.1.self_attn.v_proj.weight Q8_0G 256x256 split=false il=0 bytes=69632 h=64b72a528870d465
+floats model.layers.1.self_attn.v_proj.weight ERROR blk.1.attn_qkv.weight[512+256] Q8_0 [256, 256] is quantized; a float vector (norm, bias, router) was expected
+tensor model.layers.1.self_attn.o_proj.weight Q8_0G 256x256 split=false il=0 bytes=69632 h=5041677ec889cf2f
+floats model.layers.1.self_attn.o_proj.weight ERROR blk.1.attn_output.weight Q8_0 [256, 256] is quantized; a float vector (norm, bias, router) was expected
+tensor model.layers.1.mlp.gate_up Q8_0G 384x256 split=true il=0 bytes=52224 h=5507c30438a6da1f second=Q8_0G/192x256/4139acb1d4a5c10e
+floats model.layers.1.mlp.gate_up ERROR blk.1.ffn_up.weight Q8_0 [256, 384] is quantized; a float vector (norm, bias, router) was expected
+tensor model.layers.1.mlp.down_proj.weight Q8_0G 256x192 split=false il=0 bytes=52224 h=6a1b27024851ca20
+floats model.layers.1.mlp.down_proj.weight ERROR blk.1.ffn_down.weight Q8_0 [192, 256] is quantized; a float vector (norm, bias, router) was expected
+tensor backbone.layers.1.norm.weight Q8_0 1x256 split=false il=0 bytes=16384 h=f1f2f07d95abdf9
+floats backbone.layers.1.norm.weight 256 dc731460439dd7d4
+tensor model.layers.2.input_layernorm.weight Q8_0 1x256 split=false il=0 bytes=16384 h=beee683c6c7f5b9c
+floats model.layers.2.input_layernorm.weight 256 3ea33a913612d61e
+tensor model.layers.2.post_attention_layernorm.weight Q8_0 1x256 split=false il=0 bytes=16384 h=2632fc4ffe5d0ce5
+floats model.layers.2.post_attention_layernorm.weight 256 4b0e0ebc66bfd348
+tensor model.layers.2.pre_feedforward_layernorm.weight Q8_0 1x256 split=false il=0 bytes=16384 h=2632fc4ffe5d0ce5
+floats model.layers.2.pre_feedforward_layernorm.weight 256 4b0e0ebc66bfd348
+tensor model.layers.2.self_attn.q_proj.weight Q8_0G 256x256 split=false il=0 bytes=69632 h=463cfdf461a838b0
+floats model.layers.2.self_attn.q_proj.weight ERROR blk.2.attn_qkv.weight[0+256] Q8_0 [256, 256] is quantized; a float vector (norm, bias, router) was expected
+tensor model.layers.2.self_attn.k_proj.weight Q8_0G 256x256 split=false il=0 bytes=69632 h=d98dd7bd889aa2c0
+floats model.layers.2.self_attn.k_proj.weight ERROR blk.2.attn_qkv.weight[256+256] Q8_0 [256, 256] is quantized; a float vector (norm, bias, router) was expected
+tensor model.layers.2.self_attn.v_proj.weight Q8_0G 256x256 split=false il=0 bytes=69632 h=1b25cda0f29a3fcf
+floats model.layers.2.self_attn.v_proj.weight ERROR blk.2.attn_qkv.weight[512+256] Q8_0 [256, 256] is quantized; a float vector (norm, bias, router) was expected
+tensor model.layers.2.self_attn.o_proj.weight Q8_0G 256x256 split=false il=0 bytes=69632 h=4bb99af543c21a1d
+floats model.layers.2.self_attn.o_proj.weight ERROR blk.2.attn_output.weight Q8_0 [256, 256] is quantized; a float vector (norm, bias, router) was expected
+tensor model.layers.2.mlp.gate_up Q8_0G 384x256 split=true il=0 bytes=52224 h=1b9301e19b920ebb second=Q8_0G/192x256/3106de7065e705fd
+floats model.layers.2.mlp.gate_up ERROR blk.2.ffn_up.weight Q8_0 [256, 384] is quantized; a float vector (norm, bias, router) was expected
+tensor model.layers.2.mlp.down_proj.weight Q8_0G 256x192 split=false il=0 bytes=52224 h=fb9c0aeda96aaff9
+floats model.layers.2.mlp.down_proj.weight ERROR blk.2.ffn_down.weight Q8_0 [192, 256] is quantized; a float vector (norm, bias, router) was expected
+tensor backbone.layers.2.norm.weight Q8_0 1x256 split=false il=0 bytes=16384 h=beee683c6c7f5b9c
+floats backbone.layers.2.norm.weight 256 3ea33a913612d61e

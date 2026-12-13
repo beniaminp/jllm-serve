@@ -1,0 +1,69 @@
+family QWEN3
+config {"model_type":"qwen3","hidden_size":64,"num_hidden_layers":2,"num_attention_heads":4,"num_key_value_heads":2,"head_dim":32,"intermediate_size":128,"vocab_size":256,"rope_theta":10000.0,"rms_norm_eps":9.999999974752427E-7,"max_position_embeddings":256,"tie_word_embeddings":false,"bos_token_id":0,"eos_token_id":[1],"hidden_act":"silu","attention_bias":false}
+toString Qwen3ForCausalLM dim=64 ffn=128 layers=2 heads=4/2 headDim=32 vocab=256 theta=10000
+arch kind decoder
+arch core architecture=Qwen3ForCausalLM modelType=qwen3 dim=64 layers=2 vocab=256 normEps=f358637bd tied=false bos=0 eos=[1] maxPos=256 embedScale=f3f800000 finalSoftcap=f00000000 normPlusOne=false
+arch description Qwen3ForCausalLM dim=64 ffn=128 layers=2 heads=4/2 headDim=32 vocab=256 theta=10000
+arch uniformShape=true maxMlpDim=128 anyMoe=false maxExperts=0 maxTopK=0 maxMoeDim=0
+arch tables 1
+arch table 0 uses=true rope dim=32 theta=d40c3880000000000 scaling=none pairing=HALF mrope=[] mropeInterleaved=false activePairs=16
+arch layer 0 gqa heads=4 kv=2 hd=32 window=0 rope=0 qkNorm=true bias=false outBias=false scale=f3e3504f3 softcap=f00000000 sinks=false chunk=0 l2=false tempFloor=0 tempScale=f00000000 kEqV=false vNorm=false qDim=128 kvDim=64 outDim=128 special=false first(0)=0 first(1000)=0 temp(10)=f3f800000 temp(100000)=f3f800000 forCtx(64)=true forCtx(4096)=0/0 mlp=dense(128,SILU,gated=true) norms=PRE ffnNorm=post_attention_layernorm postAttn=null postMlp=null post=false
+arch layer 1 gqa heads=4 kv=2 hd=32 window=0 rope=0 qkNorm=true bias=false outBias=false scale=f3e3504f3 softcap=f00000000 sinks=false chunk=0 l2=false tempFloor=0 tempScale=f00000000 kEqV=false vNorm=false qDim=128 kvDim=64 outDim=128 special=false first(0)=0 first(1000)=0 temp(10)=f3f800000 temp(100000)=f3f800000 forCtx(64)=true forCtx(4096)=0/0 mlp=dense(128,SILU,gated=true) norms=PRE ffnNorm=post_attention_layernorm postAttn=null postMlp=null post=false
+tensor model.embed_tokens.weight F16 256x64 split=false il=0 bytes=32768 h=c1776fb760656a10
+floats model.embed_tokens.weight 16384 a7bf54135f940000
+tensor lm_head.weight F16 256x64 split=false il=0 bytes=32768 h=9c84137add853dc8
+floats lm_head.weight 16384 6f79547d0f6c0000
+tensor model.norm.weight Q8_0 1x64 split=false il=0 bytes=16384 h=ede1211aeed178ee
+floats model.norm.weight 64 87bf1139754614ef
+tensor backbone.embeddings.weight F16 256x64 split=false il=0 bytes=32768 h=c1776fb760656a10
+floats backbone.embeddings.weight 16384 a7bf54135f940000
+tensor backbone.norm_f.weight Q8_0 1x64 split=false il=0 bytes=16384 h=ede1211aeed178ee
+floats backbone.norm_f.weight 64 87bf1139754614ef
+tensor model.layers.0.input_layernorm.weight Q8_0 1x64 split=false il=0 bytes=16384 h=3ce58af09dba3347
+floats model.layers.0.input_layernorm.weight 64 45d71c6db9483a28
+tensor model.layers.0.post_attention_layernorm.weight Q8_0 1x64 split=false il=0 bytes=16384 h=5852220e26fd2720
+floats model.layers.0.post_attention_layernorm.weight 64 883ab0c346d03f7d
+tensor model.layers.0.pre_feedforward_layernorm.weight Q8_0 1x64 split=false il=0 bytes=16384 h=5852220e26fd2720
+floats model.layers.0.pre_feedforward_layernorm.weight 64 883ab0c346d03f7d
+tensor model.layers.0.self_attn.q_norm.weight Q8_0 1x32 split=false il=0 bytes=16384 h=c19043df271d4382
+floats model.layers.0.self_attn.q_norm.weight 32 794eb526537cdf4f
+tensor model.layers.0.self_attn.k_norm.weight Q8_0 1x32 split=false il=0 bytes=16384 h=702344f68a5b4295
+floats model.layers.0.self_attn.k_norm.weight 32 7fca2cdc287a663e
+tensor model.layers.0.self_attn.q_proj.weight F16 128x64 split=false il=0 bytes=16384 h=83b2cca97732547d
+floats model.layers.0.self_attn.q_proj.weight 8192 7e3b3fafcfc6e000
+tensor model.layers.0.self_attn.k_proj.weight F16 64x64 split=false il=0 bytes=8192 h=a8e8f86b81ac4ee2
+floats model.layers.0.self_attn.k_proj.weight 4096 c7ccf852295fb000
+tensor model.layers.0.self_attn.v_proj.weight F16 64x64 split=false il=0 bytes=8192 h=fc686adb9eaf5c8a
+floats model.layers.0.self_attn.v_proj.weight 4096 d2b6ae6ff004f000
+tensor model.layers.0.self_attn.o_proj.weight F16 64x128 split=false il=0 bytes=16384 h=eb2cae345329f70f
+floats model.layers.0.self_attn.o_proj.weight 8192 7e2f5274db410000
+tensor model.layers.0.mlp.gate_up F16 256x64 split=true il=0 bytes=16384 h=724db776961f3814 second=F16/128x64/58bd5209df21e534
+floats model.layers.0.mlp.gate_up 8192 faec149aaaf80000
+tensor model.layers.0.mlp.down_proj.weight F16 64x128 split=false il=0 bytes=16384 h=b92a49c6fd2e2802
+floats model.layers.0.mlp.down_proj.weight 8192 e7e45af0f3264000
+tensor backbone.layers.0.norm.weight Q8_0 1x64 split=false il=0 bytes=16384 h=3ce58af09dba3347
+floats backbone.layers.0.norm.weight 64 45d71c6db9483a28
+tensor model.layers.1.input_layernorm.weight Q8_0 1x64 split=false il=0 bytes=16384 h=e0616f1dd452a3c3
+floats model.layers.1.input_layernorm.weight 64 a4edae7c4425e62
+tensor model.layers.1.post_attention_layernorm.weight Q8_0 1x64 split=false il=0 bytes=16384 h=33417204424297af
+floats model.layers.1.post_attention_layernorm.weight 64 fa73066ddb586494
+tensor model.layers.1.pre_feedforward_layernorm.weight Q8_0 1x64 split=false il=0 bytes=16384 h=33417204424297af
+floats model.layers.1.pre_feedforward_layernorm.weight 64 fa73066ddb586494
+tensor model.layers.1.self_attn.q_norm.weight Q8_0 1x32 split=false il=0 bytes=16384 h=8ef030bad30fb363
+floats model.layers.1.self_attn.q_norm.weight 32 6f40a3f109b4e448
+tensor model.layers.1.self_attn.k_norm.weight Q8_0 1x32 split=false il=0 bytes=16384 h=507784ac06b39b2e
+floats model.layers.1.self_attn.k_norm.weight 32 d407ef049ce4e6e
+tensor model.layers.1.self_attn.q_proj.weight F16 128x64 split=false il=0 bytes=16384 h=14cb7256a03c3d3e
+floats model.layers.1.self_attn.q_proj.weight 8192 5776813dea558000
+tensor model.layers.1.self_attn.k_proj.weight F16 64x64 split=false il=0 bytes=8192 h=94063af211ac050f
+floats model.layers.1.self_attn.k_proj.weight 4096 c7960d58f863b000
+tensor model.layers.1.self_attn.v_proj.weight F16 64x64 split=false il=0 bytes=8192 h=804ac4d36d021f24
+floats model.layers.1.self_attn.v_proj.weight 4096 d02e53c0686e9000
+tensor model.layers.1.self_attn.o_proj.weight F16 64x128 split=false il=0 bytes=16384 h=4f778a0c7f84acd
+floats model.layers.1.self_attn.o_proj.weight 8192 21abcb3e7060e000
+tensor model.layers.1.mlp.gate_up F16 256x64 split=true il=0 bytes=16384 h=597d84371cee6fbe second=F16/128x64/3b3d2a3f465b82b1
+floats model.layers.1.mlp.gate_up 8192 1bedc6b11d38e000
+tensor model.layers.1.mlp.down_proj.weight F16 64x128 split=false il=0 bytes=16384 h=71ef29bede6bee55
+floats model.layers.1.mlp.down_proj.weight 8192 4db6577740d7e000
+tensor backbone.layers.1.norm.weight Q8_0 1x64 split=false il=0 bytes=16384 h=e0616f1dd452a3c3
+floats backbone.layers.1.norm.weight 64 a4edae7c4425e62

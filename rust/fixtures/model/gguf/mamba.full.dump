@@ -1,0 +1,141 @@
+family MAMBA
+config {"model_type":"mamba","hidden_size":64,"num_hidden_layers":3,"vocab_size":1000,"intermediate_size":128,"expand":2,"state_size":16,"conv_kernel":4,"time_step_rank":4,"layer_norm_epsilon":9.999999747378752E-6,"use_bias":false,"use_conv_bias":true,"hidden_act":"silu","tie_word_embeddings":true,"max_position_embeddings":1048576,"eos_token_id":[0]}
+toString MambaForCausalLM dim=64 dInner=128 layers=3 dState=16 dConv=4 dtRank=4 vocab=1000
+arch kind mamba
+arch core architecture=MambaForCausalLM modelType=mamba dim=64 layers=3 vocab=1000 normEps=f3727c5ac tied=true bos=-1 eos=[0] maxPos=1048576 embedScale=f3f800000 finalSoftcap=f00000000 normPlusOne=false
+arch description MambaForCausalLM dim=64 dInner=128 layers=3 dState=16 dConv=4 dtRank=4 vocab=1000
+arch dState=16 dConv=4 dtRank=4 dInner=128 convBias=true
+tensor model.embed_tokens.weight Q8_0G 1000x64 split=false il=0 bytes=68000 h=747f19242b17c0bc
+floats model.embed_tokens.weight ERROR token_embd.weight Q8_0 [64, 1000] is quantized; a float vector (norm, bias, router) was expected
+tensor model.norm.weight Q8_0 1x64 split=false il=0 bytes=16384 h=b0df1cca83f90748
+floats model.norm.weight 64 59a7675e62c695fd
+tensor backbone.embeddings.weight Q8_0G 1000x64 split=false il=0 bytes=68000 h=747f19242b17c0bc
+floats backbone.embeddings.weight ERROR token_embd.weight Q8_0 [64, 1000] is quantized; a float vector (norm, bias, router) was expected
+tensor backbone.norm_f.weight Q8_0 1x64 split=false il=0 bytes=16384 h=b0df1cca83f90748
+floats backbone.norm_f.weight 64 59a7675e62c695fd
+tensor model.layers.0.input_layernorm.weight Q8_0 1x64 split=false il=0 bytes=16384 h=8a2ee9f108a29f09
+floats model.layers.0.input_layernorm.weight 64 7d01d31892b8ddf1
+tensor model.layers.0.mixer.in_proj.weight Q8_0G 256x64 split=false il=0 bytes=17408 h=a9eccfe1fc3536e5
+floats model.layers.0.mixer.in_proj.weight ERROR blk.0.ssm_in.weight Q8_0 [64, 256] is quantized; a float vector (norm, bias, router) was expected
+tensor model.layers.0.mixer.conv1d.weight ERROR blk.0.ssm_conv1d.weight F32 [4, 128]: a row of 4 elements cannot be quantized to Q8_0 (needs a multiple of 32)
+floats model.layers.0.mixer.conv1d.weight 512 3fac74298bbb06ec
+tensor model.layers.0.mixer.conv1d.bias Q8_0 1x128 split=false il=0 bytes=16384 h=8d15823ada0c0e7d
+floats model.layers.0.mixer.conv1d.bias 128 a393c9abe6c38ae
+tensor model.layers.0.mixer.dt_bias Q8_0 1x128 split=false il=0 bytes=16384 h=48e782f1f2d1a274
+floats model.layers.0.mixer.dt_bias 128 3b05f310f9f0fec3
+tensor model.layers.0.mixer.dt_proj.bias Q8_0 1x128 split=false il=0 bytes=16384 h=48e782f1f2d1a274
+floats model.layers.0.mixer.dt_proj.bias 128 3b05f310f9f0fec3
+tensor model.layers.0.mixer.A ERROR blk.0.ssm_a F32 [16, 128]: a row of 16 elements cannot be quantized to Q8_0 (needs a multiple of 32)
+floats model.layers.0.mixer.A 2048 5b9dcc05c281089a
+tensor model.layers.0.mixer.D Q8_0 1x128 split=false il=0 bytes=16384 h=bc0a8379728b1720
+floats model.layers.0.mixer.D 128 e71fad3863cfb248
+tensor model.layers.0.mixer.out_proj.weight Q8_0G 64x128 split=false il=0 bytes=8704 h=b3ce135bac3f9f48
+floats model.layers.0.mixer.out_proj.weight ERROR blk.0.ssm_out.weight Q8_0 [128, 64] is quantized; a float vector (norm, bias, router) was expected
+tensor model.layers.0.mixer.x_proj.weight Q8_0G 36x128 split=false il=0 bytes=4896 h=67d9f659c4a803c0
+floats model.layers.0.mixer.x_proj.weight ERROR blk.0.ssm_x.weight Q8_0 [128, 36] is quantized; a float vector (norm, bias, router) was expected
+tensor model.layers.0.mixer.dt_proj.weight ERROR blk.0.ssm_dt.weight F16 [4, 128]: a row of 4 elements cannot be quantized to Q8_0 (needs a multiple of 32)
+floats model.layers.0.mixer.dt_proj.weight 512 1e037d84bef6e200
+tensor backbone.layers.0.norm.weight Q8_0 1x64 split=false il=0 bytes=16384 h=8a2ee9f108a29f09
+floats backbone.layers.0.norm.weight 64 7d01d31892b8ddf1
+tensor backbone.layers.0.mixer.in_proj.weight Q8_0G 256x64 split=false il=0 bytes=17408 h=a9eccfe1fc3536e5
+floats backbone.layers.0.mixer.in_proj.weight ERROR blk.0.ssm_in.weight Q8_0 [64, 256] is quantized; a float vector (norm, bias, router) was expected
+tensor backbone.layers.0.mixer.conv1d.weight ERROR blk.0.ssm_conv1d.weight F32 [4, 128]: a row of 4 elements cannot be quantized to Q8_0 (needs a multiple of 32)
+floats backbone.layers.0.mixer.conv1d.weight 512 3fac74298bbb06ec
+tensor backbone.layers.0.mixer.conv1d.bias Q8_0 1x128 split=false il=0 bytes=16384 h=8d15823ada0c0e7d
+floats backbone.layers.0.mixer.conv1d.bias 128 a393c9abe6c38ae
+tensor backbone.layers.0.mixer.x_proj.weight Q8_0G 36x128 split=false il=0 bytes=4896 h=67d9f659c4a803c0
+floats backbone.layers.0.mixer.x_proj.weight ERROR blk.0.ssm_x.weight Q8_0 [128, 36] is quantized; a float vector (norm, bias, router) was expected
+tensor backbone.layers.0.mixer.dt_proj.weight ERROR blk.0.ssm_dt.weight F16 [4, 128]: a row of 4 elements cannot be quantized to Q8_0 (needs a multiple of 32)
+floats backbone.layers.0.mixer.dt_proj.weight 512 1e037d84bef6e200
+tensor backbone.layers.0.mixer.dt_proj.bias Q8_0 1x128 split=false il=0 bytes=16384 h=48e782f1f2d1a274
+floats backbone.layers.0.mixer.dt_proj.bias 128 3b05f310f9f0fec3
+tensor backbone.layers.0.mixer.A ERROR blk.0.ssm_a F32 [16, 128]: a row of 16 elements cannot be quantized to Q8_0 (needs a multiple of 32)
+floats backbone.layers.0.mixer.A 2048 5b9dcc05c281089a
+tensor backbone.layers.0.mixer.D Q8_0 1x128 split=false il=0 bytes=16384 h=bc0a8379728b1720
+floats backbone.layers.0.mixer.D 128 e71fad3863cfb248
+tensor backbone.layers.0.mixer.out_proj.weight Q8_0G 64x128 split=false il=0 bytes=8704 h=b3ce135bac3f9f48
+floats backbone.layers.0.mixer.out_proj.weight ERROR blk.0.ssm_out.weight Q8_0 [128, 64] is quantized; a float vector (norm, bias, router) was expected
+tensor model.layers.1.input_layernorm.weight Q8_0 1x64 split=false il=0 bytes=16384 h=8fe9f55d495e696e
+floats model.layers.1.input_layernorm.weight 64 452e78284d6de78
+tensor model.layers.1.mixer.in_proj.weight Q8_0G 256x64 split=false il=0 bytes=17408 h=ddc5835af95fbd19
+floats model.layers.1.mixer.in_proj.weight ERROR blk.1.ssm_in.weight Q8_0 [64, 256] is quantized; a float vector (norm, bias, router) was expected
+tensor model.layers.1.mixer.conv1d.weight ERROR blk.1.ssm_conv1d.weight F32 [4, 128]: a row of 4 elements cannot be quantized to Q8_0 (needs a multiple of 32)
+floats model.layers.1.mixer.conv1d.weight 512 c1e30e140c96dc32
+tensor model.layers.1.mixer.conv1d.bias Q8_0 1x128 split=false il=0 bytes=16384 h=bb00975ea4da91eb
+floats model.layers.1.mixer.conv1d.bias 128 3962dec966c7b79a
+tensor model.layers.1.mixer.dt_bias Q8_0 1x128 split=false il=0 bytes=16384 h=27c3093d97e2bfde
+floats model.layers.1.mixer.dt_bias 128 4f8c1ed50b134ba0
+tensor model.layers.1.mixer.dt_proj.bias Q8_0 1x128 split=false il=0 bytes=16384 h=27c3093d97e2bfde
+floats model.layers.1.mixer.dt_proj.bias 128 4f8c1ed50b134ba0
+tensor model.layers.1.mixer.A ERROR blk.1.ssm_a F32 [16, 128]: a row of 16 elements cannot be quantized to Q8_0 (needs a multiple of 32)
+floats model.layers.1.mixer.A 2048 e116cbe91b9c4152
+tensor model.layers.1.mixer.D Q8_0 1x128 split=false il=0 bytes=16384 h=7271da7454526365
+floats model.layers.1.mixer.D 128 7b4d4792a3265388
+tensor model.layers.1.mixer.out_proj.weight Q8_0G 64x128 split=false il=0 bytes=8704 h=76cccb1ddf58f751
+floats model.layers.1.mixer.out_proj.weight ERROR blk.1.ssm_out.weight Q8_0 [128, 64] is quantized; a float vector (norm, bias, router) was expected
+tensor model.layers.1.mixer.x_proj.weight Q8_0G 36x128 split=false il=0 bytes=4896 h=a9d29e387945c4c0
+floats model.layers.1.mixer.x_proj.weight ERROR blk.1.ssm_x.weight Q8_0 [128, 36] is quantized; a float vector (norm, bias, router) was expected
+tensor model.layers.1.mixer.dt_proj.weight ERROR blk.1.ssm_dt.weight F16 [4, 128]: a row of 4 elements cannot be quantized to Q8_0 (needs a multiple of 32)
+floats model.layers.1.mixer.dt_proj.weight 512 795453d123d26200
+tensor backbone.layers.1.norm.weight Q8_0 1x64 split=false il=0 bytes=16384 h=8fe9f55d495e696e
+floats backbone.layers.1.norm.weight 64 452e78284d6de78
+tensor backbone.layers.1.mixer.in_proj.weight Q8_0G 256x64 split=false il=0 bytes=17408 h=ddc5835af95fbd19
+floats backbone.layers.1.mixer.in_proj.weight ERROR blk.1.ssm_in.weight Q8_0 [64, 256] is quantized; a float vector (norm, bias, router) was expected
+tensor backbone.layers.1.mixer.conv1d.weight ERROR blk.1.ssm_conv1d.weight F32 [4, 128]: a row of 4 elements cannot be quantized to Q8_0 (needs a multiple of 32)
+floats backbone.layers.1.mixer.conv1d.weight 512 c1e30e140c96dc32
+tensor backbone.layers.1.mixer.conv1d.bias Q8_0 1x128 split=false il=0 bytes=16384 h=bb00975ea4da91eb
+floats backbone.layers.1.mixer.conv1d.bias 128 3962dec966c7b79a
+tensor backbone.layers.1.mixer.x_proj.weight Q8_0G 36x128 split=false il=0 bytes=4896 h=a9d29e387945c4c0
+floats backbone.layers.1.mixer.x_proj.weight ERROR blk.1.ssm_x.weight Q8_0 [128, 36] is quantized; a float vector (norm, bias, router) was expected
+tensor backbone.layers.1.mixer.dt_proj.weight ERROR blk.1.ssm_dt.weight F16 [4, 128]: a row of 4 elements cannot be quantized to Q8_0 (needs a multiple of 32)
+floats backbone.layers.1.mixer.dt_proj.weight 512 795453d123d26200
+tensor backbone.layers.1.mixer.dt_proj.bias Q8_0 1x128 split=false il=0 bytes=16384 h=27c3093d97e2bfde
+floats backbone.layers.1.mixer.dt_proj.bias 128 4f8c1ed50b134ba0
+tensor backbone.layers.1.mixer.A ERROR blk.1.ssm_a F32 [16, 128]: a row of 16 elements cannot be quantized to Q8_0 (needs a multiple of 32)
+floats backbone.layers.1.mixer.A 2048 e116cbe91b9c4152
+tensor backbone.layers.1.mixer.D Q8_0 1x128 split=false il=0 bytes=16384 h=7271da7454526365
+floats backbone.layers.1.mixer.D 128 7b4d4792a3265388
+tensor backbone.layers.1.mixer.out_proj.weight Q8_0G 64x128 split=false il=0 bytes=8704 h=76cccb1ddf58f751
+floats backbone.layers.1.mixer.out_proj.weight ERROR blk.1.ssm_out.weight Q8_0 [128, 64] is quantized; a float vector (norm, bias, router) was expected
+tensor model.layers.2.input_layernorm.weight Q8_0 1x64 split=false il=0 bytes=16384 h=49daf17c16bc78d
+floats model.layers.2.input_layernorm.weight 64 d5649cc8a801285e
+tensor model.layers.2.mixer.in_proj.weight Q8_0G 256x64 split=false il=0 bytes=17408 h=f275ea59486d3d7e
+floats model.layers.2.mixer.in_proj.weight ERROR blk.2.ssm_in.weight Q8_0 [64, 256] is quantized; a float vector (norm, bias, router) was expected
+tensor model.layers.2.mixer.conv1d.weight ERROR blk.2.ssm_conv1d.weight F32 [4, 128]: a row of 4 elements cannot be quantized to Q8_0 (needs a multiple of 32)
+floats model.layers.2.mixer.conv1d.weight 512 2918578810e62f36
+tensor model.layers.2.mixer.conv1d.bias Q8_0 1x128 split=false il=0 bytes=16384 h=1e18fd8048c1eae9
+floats model.layers.2.mixer.conv1d.bias 128 43b16015ce4bfe86
+tensor model.layers.2.mixer.dt_bias Q8_0 1x128 split=false il=0 bytes=16384 h=cf5143e45a0fe82a
+floats model.layers.2.mixer.dt_bias 128 5f21918f83045660
+tensor model.layers.2.mixer.dt_proj.bias Q8_0 1x128 split=false il=0 bytes=16384 h=cf5143e45a0fe82a
+floats model.layers.2.mixer.dt_proj.bias 128 5f21918f83045660
+tensor model.layers.2.mixer.A ERROR blk.2.ssm_a F32 [16, 128]: a row of 16 elements cannot be quantized to Q8_0 (needs a multiple of 32)
+floats model.layers.2.mixer.A 2048 6389c72e039e232a
+tensor model.layers.2.mixer.D Q8_0 1x128 split=false il=0 bytes=16384 h=499c0d30ee66d7a7
+floats model.layers.2.mixer.D 128 6d0e32937748f5d0
+tensor model.layers.2.mixer.out_proj.weight Q8_0G 64x128 split=false il=0 bytes=8704 h=7944de1060e3abf1
+floats model.layers.2.mixer.out_proj.weight ERROR blk.2.ssm_out.weight Q8_0 [128, 64] is quantized; a float vector (norm, bias, router) was expected
+tensor model.layers.2.mixer.x_proj.weight Q8_0G 36x128 split=false il=0 bytes=4896 h=fbe1a42f5ab93dda
+floats model.layers.2.mixer.x_proj.weight ERROR blk.2.ssm_x.weight Q8_0 [128, 36] is quantized; a float vector (norm, bias, router) was expected
+tensor model.layers.2.mixer.dt_proj.weight ERROR blk.2.ssm_dt.weight F16 [4, 128]: a row of 4 elements cannot be quantized to Q8_0 (needs a multiple of 32)
+floats model.layers.2.mixer.dt_proj.weight 512 b7933a9b99d14200
+tensor backbone.layers.2.norm.weight Q8_0 1x64 split=false il=0 bytes=16384 h=49daf17c16bc78d
+floats backbone.layers.2.norm.weight 64 d5649cc8a801285e
+tensor backbone.layers.2.mixer.in_proj.weight Q8_0G 256x64 split=false il=0 bytes=17408 h=f275ea59486d3d7e
+floats backbone.layers.2.mixer.in_proj.weight ERROR blk.2.ssm_in.weight Q8_0 [64, 256] is quantized; a float vector (norm, bias, router) was expected
+tensor backbone.layers.2.mixer.conv1d.weight ERROR blk.2.ssm_conv1d.weight F32 [4, 128]: a row of 4 elements cannot be quantized to Q8_0 (needs a multiple of 32)
+floats backbone.layers.2.mixer.conv1d.weight 512 2918578810e62f36
+tensor backbone.layers.2.mixer.conv1d.bias Q8_0 1x128 split=false il=0 bytes=16384 h=1e18fd8048c1eae9
+floats backbone.layers.2.mixer.conv1d.bias 128 43b16015ce4bfe86
+tensor backbone.layers.2.mixer.x_proj.weight Q8_0G 36x128 split=false il=0 bytes=4896 h=fbe1a42f5ab93dda
+floats backbone.layers.2.mixer.x_proj.weight ERROR blk.2.ssm_x.weight Q8_0 [128, 36] is quantized; a float vector (norm, bias, router) was expected
+tensor backbone.layers.2.mixer.dt_proj.weight ERROR blk.2.ssm_dt.weight F16 [4, 128]: a row of 4 elements cannot be quantized to Q8_0 (needs a multiple of 32)
+floats backbone.layers.2.mixer.dt_proj.weight 512 b7933a9b99d14200
+tensor backbone.layers.2.mixer.dt_proj.bias Q8_0 1x128 split=false il=0 bytes=16384 h=cf5143e45a0fe82a
+floats backbone.layers.2.mixer.dt_proj.bias 128 5f21918f83045660
+tensor backbone.layers.2.mixer.A ERROR blk.2.ssm_a F32 [16, 128]: a row of 16 elements cannot be quantized to Q8_0 (needs a multiple of 32)
+floats backbone.layers.2.mixer.A 2048 6389c72e039e232a
+tensor backbone.layers.2.mixer.D Q8_0 1x128 split=false il=0 bytes=16384 h=499c0d30ee66d7a7
+floats backbone.layers.2.mixer.D 128 6d0e32937748f5d0
+tensor backbone.layers.2.mixer.out_proj.weight Q8_0G 64x128 split=false il=0 bytes=8704 h=7944de1060e3abf1
+floats backbone.layers.2.mixer.out_proj.weight ERROR blk.2.ssm_out.weight Q8_0 [128, 64] is quantized; a float vector (norm, bias, router) was expected
