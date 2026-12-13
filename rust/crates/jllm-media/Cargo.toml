@@ -8,9 +8,19 @@ license.workspace = true
 
 [dependencies]
 jllm-base.workspace = true
-jllm-formats.workspace = true
-jllm-tokenizer.workspace = true
-jllm-model.workspace = true
-jllm-cpu.workspace = true
-jllm-metal.workspace = true
-jllm-engine.workspace = true
+# engine / cpu / metal / model / tokenizer dependencies come back with the later media packages (V2, A2.., D*)
+
+# A1: FFT for LogMel (and WavTokenizer later) from the libraries of docs/30 section 30.5
+rustfft = "6.4"
+realfft = "3.5"
+# ffmpeg temp files
+tempfile = "3"
+
+# V1: picture decoding (PNG, JPEG, GIF; BMP is a small reader in the crate), URL fetching, picture hash
+png = "0.18"
+zune-jpeg = "0.5"
+gif = "0.14"
+ureq = "3.6.0"
+sha2 = "0.10"
+
+[dev-dependencies]

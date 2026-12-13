@@ -19,6 +19,7 @@ the math, they say what is different in Rust and why.
 | 09 | [KV block pool and tiers](09-kv-pool.md) | blocks, refcounts and the arena prefix tree, copy on write, LRU eviction with spill, the unsafe block store and its protocol, block files, the q8 / q4 disk codec, tiers and prefetch |
 | 11 | [HTTP server](11-http-server.md) | `HttpServer` and `WebUi` on OS threads: keep-alive, chunked SSE, timeouts, the disconnect probe, the handler trait and the cancel flag |
 | 08 | [Weights, GGUF and the Hub](08-weights-gguf-hub.md) | the quantized cache file (byte-compatible with Java), `ModelWeights`, GGUF metadata and tensor mapping, the Hub downloader |
+| 12 | [Media front ends](12-media-front-ends.md) | audio files, log-mel, resampling, picture decoding, resize and preprocessing, URL fetching |
 
 The plan the port follows is [docs/30](../../docs/30-rust-rewrite.md); the status of every work package is in
 [`../PORTING.md`](../PORTING.md).
