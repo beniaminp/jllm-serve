@@ -73,6 +73,57 @@ pub struct Options {
     pub word_timestamps: bool,
 }
 
+impl Options {
+    /// `withLanguage`: the language code or English name (or `None` to detect).
+    pub fn with_language(mut self, language: Option<&str>) -> Options {
+        self.language = language.map(str::to_string);
+        self
+    }
+
+    /// `withTranslate`.
+    pub fn with_translate(mut self, translate: bool) -> Options {
+        self.translate = translate;
+        self
+    }
+
+    /// `withPrompt`.
+    pub fn with_prompt(mut self, prompt: Option<&str>) -> Options {
+        self.prompt = prompt.map(str::to_string);
+        self
+    }
+
+    /// `withTimestamps`.
+    pub fn with_timestamps(mut self, timestamps: bool) -> Options {
+        self.timestamps = timestamps;
+        self
+    }
+
+    /// `withTemperature`.
+    pub fn with_temperature(mut self, temperature: f64) -> Options {
+        self.temperature = temperature;
+        self
+    }
+
+    /// `withFallback(fallback, conditionOnPrevious)`.
+    pub fn with_fallback(mut self, fallback: bool, condition_on_previous: bool) -> Options {
+        self.fallback = fallback;
+        self.condition_on_previous = condition_on_previous;
+        self
+    }
+
+    /// `withWords`.
+    pub fn with_words(mut self, words: bool) -> Options {
+        self.word_timestamps = words;
+        self
+    }
+
+    /// `withMaxTokens`.
+    pub fn with_max_tokens(mut self, max_tokens: usize) -> Options {
+        self.max_tokens = max_tokens;
+        self
+    }
+}
+
 impl Default for Options {
     /// `Options.defaults()`.
     fn default() -> Options {
@@ -122,6 +173,11 @@ impl std::error::Error for Cancelled {}
 
 fn cancelled() -> Error {
     Error::Other(Box::new(Cancelled))
+}
+
+/// Whether `e` is a [`Cancelled`] error (Java's `catch (WhisperTranscriber.Cancelled e)`).
+pub fn is_cancelled(e: &Error) -> bool {
+    matches!(e, Error::Other(b) if b.downcast_ref::<Cancelled>().is_some())
 }
 
 /// `java.util.Random`: the 48-bit linear congruential generator, so that a seed draws the same numbers as Java.
@@ -351,13 +407,13 @@ impl<'a> WhisperTranscriber<'a> {
         }
 
         let mut prompt_tokens: Vec<i32> = Vec::new();
-        if let Some(p) = &o.prompt {
-            if !javastr::is_blank(p) {
-                let t = self.tok.encode_with(&format!(" {}", javastr::strip(p)), false);
-                let keep = self.cfg.target_pos as i64 / 2 - 1;
-                let from = (t.len() as i64 - keep).max(0) as usize;
-                prompt_tokens = t[from..].to_vec();
-            }
+        if let Some(p) = &o.prompt
+            && !javastr::is_blank(p)
+        {
+            let t = self.tok.encode_with(&format!(" {}", javastr::strip(p)), false);
+            let keep = self.cfg.target_pos as i64 / 2 - 1;
+            let from = (t.len() as i64 - keep).max(0) as usize;
+            prompt_tokens = t[from..].to_vec();
         }
 
         let mut segments: Vec<Segment> = Vec::new();
@@ -581,11 +637,6 @@ impl<'a> WhisperTranscriber<'a> {
         let mut r = None;
         for t in temps {
             let res = self.decode_at(s, prompt, language, o, t, rnd, hooks)?;
-            if std::env::var("A3_DEBUG").is_ok() {
-                let tt: Vec<i32> = res.tokens.iter().copied().filter(|&t| t < self.eot).collect();
-                let txt = self.tok.decode(&tt);
-                eprintln!("DBG temp={} avg={:.9} sum={:.9} comp={:.9} ntok={} toks={:?} text={:?} cps={:?}", res.temperature, res.avg_logprob, res.sum_logprob, res.compression, res.tokens.len(), res.tokens, txt, txt.chars().map(|c| format!("{:04x}", c as u32)).collect::<Vec<_>>());
-            }
             let mut fb = false;
             if res.compression > COMPRESSION_LIMIT {
                 fb = true;
@@ -1000,9 +1051,12 @@ mod tests {
     fn compression_ratio_is_zero_for_empty_text_and_grows_with_repetition() {
         assert_eq!(compression_ratio(""), 0.0);
         let plain = compression_ratio("Hello, world. This is a test of the speech synthesis system.");
-        assert!((plain - 62.0 / 66.0).abs() < 1e-12, "62 bytes to 66 bytes: {plain}");
+        assert!((plain - 60.0 / 64.0).abs() < 1e-12, "60 bytes to 64 bytes: {plain}");
         let looped = compression_ratio(&"Thank you. ".repeat(20));
         assert!((looped - 10.0).abs() < 1e-12, "220 bytes to 22 bytes: {looped}");
+        // Java 21 Deflater gives 21 bytes for this 47-byte string; zlib-rs compressed it to 19 (2.47 instead of 2.24)
+        let r = compression_ratio(&format!("{}˿{}", "\u{FFFD}".repeat(4), "\u{FFFD}".repeat(11)));
+        assert!((r - 47.0 / 21.0).abs() < 1e-12, "47 bytes to 21 bytes: {r}");
     }
 
     #[test]

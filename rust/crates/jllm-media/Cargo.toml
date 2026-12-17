@@ -14,8 +14,15 @@ jllm-formats.workspace = true
 jllm-cpu.workspace = true
 # A3: the Whisper tokenizer (the checkpoint's tokenizer.json, decode of the text tokens and the word splits)
 jllm-tokenizer.workspace = true
-# A3: zlib's deflate for the compression ratio of a segment (Java's Deflater): zlib-rs is zlib's output, bit for bit
-flate2 = { version = "1.1", default-features = false, features = ["zlib-rs"] }
+# A4/A5: OuteTts runs on the engine and downloads the codec through the Hub; AudioSettings validates audio.* against Settings
+jllm-engine.workspace = true
+jllm-model.workspace = true
+# A4: OuteText's NFKD transliteration (java.text.Normalizer.Form.NFKD) and Character.getType/letter/digit
+unicode-normalization = "0.1"
+unicode-general-category = "1.1"
+# A3: zlib's deflate for the compression ratio of a segment (Java's Deflater). The C zlib backend gives Java's
+# byte count; zlib-rs compressed repeated U+FFFD runs smaller (19 instead of 21 bytes) and changed a fallback decision.
+flate2 = { version = "1.1", default-features = false, features = ["zlib"] }
 
 # A1: FFT for LogMel (and WavTokenizer later) from the libraries of docs/30 section 30.5
 rustfft = "6.4"
