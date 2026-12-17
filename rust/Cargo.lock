@@ -1905,6 +1905,7 @@ dependencies = [
  "jllm-formats",
  "jllm-kv",
  "jllm-media",
+ "jllm-metal",
  "jllm-model",
  "jllm-tokenizer",
  "unicode-general-category",

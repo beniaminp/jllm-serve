@@ -19,7 +19,7 @@ pub trait Head {
     /// Runs the head on `n` rows: row `i` is the main model's normed hidden state `hidden[i * dim ..]` and the token that
     /// followed it `tokens[i]`, at position `pos + i`; writes the head's K/V for them. `logits`: `None`, or the buffer
     /// that receives the head's logits of the *last* row.
-    fn rows(&mut self, tokens: &[u32], hidden: &[f32], n: usize, pos: usize, logits: Option<&mut [f32]>);
+    fn rows(&mut self, tokens: &[u32], hidden: &[f32], n: usize, pos: usize, logits: Option<&mut [f32]>) -> jllm_base::Result<()>;
 }
 
 #[derive(Debug)]
@@ -80,9 +80,9 @@ impl MtpFeeder {
     }
 
     /// Called after a main pass of `n` tokens `tokens[..n]` at `pos` with their normed hidden states `hidden[.. n * dim]`.
-    pub fn after_pass(&mut self, head: &mut dyn Head, tokens: &[u32], n: usize, pos: usize, hidden: &[f32]) {
+    pub fn after_pass(&mut self, head: &mut dyn Head, tokens: &[u32], n: usize, pos: usize, hidden: &[f32]) -> jllm_base::Result<()> {
         if !self.enabled {
-            return;
+            return Ok(());
         }
         let dim = self.dim;
         if pos == 0 {
@@ -91,7 +91,7 @@ impl MtpFeeder {
             self.done_token = -1;
         } else if !self.valid || self.pending_pos != pos as i64 - 1 {
             self.valid = false;
-            return;
+            return Ok(());
         }
         let with_pending = pos > 0 && self.done_token != i64::from(tokens[0]);
         let rows = usize::from(with_pending) + n - 1;
@@ -111,18 +111,20 @@ impl MtpFeeder {
                 self.rows_t[r] = tokens[1 + i];
                 r += 1;
             }
-            head.rows(&self.rows_t[..rows], &self.rows_h[..rows * dim], rows, if with_pending { pos - 1 } else { pos }, None);
+            head.rows(&self.rows_t[..rows], &self.rows_h[..rows * dim], rows, if with_pending { pos - 1 } else { pos }, None)?;
         }
         self.pending.copy_from_slice(&hidden[(n - 1) * dim..n * dim]);
         self.pending_pos = (pos + n - 1) as i64;
         self.done_token = -1;
+        Ok(())
     }
 
     /// Runs the head's pending row with `token` (the token just sampled after the last processed position) and returns,
     /// in `logits`, its guess for the token after it.
-    pub fn draft(&mut self, head: &mut dyn Head, token: u32, logits: &mut [f32]) {
-        head.rows(&[token], &self.pending, 1, self.pending_pos as usize, Some(logits));
+    pub fn draft(&mut self, head: &mut dyn Head, token: u32, logits: &mut [f32]) -> jllm_base::Result<()> {
+        head.rows(&[token], &self.pending, 1, self.pending_pos as usize, Some(logits))?;
         self.done_token = i64::from(token);
+        Ok(())
     }
 
     /// After a pass of which only the first `kept` tokens count (the rest was a rejected draft): the last kept position's
@@ -174,13 +176,14 @@ mod tests {
     }
 
     impl Head for Rec {
-        fn rows(&mut self, tokens: &[u32], hidden: &[f32], n: usize, pos: usize, logits: Option<&mut [f32]>) {
+        fn rows(&mut self, tokens: &[u32], hidden: &[f32], n: usize, pos: usize, logits: Option<&mut [f32]>) -> jllm_base::Result<()> {
             assert_eq!(tokens.len(), n);
             let has = logits.is_some();
             if let Some(l) = logits {
                 l[0] = 42.0;
             }
             self.calls.push((tokens.to_vec(), hidden.to_vec(), pos, has));
+            Ok(())
         }
     }
 
@@ -193,13 +196,13 @@ mod tests {
         let (mut f, mut h) = (MtpFeeder::new(2), Rec::default());
         f.enable(true);
         // prompt of 3 tokens: rows (h0, x1), (h1, x2) at positions 0, 1; h2 is pending
-        f.after_pass(&mut h, &[10, 11, 12], 3, 0, &hidden(3, 0.0));
+        f.after_pass(&mut h, &[10, 11, 12], 3, 0, &hidden(3, 0.0)).unwrap();
         assert_eq!(h.calls.len(), 1);
         assert_eq!((&h.calls[0].0[..], h.calls[0].2), (&[11u32, 12][..], 0));
         assert_eq!(h.calls[0].1, vec![0.0, 1.0, 2.0, 3.0]);
         assert!(f.ready(3) && !f.ready(4));
         // decode of token 13 at position 3: the pending row (h2, x3 = 13) at position 2, nothing else
-        f.after_pass(&mut h, &[13], 1, 3, &hidden(1, 100.0));
+        f.after_pass(&mut h, &[13], 1, 3, &hidden(1, 100.0)).unwrap();
         assert_eq!((&h.calls[1].0[..], h.calls[1].2), (&[13u32][..], 2));
         assert_eq!(h.calls[1].1, vec![4.0, 5.0]);
         assert!(f.ready(4));
@@ -210,14 +213,14 @@ mod tests {
     fn a_draft_runs_the_pending_row_early_and_the_next_pass_skips_it() {
         let (mut f, mut h) = (MtpFeeder::new(2), Rec::default());
         f.enable(true);
-        f.after_pass(&mut h, &[10], 1, 0, &hidden(1, 0.0));
+        f.after_pass(&mut h, &[10], 1, 0, &hidden(1, 0.0)).unwrap();
         assert!(h.calls.is_empty()); // a single token completes no pair
         let mut logits = [0f32; 3];
-        f.draft(&mut h, 11, &mut logits);
+        f.draft(&mut h, 11, &mut logits).unwrap();
         assert_eq!(logits[0], 42.0);
         assert_eq!((h.calls[0].0.clone(), h.calls[0].2, h.calls[0].3), (vec![11], 0, true));
         // the pass that feeds the token the draft used: no pending row, no rows for one token
-        f.after_pass(&mut h, &[11], 1, 1, &hidden(1, 7.0));
+        f.after_pass(&mut h, &[11], 1, 1, &hidden(1, 7.0)).unwrap();
         assert_eq!(h.calls.len(), 1);
     }
 
@@ -225,13 +228,13 @@ mod tests {
     fn snapshot_restore_and_truncate() {
         let (mut f, mut h) = (MtpFeeder::new(2), Rec::default());
         f.enable(true);
-        f.after_pass(&mut h, &[10], 1, 0, &hidden(1, 0.0));
+        f.after_pass(&mut h, &[10], 1, 0, &hidden(1, 0.0)).unwrap();
         f.snapshot();
-        f.after_pass(&mut h, &[11, 12], 2, 1, &hidden(2, 50.0)); // a verification pass of two tokens
+        f.after_pass(&mut h, &[11, 12], 2, 1, &hidden(2, 50.0)).unwrap(); // a verification pass of two tokens
         assert!(f.ready(3));
         f.restore();
         assert!(f.ready(1));
-        f.after_pass(&mut h, &[11, 12], 2, 1, &hidden(2, 50.0));
+        f.after_pass(&mut h, &[11, 12], 2, 1, &hidden(2, 50.0)).unwrap();
         f.truncate(1, 1, &hidden(2, 50.0)); // the draft was rejected: only the first token counts
         assert!(f.ready(2));
     }
@@ -240,10 +243,10 @@ mod tests {
     fn a_gap_invalidates_and_a_new_prompt_revalidates() {
         let (mut f, mut h) = (MtpFeeder::new(2), Rec::default());
         f.enable(true);
-        f.after_pass(&mut h, &[1, 2], 2, 0, &hidden(2, 0.0));
-        f.after_pass(&mut h, &[3], 1, 5, &hidden(1, 0.0)); // not the next position
+        f.after_pass(&mut h, &[1, 2], 2, 0, &hidden(2, 0.0)).unwrap();
+        f.after_pass(&mut h, &[3], 1, 5, &hidden(1, 0.0)).unwrap(); // not the next position
         assert!(!f.ready(6));
-        f.after_pass(&mut h, &[1], 1, 0, &hidden(1, 0.0));
+        f.after_pass(&mut h, &[1], 1, 0, &hidden(1, 0.0)).unwrap();
         assert!(f.ready(1));
         f.enable(false);
         assert!(!f.ready(1));

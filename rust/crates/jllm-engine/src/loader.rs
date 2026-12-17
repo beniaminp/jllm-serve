@@ -772,14 +772,18 @@ impl ModelLoader {
         if mamba && kv_dtype != KvDtype::F32 {
             eprintln!("note: backend.kv-dtype={kv_dtype} is ignored for a Mamba model (it has no KV cache)");
         }
+        let open = metal_open_options(s)?;
+        let ctx_u = usize::try_from(ctx).map_err(|_| Error::invalid(format!("bad context length {ctx}")))?;
+        let batch_u = usize::try_from(batch_size).map_err(|_| Error::invalid(format!("bad batch size {batch_size}")))?;
         if qwen_next {
             return match backend_name.as_str() {
                 "cpu" => Err(Error::Unsupported(
                     "Qwen3-Next / Qwen3.5 CPU backend (Qwen3NextCpuBackend) — WP C7".into(),
                 )),
-                "metal" => Err(Error::Unsupported(
-                    "Qwen3-Next / Qwen3.5 Metal backend (Qwen3NextMetalBackend) — WP X4/X3".into(),
-                )),
+                "metal" => {
+                    let model = jllm_metal::Qwen3NextMetalBackend::new(weights.clone(), ctx_u, batch_u, &open, kv_dtype)?;
+                    Ok(Arc::new(model))
+                }
                 _ => Err(Error::invalid(format!("unknown backend '{backend_name}' (cpu|metal|auto)"))),
             };
         }
@@ -788,22 +792,57 @@ impl ModelLoader {
                 "cpu" => Err(Error::Unsupported(
                     "attention / state-space hybrid CPU backend (HybridCpuBackend) — WP C7".into(),
                 )),
-                "metal" => Err(Error::Unsupported(
-                    "attention / state-space hybrid Metal backend (HybridMetalBackend) — WP X4/X3".into(),
-                )),
+                "metal" => {
+                    let model = jllm_metal::HybridMetalBackend::new(weights.clone(), ctx_u, batch_u, &open, kv_dtype)?;
+                    Ok(Arc::new(model))
+                }
                 _ => Err(Error::invalid(format!("unknown backend '{backend_name}' (cpu|metal|auto)"))),
             };
         }
-        let tier = if member && matches!(arch, Architecture::Decoder(_)) {
+        let tier = if matches!(arch, Architecture::Decoder(_)) && (member || backend_name == "metal") {
             Self::tier_config(s)?
         } else {
             None
         };
         if backend_name == "metal" {
-            // the Metal pool / planner arithmetic needs MetalBackend / MetalMemory, WP X3
-            return Err(Error::Unsupported(
-                "the Metal backend (MetalBackend, MetalKvStorage) — WP X3".into(),
-            ));
+            if mamba {
+                let model = jllm_metal::MambaMetalBackend::new(weights.clone(), ctx_u, batch_u, &open)?;
+                return Ok(Arc::new(model));
+            }
+            let Architecture::Decoder(dec) = arch else {
+                return Err(Error::Unsupported(format!(
+                    "this architecture ({}) is not supported by the Metal backends yet",
+                    arch.core().architecture
+                )));
+            };
+            let split_layers = jllm_metal::MoeSplit::parse_layers(s.get("backend.metal.cpu-moe")?)
+                .map_err(|e| Error::invalid(format!("backend.metal.cpu-moe {e}")))?;
+            let int8 = Self::int8_activations(s.get("backend.cpu.int8-activations")?)?;
+            let split = jllm_metal::MoeSplit::with(split_layers, threads, int8, None, slots.max(1) as usize);
+            let mut opts = jllm_metal::MetalOptions::new(ctx_u, batch_u, kv_dtype);
+            opts.open = open.clone();
+            opts.split = split;
+            opts.tier = tier.clone();
+            let paged = member && Self::paged(s, Some(weights), slots)?;
+            if paged {
+                let block = s.get_int("backend.kv-block")?;
+                let pool_tokens = s.get_long("backend.kv-pool-tokens")?;
+                if let Some(pool) = jllm_metal::MetalBackend::new_kv_pool(
+                    weights,
+                    ctx_u,
+                    slots.max(1) as usize,
+                    kv_dtype,
+                    block as usize,
+                    pool_tokens.max(0) as u64,
+                    &open,
+                    tier.as_ref(),
+                )? {
+                    opts.pool = Some(pool);
+                }
+            }
+            let _ = &dec;
+            let model = jllm_metal::MetalBackend::new(weights.clone(), opts)?;
+            return Ok(Arc::new(model));
         }
         if backend_name != "cpu" {
             return Err(Error::invalid(format!("unknown backend '{backend_name}' (cpu|metal|auto)")));
