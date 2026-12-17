@@ -1,9 +1,8 @@
 //! Media-related commands of `Main.java`: `download` (image/video branches), `image`, `video`, `transcribe`, `speak`.
 //!
-//! The audio commands call the A5 `AudioCli` functions in `jllm-media`. The image and video model loaders/pipelines
-//! (`ImageModels`, `DiffusersRepo`, `ImagePipeline`, `VideoModels`, `VideoPipeline`, `VideoEncoder`) belong to work
-//! packages D4 / D6, which are not merged in this tree; those commands name the missing package explicitly instead of
-//! pretending to run.
+//! The audio commands call the A5 `AudioCli` functions in `jllm-media`; the image and video commands call the merged
+//! D4/D6 `ImageCli` / `VideoCli` and resolvers (`ImageModels`, `VideoModels`) directly, with Java's flags, help lines
+//! and exit codes.
 
 use jllm_base::{javafmt, Error, Settings};
 use jllm_engine::loader::ModelLoader;
@@ -15,37 +14,34 @@ const IMAGE_USAGE: &str = "usage: jllm image --image.model <diffusers repo or fo
 
 const VIDEO_USAGE: &str = "usage: jllm video --video-model <motion adapter repo or folder> --prompt \"...\" [--out clip.mp4|clip.webp|clip.gif] [--base-model <Stable Diffusion 1.x repo or folder> --frames n --fps n --steps n --guidance g --seed n --width w --height h --scheduler ddim|euler|euler_a|dpmpp_2m|dpmpp_2m_karras --negative \"...\" --video-format auto|mp4|webp|gif]";
 
-/// `jllm download`: text/GGUF models load through `ModelLoader.download`; the diffusers branches are D4/D6.
+/// `jllm download`: text/GGUF models load through `ModelLoader.download`; an image or video model resolves (and
+/// downloads) the D4/D6 pipeline folder and prints it, as Java `Main`'s media branches do.
 pub fn download(s: &Settings, hub: &HuggingFaceHub, model: &str) -> Result<(), DispatchError> {
     if let Some(source) = s.opt("image.model")? {
-        return Err(Error::Unsupported(format!(
-            "resolving image model '{source}' (ImageModels, DiffusersRepo) — WP D4"
-        ))
-        .into());
+        let dir = jllm_media::diffusion::image_models::resolve(s, hub, source)?;
+        println!("{}", dir.display());
+    } else if let Some(source) = s.opt("video.model")? {
+        let adapter = jllm_media::diffusion::video_models::resolve_adapter(s, hub, source)?;
+        println!("{}", adapter.display());
+        let base = jllm_media::diffusion::image_models::resolve(s, hub, s.get("video.base-model")?)?;
+        println!("{}", base.display());
+    } else {
+        let _ = ModelLoader::download(s, hub, model)?;
     }
-    if let Some(source) = s.opt("video.model")? {
-        return Err(Error::Unsupported(format!(
-            "resolving video model '{source}' (VideoModels, motion adapter and base image model) — WP D6/D4"
-        ))
-        .into());
-    }
-    let _ = ModelLoader::download(s, hub, model)?;
     Ok(())
 }
 
-/// `jllm image`: usage check and the D4 boundary.
-pub fn image(s: &Settings, _hub: &HuggingFaceHub) -> Result<(), DispatchError> {
+/// `jllm image`: usage check then `ImageCli.run` (D4).
+pub fn image(s: &Settings, hub: &HuggingFaceHub) -> Result<(), DispatchError> {
     let Some(source) = s.opt("image.model")? else {
         return Err(DispatchError::usage(IMAGE_USAGE));
     };
-    Err(Error::Unsupported(format!(
-        "image generation for '{source}' (ImageModels, DiffusersRepo, ImagePipeline, Imaging — WP D4) is not available in this build"
-    ))
-    .into())
+    jllm_media::diffusion::image_cli::run(s, hub, source)?;
+    Ok(())
 }
 
-/// `jllm video`: usage check, the `video.enabled` switch and the D6 boundary.
-pub fn video(s: &Settings, _hub: &HuggingFaceHub) -> Result<(), DispatchError> {
+/// `jllm video`: usage check, the `video.enabled` switch, then `VideoCli.run` (D6).
+pub fn video(s: &Settings, hub: &HuggingFaceHub) -> Result<(), DispatchError> {
     let Some(source) = s.opt("video.model")? else {
         return Err(DispatchError::usage(VIDEO_USAGE));
     };
@@ -54,10 +50,8 @@ pub fn video(s: &Settings, _hub: &HuggingFaceHub) -> Result<(), DispatchError> {
             "video generation is switched off (video.enabled=false)",
         ));
     }
-    Err(Error::Unsupported(format!(
-        "video generation for '{source}' (VideoModels, VideoPipeline, VideoEncoder — WP D6) is not available in this build"
-    ))
-    .into())
+    jllm_media::diffusion::video_cli::run(s, hub, source)?;
+    Ok(())
 }
 
 /// `jllm transcribe`: calls `AudioCli.transcribe` (A3/A5).

@@ -511,6 +511,7 @@ impl ModelManager {
             check_cancelled(&j)?;
             j.set_phase("loading");
             log_buffer::err(format!("Loading {} ({})", tt.id, tt.model));
+            jllm_media::vision::vision_context::install_loader();
             let loaded = ModelLoader::load_slots(&ss, &hub, &tt.model, slots).map_err(|e| work_fail(&j, e.into()))?;
             if j.cancel_requested() {
                 loaded.close();

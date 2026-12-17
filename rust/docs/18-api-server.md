@@ -46,8 +46,8 @@ The same front desk also serves three media counters:
 * **audio** — `POST /v1/audio/transcriptions`, `/v1/audio/translations` and `/v1/audio/speech`, plus the model list at
   `/api/audio/models`. Whisper transcription (A2/A3, now with the A6 Metal backend and Java's CPU/Metal/auto fallback)
   and OuteTTS speech synthesis (A4: `OuteTts`, `Speech::synthesize_long`, `TimeStretch`, `AudioEncoder`) are wired
-  through `jllm-media`; only the image and video pipelines still return explicit "WP D4 / D6 not built yet" errors at
-  their kitchen doors.
+  through `jllm-media`; image and video generation/encoders are wired through the merged D4/D6 adapters
+  (`MediaImagePipeline`, `MediaVideoPipeline`, `MediaVideoEncoder`).
 
 ## 18.2 The API server and its routes
 
@@ -288,10 +288,12 @@ Events: `image_generation.progress {type,image,step,steps}`, `image_generation.p
 then `image_generation.done {type,usage,timing,model}` followed by `data: [DONE]`. Cancellation returns
 `{"created":…,"model":…,"data":[…],"cancelled":true}`.
 
-D4 boundary: `ImagePipeline` and `Imaging` are not ported. `UnavailableImagePipeline` holds the metadata the route
-needs (`description`, `defaults`, `size_multiple`, `has_inpaint_unet`) and returns an explicit error naming
-`WP D4` from `generate`; all validation above runs before that boundary. Tests plug a fake `ImagePipeline` to replay
-success and streaming responses.
+D4 wiring: `MediaImagePipeline` wraps the merged `jllm_media::diffusion::ImagePipeline` (txt2img, img2img,
+inpainting, previews and timings) behind the server's `Send + Sync` `ImagePipeline` trait, converting requests,
+pre-decoded inputs and masks (through `Imaging`/`decode_mask`), progress previews (PNG), timings and PNG outputs. `serve`
+builds it with `MediaImagePipeline::from_settings` from `image.model`; `ImageHttp::new` accepts the real or a fake
+pipeline. The legacy `UnavailableImagePipeline` remains only as an explicit test/fallback seam with the old WP D4 error;
+it is not on the production path. All validation above still runs first.
 
 ### Video routes (`VideoHttp` + protocol half of `VideoApi`)
 
@@ -317,12 +319,17 @@ fps, duration, bytes, seed, revised_prompt, frame_images?`; `duration = round3(f
 cancellation returns the partial `data` with `"cancelled":true`.
 
 `POST /v1/videos/encode`: `frames` non-empty list of base64/data-URL pictures (≤256 entries), `fps` 1..60, `response_format`,
-`output_format`; decodes every frame with the V1 `ImageDecoder`; frames must be the same size — Java resizes mismatches
-with `Imaging.resize`, which is D4, so Rust returns an explicit 500 naming `WP D4`; frames over 4096 px per side are 400.
+`output_format`; decodes every frame with the V1 `ImageDecoder`; frames of other sizes are resampled to frame 0's size
+with the merged D4 `Imaging::resize_image`; frames over 4096 px per side are 400. `include_frames` uses the pre-encoded
+PNG/JPEG bytes when the pipeline supplies them and otherwise encodes on demand with `Imaging::png` / `Imaging::jpeg`.
 The response is `{created,model,data:[item],timing:{seconds}}` (no `usage`).
 
-D6 boundary: `VideoPipeline` (generation) and `VideoEncoder` (GIF/WebP/MP4 writing) are traits. `UnavailableVideoPipeline`
-and `UnavailableVideoEncoder` produce errors naming `WP D6` at the pipeline/encoder boundary after all validation.
+D6 wiring: `VideoPipeline` (generation) and `VideoEncoder` (GIF/WebP/MP4 writing) are traits; `MediaVideoPipeline`
+wraps the merged `jllm_media::diffusion::VideoPipeline` (converting requests/listener/previews and attaching PNG/JPEG
+frames) and `MediaVideoEncoder` calls the merged `video_encoder::encode`. `serve` builds both with
+`VideoHttp::with_encoder(..., Arc::new(MediaVideoEncoder), ...)` from `video.model` / `video.format` /
+`resolve_ffmpeg(video.ffmpeg)`. `VideoHttp::new` keeps `UnavailableVideoEncoder` only for the legacy SV4 fallback test;
+production uses `with_encoder`.
 
 ### Audio routes (`AudioRoutes` + protocol half of `AudioApi`)
 
@@ -413,8 +420,8 @@ RIFF\r\n\0\1--x\r\n
 | `ApiServer.Deadline` | `Deadline` | starts at first poll; maps cancelled→length when expired |
 | `ApiServer.RequestError` | `RequestError` | carries status/message/type/code |
 | `server/OpenAiFeatures.java` | `src/openai.rs` | options, parse, priority, logit_bias, format, fim_prompt, select, total, logprob renderers |
-| `server/ImageHttp.java` + `diffusion/ImageApi.java` | `src/image_http.rs` (`ImageHttp`, `ImagePipeline` trait, `UnavailableImagePipeline`) | D4 behind the pipeline trait |
-| `server/VideoHttp.java` + `diffusion/VideoApi.java` | `src/video_http.rs` (`VideoHttp`, `VideoPipeline`, `VideoEncoder` traits, unavailable defaults) | D6 behind the traits |
+| `server/ImageHttp.java` + `diffusion/ImageApi.java` | `src/image_http.rs` (`ImageHttp`, `ImagePipeline` trait, `MediaImagePipeline` real adapter, `UnavailableImagePipeline` test fallback) | D4 wired through `MediaImagePipeline` |
+| `server/VideoHttp.java` + `diffusion/VideoApi.java` | `src/video_http.rs` (`VideoHttp`, `VideoPipeline`, `VideoEncoder` traits, `MediaVideoPipeline`, `MediaVideoEncoder`, unavailable fallback in `new`) | D6 wired through the `Media*` adapters |
 | `server/AudioRoutes.java` + endpoint parts of `audio/AudioApi.java` | `src/audio_routes.rs` (`AudioRoutes`, `AudioModels`, `SpeechToText`, `SpeechModel`, `WhisperModel`, `AudioSettings`, `Reply`) | Whisper A2/A3/A6 wired; speech calls `jllm_media::audio::audio_api::speech` with A4 `OuteTts`/`Speech`/`TimeStretch` |
 | `diffusion/Multipart.java`, `audio/Multipart.java` | `src/multipart.rs` | one module, both semantics |
 | `diffusion/ImageStore.java`, `diffusion/VideoStore.java` | `media_common::MediaStore<T>` | bounded LRU by count and bytes, access-order |
@@ -433,11 +440,11 @@ in any new module; each module starts with `#![forbid(unsafe_code)]`.
 | `ServerTest` uses the real Qwen3 tokenizer (`tokenizer.json`) | `tests/api.rs` uses `fixtures/server/tokenizer.json`, a 274-entry tiny byte-level BPE tokenizer with `true`/`false` low ids, `" hello"`, `" world"`, `<|fim_*|>`, `<|im_start|>`, `<|im_end|>` | the assertions are the same inputs/assertions of `ServerTest`; token ids and prompt lengths in the transcript fixtures are the fixture's. The free tokenizer gaps (ids 2..255) reproduce the Qwen property that the greedy constrained top-256 pool contains `true`/`false` before whitespace |
 | `System.nanoTime()` in `Deadline` | monotonic `Instant` elapsed nanos from a process-wide origin | same clock semantics |
 | Java `Engine.renderChat` uses `promptCache` when configured | `Engine::render_chat(..., None)` | the Rust `Engine` does not own a `PromptCache` (borrows the tokenizer; E1 design); ids are identical, only tokenization cache reuse differs |
-| `Engine.vision()` / `ImageParts.extract` / `MediaPrompt` for picture messages | 400 `cannot see images` when the model has no vision; otherwise explicit 400 naming `WP V2/V3` | V2/V3 vision encoder/projector not ported; `ImageParts`/`ImageFetcher` exist in `jllm-media` V1 but the engine projector does not |
+| `Engine.vision()` / `ImageParts.extract` / `MediaPrompt` for picture messages | 400 `cannot see images` when the model has no vision; otherwise explicit 400 naming `WP V2/V3` | still open in the API server: the loader attaches a `VisionContext` (V2/V3 wired) and `MediaChat::render` exists in `jllm-media`, but `api.rs` does not yet extract/decode `image_url` parts into `generate_media` |
 | `Request.bodyText()` uses `new String(bytes, UTF_8)` | `Request::body_text`, `multipart::Part::text`, `openai::token_text` use `javatext::decode_utf8` (JDK replacement rules) | exact Java decoding, fixes the approximate replacement noted in chapter 11 |
 | Java `Json` numbers: `Long` / `Double`; `Float` for `logprob`, `bytes` ints, `tokens_per_second` | `Value::Long` / `Double` / `Float` with `Json.write` matching `Double.toString`/`Float.toString` | byte-identical JSON output |
-| `ImagePipeline` / `Imaging` | `ImagePipeline` trait + `UnavailableImagePipeline` naming `WP D4` | D4 unported; protocol/validation complete, pipeline seam explicit |
-| `VideoPipeline` / `VideoEncoder` | traits + unavailable implementations naming `WP D6` | D6 unported; encode of different-sized frames uses `Imaging.resize` (D4) so it returns a `WP D4` error |
+| `ImagePipeline` / `Imaging` | `ImagePipeline` trait + `MediaImagePipeline` over the merged D4 pipeline | protocol/validation unchanged; `UnavailableImagePipeline` is only a legacy test fallback |
+| `VideoPipeline` / `VideoEncoder` | traits + `MediaVideoPipeline` / `MediaVideoEncoder` | D6 merged; encode of different-sized frames resizes with `Imaging::resize_image` |
 | `OuteTts`, `WavTokenizerDecoder`, `TimeStretch` | re-exported `jllm_media::audio::{SpeechModel, SpeechOptions, SpeechHooks}`; `audio_api::speech` drives `Speech::synthesize_long` and WSOLA `TimeStretch` | A4 is real; `OuteTts::load` uses `ModelLoader` and Hub codec download; speed 2 returns stretched audio as in Java |
 | `Speech.split` indexes UTF-16 chars | Rust iterates characters; `split` follows the punctuation/space algorithm | ASCII/latin cases match; exotic UTF-16 edge cases around max-length cuts may differ in index arithmetic |
 | Image/Video streaming error after headers were sent: Java catches `ApiException`, calls `res.send`, which throws `IllegalStateException` and cuts the connection | returns `io::Error` after start so SV1 closes the connection (no chunk terminator) | deterministic cut-off, same client-visible result |
@@ -453,7 +460,7 @@ A5's `AudioSettings`), and `video.ffmpeg`/`video.format` through `VideoConfig` c
 
 ## 18.8 How it is checked
 
-`cargo test -p jllm-server` (51 tests: 7 unit, 24 connection, 1 differential, 10 `api`, 9 `media`).
+`cargo test -p jllm-server` (111 tests: 36 unit, 24 `connection`, 1 `differential`, 10 `api`, 11 `media` and 29 console tests).
 
 ### `tests/api.rs` — port of `ServerTest.java`
 
@@ -498,11 +505,15 @@ checks with the same request bodies and assertions:
   errors, LF-only and escaped-quote names, quoted boundary, repeated-name first-wins and lenient diffusion parsing.
 * `image_http_protocol_and_validation`: `/v1/models` image entry exact string, CORS preflight, JSON generation b64 and
   url, file store hit/miss, streaming progress/partial/completed/done/[DONE], multipart edits with repeated/`[]` fields
-  and binary image, 15 validation cases, 405/415/400 invalid JSON, and `UnavailableImagePipeline` returning 500 naming
-  `WP D4` after validation still returning 400.
+  and binary image, 15 validation cases, 405/415/400 invalid JSON, and the legacy `UnavailableImagePipeline` returning
+  500 naming `WP D4` after validation still returning 400. `image_http_generates_through_the_real_tiny_diffusers_pipeline`
+  loads the committed `tiny-sd` diffusers fixture through `MediaImagePipeline`, requests a 64×64 image over HTTP and
+  fetches the stored PNG; it skips if the fixture is absent.
 * `video_http_protocol_and_validation`: video model entry exact string (ffmpeg formats), generation default mp4, url and
   file hit, streaming events, `/v1/videos/encode` with two tiny PNG frames, 15 validation cases, no-ffmpeg mp4 refusal and
-  webp default, unavailable pipeline/encoder naming `WP D6`.
+  webp default, and the legacy unavailable pipeline/encoder naming `WP D6`. `video_http_generates_through_the_real_tiny_animatediff_pipeline`
+  loads the committed tiny SD + motion-adapter fixtures through `MediaVideoPipeline` + `MediaVideoEncoder`, requests a
+  1-frame GIF over HTTP with `include_frames: png`, and checks the response and GIF signature (skips if fixtures are absent).
 * `audio_routes_speech_and_models`: `/api/audio/models`, `/v1/models`, speech wav sample count 6000 and pcm byte count
   12000 (the `AudioTest.Tone` fake), speed 2 succeeds through real A4 WSOLA time stretch (~3000 samples), five validation
   400s, mp3 without ffmpeg 400, 405s, model resolution (single model by any name, no STT 404 `model_not_found`, two
@@ -532,20 +543,21 @@ Committed tiny fixtures: `fixtures/server/tokenizer.json` (4 KB), `fixtures/serv
 
 ## 18.9 What is not done
 
-* **D4 / D6 pipelines** — image generation (`ImagePipeline`, `Imaging`, `ImageApi` internals) and video generation and
-  encoders (`VideoPipeline`, `VideoEncoder`, `VideoApi` internals) are not in this tree. The HTTP protocol,
-  multipart/JSON parsing, validation, routing, status codes, SSE events, stores and response shapes are complete; only
-  the image/video pipeline traits return explicit `WP D4` / `WP D6` errors. The speech path is real A4 (`OuteTts`,
-  `Speech::synthesize_long`, `TimeStretch`) through `audio_api::speech`; only loading a real OuteTTS model in the
-  server test skips when its large checkpoint/codec are absent. Image `mask` decoding currently validates and passes
-  the decoded RGB bytes; computing the inpaint mask pixels and `ImagePipeline.validate` area/strength checks beyond the
-  API checks wait for D4.
-* **Vision picture messages** (`engine.vision()`, `ImageParts.extract` + `MediaPrompt` build): the engine has no vision
-  projector until WP V2/V3; a request with an `image_url` part is still validated and returns 400 `cannot see images`
-  without a projector, and the explicit `WP V2/V3` error when the model claims embeds support.
-* **`ServerSlotsTest`** (multiple engines / paged cache over HTTP with real Qwen3 weights) waits for a real CPU/metal
-  backend and `ModelLoader` (C6/L1/CL1); the `SlotPool` logic itself is tested in `jllm-engine` and `ApiServer::on_slots`
-  is implemented and uses `/health` slot counters.
+* **Media pipelines** — D4/D6 are wired: `MediaImagePipeline` (including mask decoding through `Imaging::decode_mask`
+  and inpaint validation), `MediaVideoPipeline` and `MediaVideoEncoder` are the production adapters used by `serve`;
+  the tiny end-to-end HTTP tests above run the real CPU pipelines on the committed fixtures. `Unavailable*` adapters
+  remain only as explicit legacy/test fallback seams; real large checkpoint/ffmpeg-specific bytes and GPU runs depend
+  on available fixtures/machines. The speech path is real A4 (`OuteTts`, `Speech::synthesize_long`, `TimeStretch`)
+  through `audio_api::speech`; loading a real OuteTTS model skips unless its large checkpoint/codec are present.
+* **Vision picture messages** (`engine.vision()`, `ImageParts.extract` + `MediaPrompt` build): the loader now attaches
+  a `VisionContext` to the engine when a GGUF model has an mmproj (V2/V3/V4), but the API server's `api.rs` does not
+  yet extract/decode `image_url` parts into `MediaChat::render` + `Engine::generate_media`; a request with an
+  `image_url` still returns 400 `cannot see images` without a projector, and the explicit stale `WP V2/V3` error when
+  the model supports embeds. This is a remaining integration item outside the SV4 media routes.
+* **`ServerSlotsTest`** (multiple engines / paged cache over HTTP with real Qwen3 weights) — the loader now builds
+  real paged pools, batch groups and extra engines (`ModelLoader::load_slots`); the real-Qwen3 HTTP slot test still
+  needs the large cached model, while `SlotPool` logic is tested in `jllm-engine` and `ApiServer::on_slots` uses
+  `/health` slot counters.
 * **Real Qwen3 tokenizer transcript replays**: the server code is tokenizer-agnostic; tests use the tiny fixture
   tokenizer instead of downloading the 11 MB Qwen tokenizer. With `fixtures/cache/models/Qwen3-0.6B-Q8_0.gguf` present,
   a later integration test can run the same transcript tests against the real vocabulary.

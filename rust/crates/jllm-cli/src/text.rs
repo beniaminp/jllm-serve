@@ -121,10 +121,10 @@ fn run_with_images(engine: &Engine, s: &Settings, text: &str) -> Result<(), Disp
         }
         eprintln!("prompt:{sb}");
     }
-    // `MediaVision` does not expose the VisionContext counters yet; until the projector is wired into the loader
-    // these lines are unreachable for a text-only CPU build anyway.
-    let encode_ms = 0.0f64;
-    let encoded_new = 0usize;
+    let (encode_ms, encoded_new) = match engine.vision() {
+        Some(v) => (v.last_encode_ms(), v.last_encoded_images()),
+        None => (0.0, 0),
+    };
     eprintln!(
         "{} image(s) -> {} prompt tokens, {} ms to encode ({} new)",
         images.len(),

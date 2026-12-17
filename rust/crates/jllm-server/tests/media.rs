@@ -18,12 +18,12 @@ use jllm_server::audio_routes::{
 };
 use jllm_server::image_http::{
     ImageDefaults, ImageGeneration, ImageHttp, ImageOutput, ImagePipeline, ImageProgress, ImageRequest, ImageTimings,
-    PipelineError, UnavailableImagePipeline,
+    MediaImagePipeline, PipelineError, UnavailableImagePipeline,
 };
 use jllm_server::multipart;
 use jllm_server::video_http::{
-    GeneratedClip, ImageFrame, UnavailableVideoPipeline, VideoConfig, VideoDefaults,
-    VideoEncoder, VideoFormat, VideoHttp, VideoPipeline, VideoProgress, VideoRequest, VideoTimings,
+    GeneratedClip, ImageFrame, MediaVideoEncoder, MediaVideoPipeline, UnavailableVideoPipeline, VideoConfig,
+    VideoDefaults, VideoEncoder, VideoFormat, VideoHttp, VideoPipeline, VideoProgress, VideoRequest, VideoTimings,
 };
 use std::collections::HashMap;
 use std::io::Write;
@@ -423,6 +423,56 @@ fn image_http_protocol_and_validation() {
     assert_eq!(r.status, 400);
 }
 
+// ------------------------------------------------------------------ image end-to-end (real D4 pipeline)
+
+#[test]
+fn image_http_generates_through_the_real_tiny_diffusers_pipeline() {
+    let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../fixtures/media/diffusion/repo/tiny-sd");
+    if !dir.join("unet/diffusion_pytorch_model.safetensors").is_file() {
+        eprintln!("SKIPPED: tiny-sd diffusers fixture is absent at {}", dir.display());
+        return;
+    }
+    let dir_s = dir.to_str().unwrap().to_string();
+    let args: Vec<(&str, &str)> = vec![
+        ("image.backend", "cpu"),
+        ("image.precision", "f32"),
+        ("image.vae-tile", "64"),
+        ("image.vae-tile-overlap", "8"),
+    ];
+    let settings = jllm_base::Settings::defaults().with(&args).unwrap();
+    let hub = jllm_model::hub::HuggingFaceHub::with(Some("http://127.0.0.1:1"), None, 5000).unwrap();
+    let pipe = jllm_media::diffusion::image_models::load(&settings, &hub, &dir_s).unwrap();
+    let img = Arc::new(ImageHttp::new(Arc::new(MediaImagePipeline::new(pipe)), "tiny-sd"));
+    let srv = Server::new(|s| {
+        s.with_images(img);
+    });
+    let port = srv.inner.port();
+    let r = http(port, "GET", "/v1/models", None, b"");
+    assert_eq!(r.status, 200);
+    let j = json::parse(&r.text()).unwrap();
+    let mo = &j.get("data").unwrap().as_array().unwrap()[0];
+    assert_eq!(mo.get("id").and_then(|v| v.as_str()), Some("tiny-sd"));
+    assert_eq!(mo.get("kind").and_then(|v| v.as_str()), Some("image"));
+    assert!(mo.get("description").and_then(|v| v.as_str()).is_some_and(|d| d.contains("StableDiffusionPipeline")), "{}", r.text());
+
+    let req = r#"{"prompt":"a cat","size":"64x64","n":1,"steps":1,"guidance":0,"seed":7,"scheduler":"euler","response_format":"url"}"#;
+    let r = http(port, "POST", "/v1/images/generations", Some("application/json"), req.as_bytes());
+    assert_eq!(r.status, 200, "{}", r.text());
+    let j = json::parse(&r.text()).unwrap();
+    let item = &j.get("data").unwrap().as_array().unwrap()[0];
+    assert_eq!(item.get("width").and_then(|v| v.as_i64()), Some(64));
+    assert_eq!(item.get("height").and_then(|v| v.as_i64()), Some(64));
+    assert_eq!(item.get("seed").and_then(|v| v.as_i64()), Some(7));
+    let url = item.get("url").and_then(|v| v.as_str()).unwrap().to_string();
+    assert!(url.starts_with("http://localhost/v1/images/files/") && url.ends_with(".png"), "{url}");
+    let r = http(port, "GET", url.trim_start_matches("http://localhost"), None, b"");
+    assert_eq!((r.status, r.header("content-type")), (200, "image/png"));
+    let decoded = jllm_media::diffusion::imaging::decode(&r.body).unwrap();
+    assert_eq!((decoded.width, decoded.height), (64, 64));
+    assert!(j.get("timing").and_then(|v| v.get("unet_s")).and_then(|v| v.as_f64()).is_some_and(|v| v >= 0.0));
+}
+
 // ------------------------------------------------------------------ VideoHttp
 
 struct FakeVideo {
@@ -598,6 +648,63 @@ fn video_http_protocol_and_validation() {
     let r = http(srv3.inner.port(), "POST", "/v1/videos/encode", Some("application/json"), format!("{{\"frames\":[\"{b64}\"]}}").as_bytes());
     assert_eq!(r.status, 500);
     assert!(r.text().contains("WP D6"), "{}", r.text());
+}
+
+#[test]
+fn video_http_generates_through_the_real_tiny_animatediff_pipeline() {
+    let repo = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../fixtures/media/diffusion/repo");
+    let base = repo.join("tiny-sd");
+    let adapter = repo.join("tiny-motion-adapter");
+    if !base.join("unet/diffusion_pytorch_model.safetensors").is_file()
+        || !adapter.join("diffusion_pytorch_model.safetensors").is_file()
+    {
+        eprintln!("SKIPPED: tiny-sd/tiny-motion-adapter fixtures are absent");
+        return;
+    }
+    let base_s = base.to_str().unwrap().to_string();
+    let args: Vec<(&str, &str)> = vec![
+        ("video.backend", "cpu"),
+        ("video.precision", "f32"),
+        ("video.base-model", &base_s),
+        ("video.decode-chunk", "1"),
+        ("image.vae-tile", "64"),
+        ("image.vae-tile-overlap", "8"),
+    ];
+    let settings = jllm_base::Settings::defaults().with(&args).unwrap();
+    let hub = jllm_model::hub::HuggingFaceHub::with(Some("http://127.0.0.1:1"), None, 5000).unwrap();
+    let pipe = MediaVideoPipeline::from_settings(&settings, &hub, adapter.to_str().unwrap()).unwrap();
+    let cfg = VideoConfig { ffmpeg: None, default_format: "gif".into() };
+    let vid = Arc::new(VideoHttp::with_encoder(
+        Arc::new(pipe),
+        Arc::new(MediaVideoEncoder),
+        "tiny-animatediff",
+        cfg,
+    ));
+    let srv = Server::new(|s| {
+        s.with_video(vid);
+    });
+    let port = srv.inner.port();
+    let req = r#"{"prompt":"a cat","size":"64x64","num_frames":1,"fps":8,"steps":1,"guidance":0,"seed":7,"scheduler":"ddim","output_format":"gif","response_format":"b64_json","include_frames":"png"}"#;
+    let r = http(port, "POST", "/v1/videos/generations", Some("application/json"), req.as_bytes());
+    assert_eq!(r.status, 200, "{}", r.text());
+    let j = json::parse(&r.text()).unwrap();
+    let item = &j.get("data").unwrap().as_array().unwrap()[0];
+    assert_eq!(item.get("format").and_then(|v| v.as_str()), Some("gif"));
+    assert_eq!(item.get("mime_type").and_then(|v| v.as_str()), Some("image/gif"));
+    assert_eq!(item.get("width").and_then(|v| v.as_i64()), Some(64));
+    assert_eq!(item.get("height").and_then(|v| v.as_i64()), Some(64));
+    assert_eq!(item.get("frames").and_then(|v| v.as_i64()), Some(1));
+    assert_eq!(item.get("frame_images").unwrap().as_array().unwrap().len(), 1);
+    assert_eq!(
+        json::write(j.get("usage").unwrap()),
+        "{\"videos\":1,\"frames\":1,\"steps\":1}"
+    );
+    use base64::Engine;
+    let gif = base64::engine::general_purpose::STANDARD
+        .decode(item.get("b64_json").and_then(|v| v.as_str()).unwrap())
+        .unwrap();
+    assert_eq!(&gif[..6], b"GIF89a");
 }
 
 // ------------------------------------------------------------------ AudioRoutes

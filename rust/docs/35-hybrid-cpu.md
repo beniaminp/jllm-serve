@@ -59,7 +59,7 @@ exception that can save, load and copy its whole state, because the state is a f
 | `qwen3next.rs` (`Qwen3NextModel`, `Qwen3NextSlot`, `sigmoid`, `l2norm`, `recurrent_step`, `MtpFeeder` inlined as `feeder`) | `Qwen3NextCpuBackend`, `MambaCpuBackend.convStep`, `model/MtpFeeder.java` | `Qwen3NextArch`, per-linear-layer conv / recurrent state, KV cache for full-attention layers and the MTP layer, Gated DeltaNet token loop and chunked form, gated attention, gated-shared-expert MoE, MTP head and feeder |
 | `cpu_backend.rs` (`CpuModel`, `CpuModelInner`) | `ModelLoader.newBackend`'s CPU branch and `Backend.forwardAll` | enum facade over `DenseModel` (renamed from C6a's `CpuModel`), `MambaModel`, `HybridModel`, `Qwen3NextModel`; dispatches every `Model` method |
 | `vector.rs` `rmsnorm_row_in_place` | `VectorKernels.rmsnormRow` in-place form | Qwen3-Next's per-head q / k norm and the gated DeltaNet output norm, same sum order as `rmsnorm_row` |
-| `jllm-engine/src/loader.rs` | `ModelLoader.newBackend` | selects `CpuModel::new` for `Mamba` / `Hybrid` / `Qwen3Next` on `backend=cpu`; records the same paged-cache notes, refuses `metal` with the X4/X3 boundary message and refuses other backend names |
+| `jllm-engine/src/loader.rs` | `ModelLoader.newBackend` | selects `CpuModel::new` for `Mamba` / `Hybrid` / `Qwen3Next` on `backend=cpu` (C7); records the same paged-cache notes, refuses `metal` with the `WP X4` boundary message and refuses other backend names |
 | `xtask/src/gguf_greedy.rs`, `crates/jllm-cpu/examples/gguf_profile.rs` | `GgufGreedy.java`, `GgufProfile.java` | greedy GGUF comparison and the MTP timing profile, now runnable on the CPU backend |
 
 The three backends share the existing kernels rather than adding SIMD code: `CpuMatmul` (quantized weights, optional
@@ -279,7 +279,7 @@ model without one returns a clear `Unsupported`, and drafting when not ready is 
 | Java `Qwen3NextCpuBackend` uses `MambaCpuBackend.convStep` and its own `scan`/`delta` loops | same helper functions in `mamba.rs`, reused by `qwen3next.rs` and `hybrid.rs` | one tested copy of the conv and scan formulas |
 | MTP feeder is a separate `model/MtpFeeder.java` object with callback `Head` | `MtpFeeder` struct inside `qwen3next.rs`, driven by `Qwen3NextSlot` helpers | no callback / borrow issue with the slot; same state fields and transitions, checked by the MTP tests |
 | dynamic `int[]` token arrays and `float[]` scratch per backend | slices into fixed per-slot buffers sized by `max_batch` | no allocation in the forward loop and safe disjoint borrows; `ChunkBuf` reallocates only when the chunk changes |
-| `GgufGreedy` / `GgufProfile` test programs were expected to run once C7 exists | `xtask gguf-greedy` and `examples/gguf_profile` run the Qwen3-Next CPU backend; the Metal branches still return the X4/X3 boundary | the CPU part is now usable for comparing with llama.cpp; the profile's timing numbers are intentionally not claimed as performance results here |
+| `GgufGreedy` / `GgufProfile` test programs were expected to run once C7 exists | `xtask gguf-greedy` and `examples/gguf_profile` run the Qwen3-Next CPU backend; the Metal branches still return the `WP X4` boundary | the CPU part is now usable for comparing with llama.cpp; the profile's timing numbers are intentionally not claimed as performance results here |
 | Java's `CpuBackend` had one `forwardAll` loop | `Model::forward_all` default loops single tokens for Mamba/hybrids; Qwen3-Next and hybrids implement the batched row pass (`HybridModel::forward_all`, `Qwen3NextModel::forward_all`) | hybrid/Qwen3 row logits are used by verification and MTP; Mamba has no multi-row consumer and keeps the default exact single-token path |
 | Java uses `-Djllm.gdn.chunked` / `-Djllm.gdn.chunk` system properties | `JLLM_GDN_CHUNKED` / `JLLM_GDN_CHUNK` environment variables with the same defaults (on / 64, clamped) | matches the port's environment convention (`JLLM_CPU_DETERMINISTIC`, `JLLM_Q4_SIM`, …); the switch is a study/tuning knob, not a config key |
 
@@ -329,11 +329,11 @@ selected by `CpuModel`, `dense_golden` 25, `int8_levels` 6, `java_parity` 4, `kv
 `cargo clippy -p jllm-cpu --all-targets` has no warnings in the new code and `cargo build --workspace` succeeds.
 (One pre-existing `jllm-engine` example `tier_disk_study.rs` does not compile under `cargo test -p jllm-engine`
 with examples enabled; it is unrelated to C7 and is reported rather than edited. The Metal C7 backend remains
-WP X4/X3.)
+WP X4.)
 
 ## 35.7 What is left and uncertain
 
-* **Metal**: `Qwen3NextMetalBackend` / `HybridMetalBackend` / `MambaMetalBackend` are WP X4/X3, not part of C7;
+* **Metal**: `Qwen3NextMetalBackend` / `HybridMetalBackend` / `MambaMetalBackend` are WP X4, not part of C7;
   `xtask gguf-greedy -- metal` and `examples/gguf_profile -- metal` still return their named `Unsupported` message.
 * **Mamba / hybrid state saving and copying** is not supported, matching Java (only Qwen3-Next saves state). The
   hybrid/Mamba families still cannot reuse a prefix or batch mixed conversations (the engine restarts from 0).

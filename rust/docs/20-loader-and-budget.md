@@ -59,7 +59,7 @@ choice is explainable. If you ask for a number, you get exactly that number.
 | `download(settings, hub, model)` | `resolve` then `hub.download` for safetensors or prints/returns the GGUF path; a locatable `mmproj` is reported, not opened |
 | `prepare(settings, hub, model, file, quant)` | safetensors: metadata download, `Architecture::load`, `Tokenizer::load`, `QType::parse`/`parse_head`, `HubShards` (local-first, resumable download, optional low-disk deletion), `ModelWeights::load_with_head(…, ModelConverter, "repo@revision")`; GGUF: `GgufModel::open`, tokenizer from the file (or its original `tokenizer.json` fallback), `for_backend(cpu)`, `weights()`; logs `GGUF: …`, `Model: …`, `Mapped … weights …` |
 | `load` / `load_slots(settings, hub, model, slots)` | `prepare`, speculation config, `context_length`, `batch`, one backend, engine with EOS ids and chat format, constraint switches, optional vision attach |
-| `extra_engine(settings, loaded)` | another slot of the same shared model for another conversation; same tokenizer, template, stop tokens and queue timeout; prompt-lookup/MTP speculation is re-checked, draft speculation does not carry over (as in Java) |
+| `extra_engine(settings, loaded)` | another slot of the same shared model for another conversation (`Backend::new(first.model().clone())`, so the shared weights, thread pool, RoPE tables and paged KV pool are reused); joins the same `BatchGroup` when batching is on; same tokenizer, template, stop tokens and queue timeout; prompt-lookup/MTP speculation is re-checked, draft speculation does not carry over; the vision context is shared with `owns=false` (as in Java) |
 | `create_backend` / `create_backend_with_ctx` | public backend factory for tests and embedders; a fresh `Backend` (one slot) over the shared model |
 | `context_length(settings, arch, weights, slots, draft)` | `backend.ctx` if explicit, else `ContextBudget::for_model` and the `Context:` log line |
 | `explicit_ctx`, `explicit_batch`, `batch`, `resolve_backend`, `paged`, `mixed_wanted`, `tier_config`, `sparse`, `eos_ids`, `vision_options`, `int8_activations` | the helper functions of Java's class, public where a later CLI/server needs them |
@@ -78,8 +78,9 @@ the config before building the tokenizer. No original repository is an `Io` erro
 
 **Shared model for extra engines.** Java's `extraEngine` builds another backend on the same `ModelWeights`; the Rust
 `Model` / `SlotState` split (docs/30 §30.4) makes the shared `Arc<dyn Model>` the thing to share. `extra_engine` clones
-`engine.model()` and takes `Backend::new(model)` (a fresh slot: new flat KV cache and activation buffers), so the
-weights, thread pool and RoPE tables are shared and `Engine::adopt_prefix` recognises the same model.
+`engine.model()` and takes `Backend::new(model)` (a fresh slot: new flat or paged KV cache and activation buffers), so the
+weights, thread pool, RoPE tables and (for a paged model) the shared `KvPool` are reused and `Engine::adopt_prefix`
+recognises the same model. The slot joins the weights' `BatchGroup` when `engine.batch-decode` is on.
 
 ## 20.3 Settings resolution
 
@@ -102,15 +103,25 @@ weights, thread pool and RoPE tables are shared and `Engine::adopt_prefix` recog
   `set_q8_rotate(backend.kv-q8-rotate)`, `KvSparse::set(sparse(settings))` (with the one-time note that
   `backend.kv-sparse` turns the paged cache on), then the same notes as Java for Mamba/Qwen3-Next/hybrids and for a
   Mamba model with a non-f32 cache.
-* **CPU options** (`new_backend` → `CpuOptions`): `ctx`, `max_batch = batch` (with `mixed-reserve` in Java's mixed
-  mode, not here), threads `backend.threads > 0 ? that : available_parallelism()`, `kv_dtype`,
+* **CPU options** (`new_backend` → `CpuOptions`): `ctx`, `max_batch = batch` (raised by `engine.mixed-reserve` in
+  mixed mode, as Java does), threads `backend.threads > 0 ? that : available_parallelism()`, `kv_dtype`,
   `int8 = int8_activations(backend.cpu.int8-activations)`, `deterministic = JLLM_CPU_DETERMINISTIC=true` (Java
-  `jllm.cpu.deterministic`).
+  `jllm.cpu.deterministic`). Dense grouped-query decoders use the `KvPool` from `kv_pool` when paged/sparse/tiered
+  storage is wanted; hybrids/Mamba/Qwen3-Next keep `CpuModel::new` (`C7` selection).
 * **Tier config** (`tier_config`): when `backend.kv-tier` is on: hot/host MB as bytes, `KvBlockCodec.Format.parse`,
   `KvTierConfig.Stream.parse`, prefetch, memory plan, and the directory (`backend.kv-tier-dir`, else
   `$HOME/.cache/jllm/kv-tier`).
-* **Mixed scheduler** (`mixed_wanted`): `engine.scheduler=mixed`, `engine.batch-decode=true`, a uniform grouped-query
-  `Decoder` and `backend.kv-dtype != q4`.
+* **Batch group and mixed scheduler** (`group` / `batched` / `mixed_config` / `mixed_wanted`): with
+  `engine.batch-decode=true` a uniform decoder's slots join one `BatchGroup` (created with
+  `engine.priority-order`); `engine.scheduler=mixed` + a uniform grouped-query `Decoder` + `backend.kv-dtype != q4`
+  enables mixed passes (`MixedConfig` from `engine.pass-budget`, `engine.mixed-reserve`, `engine.age-promote-ms`,
+  `engine.background-chunk-cap`, `min_chunk=16`) and adds the reserve to the slot's batch. Gemma 4's per-layer head
+  shapes get no group.
+* **Metal stream planning** (`new_backend`): with `backend=metal` and `backend.kv-tier` on, no explicit
+  `backend.kv-hot-mb` and no planner, the hot budget is the GPU's free working-set share; the memory planner
+  (`plan_streams`, `jllm-metal::planner`) decides streaming versus resident when `backend.memory-plan=true`, and
+  `MetalBackend::streams_kv` handles the explicit-hot-budget case. X4's MoE expert split is not ported yet, so the
+  dense-decoder planner inputs carry no experts.
 
 ## 20.4 ContextBudget: the formulas
 
@@ -191,7 +202,7 @@ A draft model halves the budget (`; half for the draft model's cache`); `slots >
 |---|---|
 | `physicalMemory()`: `OperatingSystemMXBean.getTotalMemorySize()` (container limit) | `/proc/meminfo` `MemTotal` min the cgroup v2/v1 limit on Linux; `sysctl -n hw.memsize` on macOS; 0 if unknown |
 | `heapFree()`: old-generation `max − used`, else `Runtime.maxMemory − used` | `JLLM_XMX` (size syntax `4g`, `8192m`, …; default 4 GiB as the Java launcher) with no used part (Rust has no managed heap) |
-| `directFree()`: `MaxDirectMemorySize − direct buffers in use` | `JLLM_DIRECT_MEMORY`: a size (`16g`, `8192m`) or `default` (= `JLLM_XMX`); unset = physical memory, which is what the Java launchers set. Slabs in use are a static counter (0 until C5 wires the paged pool) |
+| `directFree()`: `MaxDirectMemorySize − direct buffers in use` | `JLLM_DIRECT_MEMORY`: a size (`16g`, `8192m`) or `default` (= `JLLM_XMX`); unset = physical memory, which is what the Java launchers set. Slabs in use are a static counter that remains 0: `CpuKvStorage` does not report its slab bytes back into `ContextBudget` yet |
 | `-Djllm.ctx.share` | `JLLM_CTX_SHARE` (default 0.6; `ContextBudget::share()`) |
 | `-Djllm.metal.workingSetGb` | `JLLM_METAL_WORKING_SET_GB` (already in `jllm-metal`) |
 
@@ -238,13 +249,13 @@ setting.
 | Java | Rust | Why |
 |---|---|---|
 | `newBackend` creates a backend per slot; `extraEngine` builds another `CpuBackend` on the same weights | `Loaded` holds `Arc<ModelWeights>` and `Engine`; `extra_engine` clones `engine.model()` and makes a new slot | the `Model` / `SlotState` split; `Engine::adopt_prefix` compares the shared `Arc<dyn Model>` |
-| `Loaded.close()` closes engine then releases `KvPools` and weights | `Loaded::close()` closes the engine; dropping releases the `Arc`s, `Drop` also forgets the `paged=auto` decision | no `AutoCloseable`; `Arc` lifetime |
+| `Loaded.close()` closes engine then releases `KvPools` and weights | `Loaded::close()` closes the engine; dropping releases the `Arc`s, `Drop` forgets the `paged=auto` decision and the batch-group entry; `KvPools` releases its pools when the last `ModelWeights` `Arc` drops | no `AutoCloseable`; `Arc` lifetime |
 | errors are checked Java exceptions | `jllm_base::Error`; loader functions return `Result`; `EngineError` is mapped back | Rust error values |
-| speculative decoding is on (`engine.speculative=ngram`) by default | config is parsed exactly, but `load` returns `Unsupported(… WP E5)` whenever the mode is not `off` (including the default, and `draft`/`mtp`) | `Speculator`, `NgramIndex`, `DraftModel` (E5) are not in this tree |
-| `BatchGroup` wraps the backend with `engine.batch-decode=true`; `mixed` uses it | non-mixed loads return the backend directly; `mixed` returns `Unsupported(… WP E3/C5)`; `priority-order` device ordering and batched decode are not active | E3 is not in this tree; the single-slot CPU path is unaffected |
-| `kvPool` builds a paged / tiered / sparse pool, or notes why not | the notes and fallback rules are ported; a pageable model that wants the pool gets `Unsupported(… WP C5)` | `CpuModel` only has the flat cache (`C5` not merged) |
-| `MetalBackend`, `MambaCpuBackend`, `HybridCpuBackend`, `Qwen3NextCpuBackend` | `Unsupported` naming WP X3 / C7 | those backends are not merged |
-| `Mmproj.locate` + `VisionContext.open` attaches a projector | `Mmproj` name choice/stem/ranking and the local/remote lookup are ported; if a projector is found `load` returns `Unsupported(… WP V2/V3)` | `ClipModel` / `VisionContext` (V2/V3) are not in this tree |
+| `BatchGroup` is a `WeakHashMap<ModelWeights, BatchGroup>` | `GROUPS` is a process map keyed by the weights pointer, removed when `Loaded` drops; each engine holds its `BatchGroup` `Arc` | Rust has no weak-keyed map; same group per loaded weights |
+| `kvPool` builds a paged / tiered / sparse pool, or notes why not | `ModelLoader::kv_pool` builds the real CPU `CpuModel::new_kv_pool_with_tier` or Metal `MetalBackend::new_kv_pool` pool into `weights.kv_pools`; shares it across slots, applies `backend.kv-prefix-share`, attaches `KvTier` block spill, and keeps Java's notes/fallbacks | C5/K1/K2/X6 are merged; `CpuModel::new_with_pool` / `MetalBackend::new_kv_pool` consume it |
+| `MetalBackend` dense X3, `MambaCpuBackend`, `HybridCpuBackend`, `Qwen3NextCpuBackend` C7 | dense GQA `MetalBackend` is wired for `backend=metal` (and `auto` on macOS), CPU Mamba/hybrid/Qwen3-Next go through `CpuModel`; their Metal backends return `Unsupported(… WP X4)` | X3/C7 merged; X4 families remain |
+| `Mmproj.locate` + `VisionContext.open` attaches a projector | `Mmproj` lookup and `attach_vision` follow Java; `VisionContext::open` is called through the `VisionOpener` hook registered by `jllm_media::vision::vision_context::install_loader` (the CLI registers it at startup), then `Engine::set_vision(owns=true)`; `extra_engine` shares it with `owns=false` | breaks the crate cycle (`jllm-media` depends on `jllm-engine`) |
+| `ModelLoader` holds `Weights` and `Backend` separately | `Prepared`/`Loaded` own `Arc<ModelWeights>`; `new_backend` builds `Arc<dyn Model>` (CPU dense/paged, Metal dense, or C7 CPU) and `batched` wraps it in a `BatchGroup` member when enabled | `Model`/`SlotState` split of docs/30 §30.4 |
 | `int8Activations(auto)` times both paths; `batch-int8-rows=auto` times `CpuMatmul.batchRows` | `auto` is on (the Rust int8 kernels are native; docs/05 §5.7); `backend.cpu.batch-int8-rows` is validated but not passed to `CpuModel` | C6a has no probe and `CpuOptions` has no `few_rows` field yet |
 | `NativeCpu.configure(backend.cpu.native, …)` | setting validated, ignored | the Rust kernels dispatch by CPU feature; no JNI/native library |
 | `jllm.ctx.share`, `jllm.metal.autoBatch`, `jllm.cpu.deterministic` JVM properties | `JLLM_CTX_SHARE`, `JLLM_METAL_AUTO_BATCH`, `JLLM_CPU_DETERMINISTIC` | JVM properties have no counterpart in Rust (docs/30 §30.6) |
@@ -254,7 +265,7 @@ setting.
 
 ## 20.9 How it is checked
 
-`cargo test -p jllm-engine` (82 tests total):
+`cargo test -p jllm-engine` (97 tests total):
 
 * **`src/settings.rs`** (3 unit tests): `SpeculationMode` parsing (all synonyms and the error text), ranges
   (`draft-tokens`, `ngram-max`, `ngram-min`, `ngram-window`) and `draft-model` requirement, `Speculator.Config`'s own
@@ -271,8 +282,8 @@ setting.
     scheduler cases, `explicitCtx`, and the `--ctx lots` / `--backend.ctx-max 100` rejections. The JVM
     `Arena.ofAuto` 64 MB slab/directFree delta is skipped (there is no automatic arena here; the formula is tested
     purely).
-  * `agent_defaults_priority_scope` — `Priority` default/scope/parse; the `BatchGroup` device-order sleep test is
-    skipped (E3), and the `OpenAiFeatures.parse` body/header priority checks are skipped (SV2 is not in this tree).
+  * `agent_defaults_priority_scope` — `Priority` default/scope/parse; the device-order ordering lives in the
+    `jllm-engine` batch-group tests and the `OpenAiFeatures.parse` body/header priority checks in `jllm-server`.
   * `for_model_uses_cpu_heap_direct_memory_and_tier_formulas` — `ContextBudget::for_model` on the committed
     `golden/gguf-families/llama.gguf` weights: flat heap budget with RAM bound, paged direct-memory cap, tiered
     budget, draft halving and `; 2 slots`.
@@ -281,8 +292,10 @@ setting.
   * `resolve_local_gguf_and_local_selection` — missing local `.gguf` error, local `.gguf` source, a `config.json`
     safetensors directory without network, a complete local GGUF chosen by `gguf-quant` without network, and
     `prepare` of the small GGUF.
-  * `unsupported_features_return_clear_errors` — speculative (`WP E5`), paged (`WP C5`) and Metal (`WP X3`) requests
-    fail with `Unsupported` naming the package instead of pretending to work.
+  * `wired_speculation_paging_mixed_and_metal_boundaries` — `engine.speculative=ngram` loads, `backend.kv-paged=true`
+    yields a paged slot (`engine.is_paged()`), `engine.scheduler=mixed` yields a batched member with mixed passes and a
+    paged cache, and dense `--backend metal` no longer returns a stale `WP X3` gate (on a machine without Metal it
+    reports the device error).
   * `smoke_persist_cache_like_smoke_test` — `SmokeTest.persistCache` over all four KV dtypes on the committed
     llama GGUF: save/read header, wrong fingerprint refused with "another model", load, byte-identical re-save,
     restored continuation equal, `extra_engine` + `adopt_prefix` continuation equal.
@@ -299,28 +312,18 @@ fixture is absent. `cargo build --workspace` and `cargo clippy -p jllm-engine --
 
 ## 20.10 Not done and uncertain
 
-* **`engine.speculative` other than `off` (E5)**: `Speculator`, `NgramIndex`, `DraftModel` are not ported; `load` with
-  any other mode returns `Unsupported` naming E5. This includes the default `ngram` and the MTP default for models with
-  an MTP head, so a caller of this tree must pass `engine.speculative=off` until E5 lands. `extra_engine` keeps Java's
-  draft-mode no-op but errors for `ngram`/`mtp`.
-* **Paged / sparse / tiered KV on the CPU (C5/K2)**: the context budget plans for them and the loader reproduces Java's
-  "does not apply" notes and fallbacks, but a pageable model that asks for the pool gets `Unsupported(… WP C5)`;
-  `KvPool`/`CpuKvStorage` exist in lower crates but `CpuModel` has no paged slot yet. `direct_free` has no slab usage
-  tracking until that wiring exists.
-* **Metal (X3/X4)**: `resolve_backend=metal` and the budget's working-set/ledger branch exist, but constructing a
-  Metal backend returns `Unsupported(… WP X3)`; `backend=auto` on macOS therefore resolves to Metal and fails until
-  X3 (use `--backend cpu`). `MetalMemory`/planner Metal tier arithmetic in `new_backend` is not reproduced because the
-  backend is absent.
-* **Hybrids / Mamba / Qwen3-Next CPU (C7)** and **MoE / MLA / special-attention dense models (C6b)**: refused by the
-  loader or by `CpuModel::new` with `Unsupported` naming the package.
-* **BatchGroup / mixed scheduler (E3)**: `engine.batch-decode` does not wrap the backend; `engine.scheduler=mixed`
-  returns `Unsupported`; `engine.priority-order` has no device queue yet. Multiple engines share one `CpuModel` and its
-  thread pool, but passes are not batched.
-* **Vision (V2/V3)**: `Mmproj` lookup/ranking works, but attaching a found projector returns `Unsupported`; the model
-  is not loaded as text when a projector exists (Java warns only when opening an auto-found projector fails).
-  `visionOptions` returns a plain `VisionOptions` struct (no `Preprocess.Limits`).
-* **CPU tuning knobs**: `backend.cpu.native` / `native-lib` and `backend.cpu.batch-int8-rows` are validated but not
-  wired into `CpuModel`/`CpuMatmul` (no C6a fields); `int8=auto` is always on instead of Java's measured choice.
+* **Metal X4 families**: dense grouped-query-attention `MetalBackend` is wired (`backend=metal`, and `auto` on macOS),
+  but `Qwen3NextMetalBackend`, `HybridMetalBackend`, `MambaMetalBackend`, DeepSeek MLA, MoE host routing/CPU split and
+  per-layer head shapes still return `Unsupported(… WP X4)`; `backend=auto` on macOS therefore fails cleanly for
+  those families. Real Apple Silicon/X8 hardware parity and MoE runtime re-planning remain outside L1.
+* **Paged / sparse / tiered CPU direct-memory accounting**: pools and tiers are created and attached, but
+  `ContextBudget::direct_free` still reports no slab usage (the static counter is not wired to `CpuKvStorage`).
+* **Vision opener registration**: `attach_vision` opens projectors through the process-wide `VisionOpener` hook;
+  `jllm_media::vision::vision_context::install_loader()` must be called before `ModelLoader::load` in a process that
+  links the crates separately. The `jllm` CLI and console model manager call it; library callers/tests that load a
+  GGUF with an mmproj must call it too. The engine-side picture path is bridged by `Engine::vision` / `MediaVision`.
+* **CPU tuning knobs** remain as before (`backend.cpu.native` / `native-lib`, `batch-int8-rows` validated but not wired;
+  `int8=auto` always on).
 * **Prompt cache**: `engine.prompt-cache-mb` is validated but not attached to the engine; callers pass a
   `PromptCache` to `render_chat` (the existing engine API).
 * **Memory numbers**: `heap_free` uses `JLLM_XMX` without a used-heap part; `physical_memory` reads `/proc`+cgroups or
@@ -328,5 +331,5 @@ fixture is absent. `cargo build --workspace` and `cargo clippy -p jllm-engine --
   `basis` log strings across machines (the formulas are checked with the public memory probes and pure tests).
 * **`ModelLoader.download`** has no test of its network paths (Hub tests live in `jllm-model`); the local resolve and
   the vision-name matching are tested.
-* **`AgentDefaultsTest`'s OpenAI request priority fields** (`OpenAiFeatures.parse`, the `X-Jllm-Priority` header) are not
-  checked here: `OpenAiFeatures` belongs to SV2, which is not merged in this tree. `Priority` itself is checked.
+* **`AgentDefaultsTest`'s OpenAI request priority fields** (`OpenAiFeatures.parse`, the `X-Jllm-Priority` header) are
+  checked in `jllm-server` SV2 tests; this loader test still checks only `Priority`'s scope/parsing.

@@ -808,14 +808,32 @@ fn frame_images(frames: &[ImageFrame], format: Option<&str>) -> Result<Option<Va
     let mut out = Vec::with_capacity(frames.len());
     for f in frames {
         let b = if format == "png" {
-            f.png.clone()
+            match &f.png {
+                Some(b) => b.clone(),
+                None => {
+                    let img = jllm_media::diffusion::imaging::Image::new(
+                        f.width as usize,
+                        f.height as usize,
+                        f.rgb.clone(),
+                    )
+                    .map_err(|e| ApiError::Failed(e.to_string()))?;
+                    jllm_media::diffusion::imaging::png(&img)
+                }
+            }
         } else {
-            f.jpeg.clone()
-        };
-        let Some(b) = b else {
-            return Err(ApiError::Failed(format!(
-                "frame images ({format}) are not available: encoding frames belongs to WP D4/D6"
-            )));
+            match &f.jpeg {
+                Some(b) => b.clone(),
+                None => {
+                    let img = jllm_media::diffusion::imaging::Image::new(
+                        f.width as usize,
+                        f.height as usize,
+                        f.rgb.clone(),
+                    )
+                    .map_err(|e| ApiError::Failed(e.to_string()))?;
+                    jllm_media::diffusion::imaging::jpeg(&img, 0.92)
+                        .map_err(|e| ApiError::Failed(e.to_string()))?
+                }
+            }
         };
         out.push(Value::Str(base64_encode(&b)));
     }
@@ -1048,11 +1066,22 @@ fn run_encode(
     }
     let (fw, fh) = (frames[0].width, frames[0].height);
     if frames.iter().any(|f| f.width != fw || f.height != fh) {
-        // Java resizes with Imaging.resize (D4); the pixels must stay identical, so the D4 boundary owns it.
-        return Err(ApiError::Api {
-            status: 500,
-            message: "could not write the video file: resizing frames of different sizes (Imaging.resize) belongs to WP D4".into(),
-        });
+        // Java resizes with the merged D4 Imaging.resize; the decoded RGB of each frame is resampled to frame 0's size.
+        for f in frames.iter_mut().skip(1) {
+            if f.width != fw || f.height != fh {
+                let src = jllm_media::diffusion::imaging::Image::new(
+                    f.width as usize,
+                    f.height as usize,
+                    f.rgb.clone(),
+                )
+                .map_err(|e| ApiError::invalid(e.to_string()))?;
+                let resized = jllm_media::diffusion::imaging::resize_image(&src, fw as usize, fh as usize)
+                    .map_err(|e| ApiError::Failed(e.to_string()))?;
+                f.width = resized.width as u32;
+                f.height = resized.height as u32;
+                f.rgb = resized.rgb;
+            }
+        }
     }
     if fw > 4096 || fh > 4096 {
         return Err(ApiError::invalid(
