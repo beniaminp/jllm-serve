@@ -1337,4 +1337,152 @@ impl MetalKernels {
         let p = GateParams { n: dim };
         self.dispatch("shared_gate_add", 4, &p, &[], 0, [n, 1, 1], [ROW_THREADS, 1, 1])
     }
+
+    // ---------------------------------------------------------------- vision.metal (ClipMetal, WP V4)
+
+    /// `out = act(x . W^T + bias) (+ out)` over `m_tok` token rows of `x` (`VitGemmParams`, buffer(1) is half).
+    /// The context must have been compiled from [`crate::shader::Shader::Vision`].
+    #[allow(clippy::too_many_arguments)]
+    pub fn vit_gemm(
+        &mut self,
+        x: &Buffer,
+        w: &Buffer,
+        bias: Option<&Buffer>,
+        out: &Buffer,
+        m_tok: i32,
+        rows: i32,
+        cols: i32,
+        ldx: i32,
+        ldo: i32,
+        act: i32,
+        accumulate: bool,
+    ) -> Result<()> {
+        self.bind(0, x, 0)?;
+        self.bind(1, w, 0)?;
+        self.bind_or_dummy(2, bias)?;
+        self.bind(3, out, 0)?;
+        let p = VitGemmParams {
+            m: m_tok,
+            n: rows,
+            k: cols,
+            ldx,
+            ldo,
+            act,
+            accumulate: flag(accumulate),
+            has_bias: flag(bias.is_some()),
+        };
+        self.dispatch("vit_gemm", 4, &p, &[], 0, [cdiv(rows, 64), cdiv(m_tok, 64), 1], [128, 1, 1])
+    }
+
+    /// LayerNorm (`rms = false`) or RMSNorm (`rms = true`) over `rows` rows of `cols` floats (`VitNormParams`).
+    pub fn vit_norm(
+        &mut self,
+        x: &Buffer,
+        out: &Buffer,
+        w: Option<&Buffer>,
+        b: Option<&Buffer>,
+        rows: i32,
+        cols: i32,
+        rms: bool,
+        eps: f32,
+    ) -> Result<()> {
+        self.bind(0, x, 0)?;
+        self.bind(1, out, 0)?;
+        self.bind_or_dummy(2, w)?;
+        self.bind_or_dummy(3, b)?;
+        let p = VitNormParams {
+            cols,
+            rms: flag(rms),
+            has_w: flag(w.is_some()),
+            has_b: flag(b.is_some()),
+            eps,
+            ldx: cols,
+            ldo: cols,
+        };
+        self.dispatch("vit_norm", 4, &p, &[], 0, [rows, 1, 1], [256, 1, 1])
+    }
+
+    /// Bidirectional attention inside the ranges `[lo[i], hi[i])` (`VitAttnParams`). Heads 64 / 72 / 80 / 128 take
+    /// the half-precision simdgroup-matrix kernels `vit_attention_mma_d<dh>`; other widths take `vit_attention`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn vit_attention(
+        &mut self,
+        q: &Buffer,
+        k: &Buffer,
+        v: &Buffer,
+        out: &Buffer,
+        lo: &Buffer,
+        hi: &Buffer,
+        t: i32,
+        heads: i32,
+        dh: i32,
+        scale: f32,
+    ) -> Result<()> {
+        self.bind(0, q, 0)?;
+        self.bind(1, k, 0)?;
+        self.bind(2, v, 0)?;
+        self.bind(3, out, 0)?;
+        self.bind(4, lo, 0)?;
+        self.bind(5, hi, 0)?;
+        let p = VitAttnParams { t, heads, dh, scale };
+        if matches!(dh, 64 | 72 | 80 | 128) {
+            let name = format!("vit_attention_mma_d{dh}");
+            self.dispatch(&name, 6, &p, &[], 0, [heads, cdiv(t, 32), 1], [128, 1, 1])
+        } else {
+            self.dispatch("vit_attention", 6, &p, &[], 0, [cdiv(t, 16), heads, 1], [128, 1, 1])
+        }
+    }
+
+    /// In-place 2-D rotary embedding of `x[t][h][j]` / `x[t][h][j + dh/2]` with the cos/sin table `cs` (`VitRopeParams`).
+    pub fn vit_rope(&mut self, x: &Buffer, cs: &Buffer, t: i32, heads: i32, dh: i32) -> Result<()> {
+        self.bind(0, x, 0)?;
+        self.bind(1, cs, 0)?;
+        let p = VitRopeParams { t, heads, dh };
+        self.dispatch("vit_rope", 2, &p, &[], 0, [cdiv(dh / 2, 8), heads, t], [8, 1, 1])
+    }
+
+    /// `a[i] = act(a[i]) * b[i]` (`VitElemParams`, SwiGLU's gate/up product).
+    pub fn vit_gated(&mut self, a: &Buffer, b: &Buffer, n: i32, act: i32) -> Result<()> {
+        self.bind(0, a, 0)?;
+        self.bind(1, b, 0)?;
+        let p = VitElemParams { n, act };
+        self.dispatch("vit_gated", 2, &p, &[], 0, [cdiv(n, 256), 1, 1], [256, 1, 1])
+    }
+
+    /// `a[i] = act(a[i])` (`VitElemParams`).
+    pub fn vit_act(&mut self, a: &Buffer, n: i32, act: i32) -> Result<()> {
+        self.bind(0, a, 0)?;
+        let p = VitElemParams { n, act };
+        self.dispatch("vit_act", 1, &p, &[], 0, [cdiv(n, 256), 1, 1], [256, 1, 1])
+    }
+
+    /// `a[i] += b[i]` (`VitElemParams`).
+    pub fn vit_add(&mut self, a: &Buffer, b: &Buffer, n: i32) -> Result<()> {
+        self.bind(0, a, 0)?;
+        self.bind(1, b, 0)?;
+        let p = VitElemParams { n, act: 0 };
+        self.dispatch("vit_add", 2, &p, &[], 0, [cdiv(n, 256), 1, 1], [256, 1, 1])
+    }
+
+    /// `out[r][c] = in[idx[r]][c]` for `rows` rows of `width` floats (`VitGatherParams`).
+    pub fn vit_gather(&mut self, input: &Buffer, out: &Buffer, idx: &Buffer, rows: i32, width: i32) -> Result<()> {
+        self.bind(0, input, 0)?;
+        self.bind(1, out, 0)?;
+        self.bind(2, idx, 0)?;
+        let p = VitGatherParams { rows, width, group: 1 };
+        self.dispatch("vit_gather", 3, &p, &[], 0, [cdiv(width, 16), cdiv(rows, 4), 1], [16, 4, 1])
+    }
+
+    /// `out[r][c] = mean over g < group of in[idx[r * group + g]][c]` (`VitGatherParams`).
+    pub fn vit_gather_mean(&mut self, input: &Buffer, out: &Buffer, idx: &Buffer, rows: i32, width: i32, group: i32) -> Result<()> {
+        self.bind(0, input, 0)?;
+        self.bind(1, out, 0)?;
+        self.bind(2, idx, 0)?;
+        let p = VitGatherParams { rows, width, group };
+        self.dispatch("vit_gather_mean", 3, &p, &[], 0, [cdiv(width, 16), cdiv(rows, 4), 1], [16, 4, 1])
+    }
+}
+
+fn cdiv(a: i32, b: i32) -> i32 {
+    (a + b - 1) / b
 }

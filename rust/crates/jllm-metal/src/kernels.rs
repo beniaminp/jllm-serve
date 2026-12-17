@@ -873,7 +873,7 @@ impl MetalKernels {
     ) -> Result<()> {
         let pipe = self.metal.pipeline(kernel)?;
         let params = p.as_bytes();
-        debug_assert_eq!(params.len(), P::LAYOUT.bytes());
+        debug_assert_eq!(params.len(), std::mem::size_of::<P>());
         let grid_u = grid.map(|v| v.max(0) as u32);
         let threads_u = threads.map(|v| v.max(0) as u32);
         if let Some(rec) = &mut self.rec {

@@ -1,8 +1,11 @@
 //! Twin of `MetalParamsTest.java`: the Rust parameter structs and constants against `kernels.metal`. No GPU needed.
 
 use jllm_metal::constants;
-use jllm_metal::params::KernelParams;
-use jllm_metal::shader::{KERNELS, java_string_hash, with_defines};
+use jllm_metal::params::{
+    KernelParam, KernelParams, VitAttnParams, VitElemParams, VitGatherParams, VitGemmParams, VitNormParams,
+    VitRopeParams,
+};
+use jllm_metal::shader::{KERNELS, VISION, java_string_hash, with_defines};
 use std::collections::BTreeMap;
 
 /// struct name -> [(kind, field name)] of every `struct X { int a; float b; };` of the shader (comments stripped).
@@ -69,6 +72,41 @@ fn parameter_structs_match_kernels_metal() {
     }
     assert!(problems.is_empty(), "kernels.metal and the Rust structs disagree:\n  {}", problems.join("\n  "));
     assert_eq!(KernelParams::ALL.len(), 43);
+}
+
+#[test]
+fn vision_parameter_structs_match_vision_metal() {
+    let mut shader = shader_structs(VISION);
+    let mut problems = Vec::new();
+    fn check<P: KernelParam>(shader: &mut BTreeMap<String, Vec<(char, String)>>, problems: &mut Vec<String>) {
+        let name = std::any::type_name::<P>().rsplit("::").next().unwrap();
+        let Some(fields) = shader.remove(name) else {
+            problems.push(format!("{name}: struct is not in vision.metal"));
+            return;
+        };
+        let kinds: String = fields.iter().map(|f| f.0).collect();
+        if kinds != P::kinds() {
+            problems.push(format!("{name}: Rust layout {} vs shader {kinds}", P::kinds()));
+        }
+        if std::mem::size_of::<P>() != fields.len() * 4 {
+            problems.push(format!("{name}: {} bytes vs {} fields", std::mem::size_of::<P>(), fields.len()));
+        }
+        let names: Vec<String> = P::FIELDS.iter().map(|n| norm(n)).collect();
+        let snames: Vec<String> = fields.iter().map(|f| norm(&f.1)).collect();
+        if names != snames {
+            problems.push(format!("{name}: field names {names:?} vs shader {snames:?}"));
+        }
+    }
+    check::<VitGemmParams>(&mut shader, &mut problems);
+    check::<VitNormParams>(&mut shader, &mut problems);
+    check::<VitAttnParams>(&mut shader, &mut problems);
+    check::<VitRopeParams>(&mut shader, &mut problems);
+    check::<VitElemParams>(&mut shader, &mut problems);
+    check::<VitGatherParams>(&mut shader, &mut problems);
+    for orphan in shader.keys() {
+        problems.push(format!("struct {orphan} has no Rust layout"));
+    }
+    assert!(problems.is_empty(), "vision.metal and the Rust structs disagree:\n  {}", problems.join("\n  "));
 }
 
 #[test]

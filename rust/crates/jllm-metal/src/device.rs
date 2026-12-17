@@ -92,8 +92,9 @@ const _: () = assert!(std::mem::offset_of!(JMCmd, bufs) == 48);
 const _: () = assert!(std::mem::offset_of!(JMCmd, offs) == 176);
 const _: () = assert!(std::mem::offset_of!(JMCmd, params) == 304);
 
-// SAFETY: JMCmd holds opaque device buffer handles and pipeline indices; a recorded program is only ever used by the
-// context that recorded it, and the mutex around MetalKernels ensures it moves between threads exclusively.
+// SAFETY: a command is plain data (device handles and parameter bytes) that dereferences nothing on its own; it is
+// only valid with the Metal context that produced its handles, and `MetalKernels` moves it with that context between
+// threads under its owner's `Mutex`.
 unsafe impl Send for JMCmd {}
 
 impl JMCmd {

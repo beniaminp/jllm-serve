@@ -18,10 +18,12 @@ jllm-tokenizer.workspace = true
 # A4/A5: OuteTts runs on the engine and downloads the codec through the Hub; AudioSettings validates audio.* against Settings
 jllm-model.workspace = true
 jllm-engine.workspace = true
+# V4: the Metal device layer (X1), vision.metal parameter structs and kernel writers (X2)
+jllm-metal.workspace = true
 # A4: OuteText's NFKD transliteration (java.text.Normalizer.Form.NFKD) and Character.getType/letter/digit
+# D2: NFC of the CLIP tokenizer (java.text.Normalizer.Form.NFC), already a dependency of jllm-tokenizer
 unicode-normalization = "0.1"
 unicode-general-category = "1.1"
-# D2: NFC of the CLIP tokenizer (java.text.Normalizer.Form.NFC), already a dependency of jllm-tokenizer
 # A3: zlib's deflate for the compression ratio of a segment (Java's Deflater). The C zlib backend gives Java's
 # byte count; zlib-rs compressed repeated U+FFFD runs smaller (19 instead of 21 bytes) and changed a fallback decision.
 flate2 = { version = "1.1", default-features = false, features = ["zlib"] }
