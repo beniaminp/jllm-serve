@@ -1554,6 +1554,10 @@ fn metal_images_match_cpu_on_tiny_fixtures() {
         report(&format!("metal vae mean {precision} vs ref"), &gpu_post.mean, &want_mean, limit);
         report(&format!("metal vae std {precision} vs cpu"), &gpu_post.std, &cpu_post.std, limit);
         report(&format!("metal vae std {precision} vs ref"), &gpu_post.std, &want_std, limit);
+        // end the borrowed lifetimes of the Metal Ops before closing the device
+        drop(gpu_vae);
+        drop(gpu_unet);
+        drop(gpu_text);
         mdev.dev.close();
     }
     // tiny-sdxl UNet (weights read in place from src/test/resources when present, as in the CPU test)
@@ -1606,6 +1610,8 @@ fn metal_images_match_cpu_on_tiny_fixtures() {
             );
             report(&format!("metal sdxl unet {precision} vs cpu"), &gpu_out, &cpu_out, limit);
             report(&format!("metal sdxl unet {precision} vs ref"), &gpu_out, &want, limit);
+            // end the borrowed lifetime of the Metal Ops before closing the device
+            drop(gpu_unet);
             mdev.dev.close();
         }
     } else {

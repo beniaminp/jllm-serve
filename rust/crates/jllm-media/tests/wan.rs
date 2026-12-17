@@ -12,7 +12,7 @@ use std::path::PathBuf;
 use std::rc::Rc;
 
 use common::{dir, read};
-use jllm_base::{Error, Settings, Value, json};
+use jllm_base::{Settings, Value, json};
 use jllm_media::diffusion::{
     CpuOps, Devices, FlowScheduler, FlowSchedulerKind, Listener, Ops, Request, Umt5Encoder,
     UnigramTokenizer, WanPipeline, WanTransformer, WanVae, is_cancelled, request_from_settings,
@@ -299,8 +299,14 @@ fn wan_pipeline_equals_diffusers() {
     }
     let devices = Devices::cpu();
     assert_eq!(devices.description(), "cpu float32");
-    let e = Devices::open("metal", "f32", false).err().unwrap();
-    assert!(matches!(e, Error::Unsupported(ref m) if m.contains("WP D7")), "metal is WP D7: {e}");
+    // D7: the Metal diffusers backend is available when a GPU/emulator exists, otherwise a clear message
+    match Devices::open("metal", "f32", false) {
+        Ok(mut d) => {
+            assert!(d.description().to_lowercase().contains("metal"), "{}", d.description());
+            d.close();
+        }
+        Err(e) => assert!(e.to_string().contains("the Metal backend is not available on this machine"), "{e}"),
+    }
     assert_eq!(devices.memory_bytes(), 0);
     assert!(jllm_media::diffusion::is_wan_folder(&model));
     assert!(!jllm_media::diffusion::is_wan_folder(&fixture("repo/tiny-sd")));

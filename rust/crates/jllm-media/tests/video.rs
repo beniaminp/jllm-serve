@@ -440,8 +440,14 @@ fn video_pipeline_equals_diffusers_stages() {
     );
     assert!(pipe.weight_bytes() > 500_000);
     assert_eq!(pipe.memory_bytes(), 0);
-    let metal = Devices::open("metal", "f32", false).err().unwrap();
-    assert!(matches!(metal, Error::Unsupported(ref m) if m.contains("WP D7")), "{metal}");
+    // D7: the Metal diffusers backend is available when a GPU/emulator exists, otherwise a clear message
+    match Devices::open("metal", "f32", false) {
+        Ok(mut d) => {
+            assert!(d.description().to_lowercase().contains("metal"), "{}", d.description());
+            d.close();
+        }
+        Err(e) => assert!(e.to_string().contains("the Metal backend is not available on this machine"), "{e}"),
+    }
 
     for name in ["ref-video-ddim", "ref-video-euler", "ref-video-dpmpp_2m"] {
         let refdir = format!("ref/{name}");

@@ -3,10 +3,12 @@
 hf-internal-testing/librispeech_asr_dummy (481 s of read English), transcribed greedily by transformers and by jllm on the CPU
 and on Metal; prints the word error rate of each against the reference text and how many transcripts are identical.
 
-usage: python3 -I scripts/audio-accuracy.py <whisper dir, e.g. models/openai_whisper-base> [work dir]
+usage: python3 -I scripts/audio-accuracy.py [--rust] <whisper dir, e.g. models/openai_whisper-base> [work dir]
 
 Needs torch, transformers, soundfile, numpy, pyarrow (or polars) and librosa/scipy for resampling; a built engine
-(`mvn -q -o test-compile`). The work directory (default /tmp/jllm-accuracy) keeps the downloaded parquet file and the clips.
+(`mvn -q -o test-compile`) or, with --rust, the Rust `audio_transcribe_dir` example (`cargo build --release -p
+jllm-media --example audio_transcribe_dir`; set JLLM_AUDIO_TRANSCRIBE to its executable path to skip the build lookup).
+The work directory (default /tmp/jllm-accuracy) keeps the downloaded parquet file and the clips.
 """
 import io
 import json
@@ -19,9 +21,12 @@ import urllib.request
 import numpy as np
 import soundfile as sf
 
-URL = "https://huggingface.co/datasets/hf-internal-testing/librispeech_asr_dummy/resolve/main/clean/validation-00000-of-00001.parquet"
-model_dir = sys.argv[1]
-work = sys.argv[2] if len(sys.argv) > 2 else "/tmp/jllm-accuracy"
+use_rust = "--rust" in sys.argv[1:]
+argv = [a for a in sys.argv[1:] if a != "--rust"]
+if len(argv) < 1:
+    raise SystemExit("usage: audio-accuracy.py [--rust] <whisper dir> [work dir]")
+model_dir = argv[0]
+work = argv[1] if len(argv) > 1 else "/tmp/jllm-accuracy"
 root = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
 os.makedirs(work + "/wav", exist_ok=True)
 pq = work + "/validation.parquet"
@@ -84,14 +89,23 @@ print("transformers: WER %.2f %%" % wer(hf))
 env = dict(os.environ, JAVA_HOME=os.environ.get("JAVA_HOME", "/opt/homebrew/opt/openjdk@26"))
 for backend in ("cpu", "metal"):
     out = "%s/jllm-%s.json" % (work, backend)
-    cmd = [env["JAVA_HOME"] + "/bin/java", "--add-modules", "jdk.incubator.vector", "--enable-native-access=ALL-UNNAMED",
-           "-Djllm.metal.lib=target/native/libjllm_metal.dylib", "-cp", "target/classes:target/test-classes",
-           "org.robomiri.jllm.AudioTranscribeDir", model_dir, work + "/wav", out, backend, "en"]
-    r = subprocess.run(cmd, cwd=root, capture_output=True, text=True)
+    if use_rust:
+        exe = os.environ.get("JLLM_AUDIO_TRANSCRIBE", "")
+        if not exe:
+            exe = os.path.join(root, "rust", "target", "release", "examples", "audio_transcribe_dir")
+        cmd = [exe, model_dir, work + "/wav", out, backend, "en"]
+        r = subprocess.run(cmd, cwd=root, capture_output=True, text=True)
+        label = "rust  "
+    else:
+        cmd = [env["JAVA_HOME"] + "/bin/java", "--add-modules", "jdk.incubator.vector", "--enable-native-access=ALL-UNNAMED",
+               "-Djllm.metal.lib=target/native/libjllm_metal.dylib", "-cp", "target/classes:target/test-classes",
+               "org.robomiri.jllm.AudioTranscribeDir", model_dir, work + "/wav", out, backend, "en"]
+        r = subprocess.run(cmd, cwd=root, capture_output=True, text=True)
+        label = "jllm  "
     if r.returncode != 0:
-        print(backend, "failed:", r.stderr[-300:])
+        print((label.strip() or "jllm"), backend, "failed:", r.stderr[-300:])
         continue
     mine = json.load(open(out))
     same = sum(mine[k].strip() == hf[k].strip() for k in hf)
-    print("jllm %-5s: WER %.2f %%, %d of %d transcripts identical to transformers  (%s)" % (
-        backend, wer(mine), same, len(hf), r.stderr.strip().splitlines()[-1]))
+    print("%s %-5s: WER %.2f %%, %d of %d transcripts identical to transformers  (%s)" % (
+        label, backend, wer(mine), same, len(hf), r.stderr.strip().splitlines()[-1]))

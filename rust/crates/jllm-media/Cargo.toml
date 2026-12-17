@@ -48,3 +48,5 @@ jpeg-encoder = "0.7"
 fs4 = "1.1.1"
 
 [dev-dependencies]
+# D8: the real CPU backend checks ported from VisionTest (bidirectional spans, embeds, deepstack)
+jllm-kv.workspace = true
