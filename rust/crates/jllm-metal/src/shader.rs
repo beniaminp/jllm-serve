@@ -52,8 +52,5 @@ pub fn with_defines(defines: &str, source: &str) -> String {
     }
 }
 
-/// Java's `String.hashCode()` (UTF-16 code units), which `Metal.sourceHash` prints in hex: MetalTuner caches its
-/// decisions per device and source, so the hash must change when the source does. The Rust value equals Java's.
-pub fn java_string_hash(s: &str) -> i32 {
-    s.encode_utf16().fold(0i32, |h, u| h.wrapping_mul(31).wrapping_add(u as i32))
-}
+/// Java's `String.hashCode()` of the kernel source (see [`crate::java`]); `Metal.sourceHash` is its hex form.
+pub use crate::java::java_string_hash;

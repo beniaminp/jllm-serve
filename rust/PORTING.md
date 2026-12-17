@@ -42,3 +42,23 @@ started, ◐ in progress, ☑ done (its acceptance checks pass in `cargo test`),
 | E1 | `Engine`, `TokenLogprob`, `Priority` | ☑ reviewed (mock backend only) | `crates/jllm-engine/src/engine/{engine,logprob,priority,error,clock,speculation,pause}.rs` | Java 21 `TokenLogprob` (60 cases, 0 ulp); `EnginePipeTest` and engine parts of `PromptCacheTest` on a position-chained mock | review fixed an idle-sweeper bug, a donor-length panic and a slot leak on a panicking restorer; real-backend checks wait for C6 |
 | E2 | `SlotPool`, `Admission`, `PassPlanner` | ☑ reviewed | `crates/jllm-engine/src/engine/{slot_pool,admission,planner}.rs` | Java 21: planner 400 cases, admission 80 traces; `SchedulerPolicyTest` on a manual clock; pool-level `ServerSlotsTest` | fixes a Java livelock in `Admission.dispatch` (reproduced in Java by the reviewer; Java source unchanged) |
 | E4 | `CacheFile`, `MediaPrompt` | ☑ reviewed | `crates/jllm-engine/src/engine/{cache_file,media}.rs` | 5 Java-written cache files read and rewritten byte-identically | `MediaPrompt` is types only |
+| C6a | CPU dense path: `CpuModel` / `CpuSlot` for Qwen3 (forward, forward_all, saved state, prefix copy) | ◐ written, review interrupted | `crates/jllm-cpu/src/cpu_backend.rs`, `examples/greedy.rs` | greedy ids exact on 9 tiny fixtures and real Qwen3-0.6B Q8_0 (numpy golden) | 3 logit-tolerance tests `#[ignore]`d (f32 files requantized to Q8_0 at load; int8 activations not yet compared with Java int8); the reviewer had started restructuring them; `tests/zz_probe.rs` is its scratch probe; 27 tok/s on 4 threads |
+| X5 | `MemoryPlanner`, `MemoryGovernor`, `DeviceLedger`, `ExpertPlacement`, `MetalTuner` | ◐ written, review interrupted | `crates/jllm-metal/src/{java,planner,expert_placement,governor,ledger,tuner}.rs` | `MemoryPlannerTest`, `ExpertPlacementCheck`, Java 21 decisions (`fixtures/metal/java_x5.txt`), tuner on the emulator | `prefill_matmuls` unimplemented; reviewer found a wrong expected value in a formatting unit test (Java gives 1.2e-07) and was fixing it |
+| A3 | `WhisperTranscriber`, `WordAligner`, `Transcript` | ◐ in progress | `crates/jllm-media/src/audio/{whisper_transcriber,word_aligner,transcript,languages}.rs`, `src/javastr.rs` | Java 21 transcripts (`fixtures/media/transcriber/`) | open: the compression ratio for one fallback case differs from Java (2.47 vs 2.38): the decoded text differs; no chapter yet |
+| SV2 / SV3 | `ApiServer`, `OpenAiFeatures` | ☐ planned only | — | — | the agent stopped before writing code; plan: `src/openai.rs`, `src/api.rs`, a formula mock model shared with a Java harness for byte-equal transcripts |
+
+## Handover state (2026-12-17)
+
+The last commit on `main` includes work that was still in progress when it was handed over. What is safe to
+build on and what is not:
+
+- Everything marked ☑ passed its acceptance tests and a separate review.
+- ◐ rows were written but are not reviewed (C6a, X5) or not finished (A3). `cargo build --workspace` passes;
+  their tests may fail or be ignored as described in the Notes column.
+- Not started: SV2–SV4, E3, E5, C5, C6b, C7, C8, X3, X4, X6, X8, T-, the media models after A3 (A4–A6,
+  V2–V4, D1–D8), the console (W1–W7), R1, R2. See docs/30 §30.9.4 for each.
+- Large test inputs (model files, the Metal emulator library, Hugging Face tokenizers) live in the
+  git-ignored `fixtures/cache/`; recreate them with `cargo run -p xtask -- fetch-models` and
+  `scripts/build-metal-emu.sh` (see docs/00 and docs/07). Tests that need them skip when they are absent.
+- Java harnesses that generated fixtures were kept out of the repo (in a scratch directory that is gone);
+  each chapter's "how it is checked" section says how to regenerate them.

@@ -1,0 +1,1 @@
+{"task":"transcribe","language":"english","duration":1.0,"text":"�","segments":[{"id":0,"seek":0,"start":0.0,"end":2.52,"text":"�\u001f","tokens":[135,219],"temperature":1.0,"avg_logprob":-1.68082,"compression_ratio":0.33333,"no_speech_prob":8.5E-4}]}

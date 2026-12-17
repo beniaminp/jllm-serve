@@ -6,11 +6,13 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 
-# jllm-kv is here since C4 (KvDtype, KvQ4, KvStorage); jllm-model is added by C6 (CpuBackend).
+# jllm-kv is here since C4 (KvDtype, KvQ4, KvStorage); jllm-model since C6a (CpuModel: the Model / SlotState traits and
+# the GgufModel the examples load).
 [dependencies]
 jllm-base.workspace = true
 jllm-formats.workspace = true
 jllm-kv.workspace = true
+jllm-model.workspace = true
 gemm = "0.19"
 memmap2 = "0.9.12"
 tempfile = "3"

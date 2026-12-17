@@ -1,0 +1,8 @@
+# name<TAB>language<TAB>duration<TAB>segments<TAB>language probabilities
+# segments: start~end~text[~words], joined by '|'; words: word@start@end joined by ';' (Harness.segment).
+basic	en	3662.04	0.0~3661.5~ Hello there.|3661.5~3662.04~ Bye.~ Bye.@3661.5@3662.04	en:0.99999,de:1.0E-5
+rounding	en	2.0	0.9995~0.9994~ a|0.0005~0.0004~ b|0.123456789~1.000004~ c|359999.9995~360000.5~ d	
+negative	en	1.0	-0.5~-0.0004~ n|-1.5~-0.9995~ m|-3600.0~-0.0~ o	
+nonfinite	de	1.0	NaN~Infinity~ x	de:0.5
+hours	xx	400000.0	3599.9999~3600.0~ h|36000.0~359999.0~ i	
+empty	en	0.0		

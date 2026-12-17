@@ -1,0 +1,19 @@
+# name<TAB>signal<TAB>options. signal: components joined by ';' (tone:hz:s:amp, chirp:f0:f1:s:amp, noise:seed:s:amp, silence:s),
+# quantised to 1/32768 (see Harness.signal). options: key=value joined by ',' (ts, words, fb, cond, temp, seed, max, prompt, lang, translate).
+# lines whose name starts with err_ are expected to be refused with the message in name.error.
+tone_1s	tone:440:1.0:0.3	
+silence_1s	silence:1.0	
+noise_1s	noise:7:1.0:0.2	
+chirp_2s_words	chirp:300:1800:2.0:0.3	words=1
+mixed_3s_nots	tone:440:1.0:0.3;noise:9:1.0:0.1;chirp:200:600:1.0:0.3	ts=0,fb=0
+chirp_3s_temp	chirp:250:900:3.0:0.3	temp=0.7,seed=5,fb=0
+chirp_3s_prompt	chirp:250:900:3.0:0.3	prompt=Hello world,cond=0
+chirp_3s_max8	chirp:250:900:3.0:0.3	max=8,fb=0
+long_33s	chirp:250:1000:33.0:0.25	fb=0
+long_31s_words	noise:3:31.5:0.2	fb=0,words=1
+short_03s	tone:1000:0.3:0.5	
+empty	silence:0	
+lang_en	chirp:250:900:1.5:0.3	lang=en
+err_lang_de	tone:440:1.0:0.3	lang=de
+err_lang_xx	tone:440:1.0:0.3	lang=xx
+err_translate	tone:440:1.0:0.3	translate=1

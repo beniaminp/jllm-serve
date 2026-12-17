@@ -26,8 +26,8 @@ tomorrow — is the same code for both, so a bug found in the practice kitchen i
 | `constants.rs`, `params.rs` | `MetalConstants`, `KernelParams`, `Params` | the 23 mirrored constants; 43 `#[repr(C)]` parameter structs from one macro |
 | `program.rs` | `DecodeProgram` | `Vec<JMCmd>` + patches `value = base + coeff * var` on a parameter word or a binding offset |
 | `kernels.rs`, `kernels/writers.rs` | `MetalKernels` | config, binding, dispatch, record / replay, concurrent groups, then one writer per kernel (~70) |
-| `tuner.rs` | `MetalTuner` | **stub**: `MetalTuner::established()` = the established kernels (`attention_t`, no flash decoding, `attention_fa`, f32 `*_mma`, 128 decode threads). The start-up self-check is X5 |
-| `memory.rs` | `MetalMemory` | working set (once per process, or `JLLM_METAL_WORKING_SET_GB`), a minimal resident-bytes counter standing in for `DeviceLedger` (X5) |
+| `tuner.rs` | `MetalTuner` | `Tuner`: the start-up self-check (decode attention, flash prefill and decoding, decode threads) with the Java cache file; the half-weight prefill choice is not ported yet. `Tuner::established()` = the established kernels. Chapter [17](17-metal-planner.md) |
+| `memory.rs`, `planner.rs`, `expert_placement.rs`, `governor.rs`, `ledger.rs`, `java.rs` | `MetalMemory`, `MemoryPlanner`, `ExpertPlacement`, `MemoryGovernor`, `DeviceLedger` | working set (once per process, or `JLLM_METAL_WORKING_SET_GB`); the budget planner, expert placement, plan governor, device ledger; Java's hash, `Random` and `Properties` semantics. Chapter [17](17-metal-planner.md) |
 
 ## 7.3 How it works
 

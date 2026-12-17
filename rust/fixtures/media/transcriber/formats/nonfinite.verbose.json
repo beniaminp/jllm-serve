@@ -1,0 +1,1 @@
+{"task":"transcribe","language":"german","duration":1.0,"text":"x","segments":[{"id":0,"seek":0,"start":0.0,"end":9.223372036854777E13,"text":" x","tokens":[1],"temperature":0.0,"avg_logprob":-0.2,"compression_ratio":1.1,"no_speech_prob":0.01}],"language_probabilities":{"de":0.5}}

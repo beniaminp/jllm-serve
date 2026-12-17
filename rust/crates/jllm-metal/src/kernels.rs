@@ -44,7 +44,8 @@ pub const GDN_MAX_KEY_DIM: i32 = 32 * 8;
 pub const GDN_MAX_CONV: i32 = 8;
 const MAX_PROGRAMS: usize = 8;
 /// Positions per group of the q4 cache's scales (`KvQ4.GROUP`).
-const Q4_GROUP: i32 = 32;
+/// Values per scale of the q4 KV cache (`KvQ4.GROUP`).
+pub const Q4_GROUP: i32 = 32;
 
 /// Element type of the KV cache (the same variants as `jllm_kv::KvDtype`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]

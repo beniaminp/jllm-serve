@@ -19,3 +19,4 @@ cc = "1"
 
 [dev-dependencies]
 jllm-cpu.workspace = true
+tempfile = "3"

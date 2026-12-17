@@ -669,6 +669,7 @@ dependencies = [
  "jllm-base",
  "jllm-formats",
  "jllm-kv",
+ "jllm-model",
  "memmap2",
  "tempfile",
 ]
@@ -714,8 +715,12 @@ dependencies = [
 name = "jllm-media"
 version = "0.1.0"
 dependencies = [
+ "flate2",
  "gif",
  "jllm-base",
+ "jllm-cpu",
+ "jllm-formats",
+ "jllm-tokenizer",
  "png",
  "realfft",
  "rustfft",
@@ -734,6 +739,7 @@ dependencies = [
  "jllm-cpu",
  "jllm-formats",
  "libloading",
+ "tempfile",
 ]
 
 [[package]]

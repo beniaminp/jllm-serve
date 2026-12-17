@@ -1,0 +1,70 @@
+//! What the dense CPU backend refuses (WP C6b: MoE, latent attention, hybrids, Mamba) and what it runs without a golden
+//! reference: the dense families of `fixtures/golden/gguf-families` (GLM with its post-norms and interleaved rotary pairs,
+//! Phi-3 with LongRoPE, Mistral, Llama). For those the test only checks that the model loads, the prefill and the greedy
+//! steps run, and the logits are finite: there is no oracle here for them (rust/docs/16 §16.8).
+
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use jllm_cpu::cpu_backend::{CpuModel, CpuOptions};
+use jllm_formats::codec::RequantizePolicy;
+use jllm_kv::KvDtype;
+use jllm_model::backend::Model;
+use jllm_model::gguf::GgufModel;
+
+fn family(name: &str) -> Option<PathBuf> {
+    let p = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/golden/gguf-families").join(name);
+    if p.is_file() {
+        Some(p)
+    } else {
+        eprintln!("SKIP: {} is missing", p.display());
+        None
+    }
+}
+
+fn options(ctx: usize) -> CpuOptions {
+    CpuOptions { ctx, max_batch: 8, threads: 2, kv_dtype: KvDtype::F32, int8: false, deterministic: false }
+}
+
+/// The model of `path`, or the error that refused it (loading errors are reported the same way).
+fn build(path: &Path) -> Result<CpuModel, String> {
+    let policy = RequantizePolicy::from_property(Some("none")).map_err(|e| e.to_string())?;
+    let gm = GgufModel::open_with(path, policy).map_err(|e| e.to_string())?;
+    let weights = gm.weights().map_err(|e| e.to_string())?;
+    CpuModel::new(Arc::new(weights), options(32)).map_err(|e| e.to_string())
+}
+
+#[test]
+fn refuses_moe_mla_hybrid_and_mamba_models() {
+    for name in ["deepseek-v3.gguf", "qwen35moe.gguf", "qwen3nextmoe.gguf", "mamba.gguf"] {
+        let Some(path) = family(name) else { continue };
+        let err = match build(&path) {
+            Ok(_) => panic!("{name}: the dense CPU backend built a model it does not run"),
+            Err(e) => e,
+        };
+        assert!(err.contains("WP C6b"), "{name}: the refusal does not name WP C6b: {err}");
+        eprintln!("{name}: refused: {err}");
+    }
+}
+
+#[test]
+fn dense_families_run_and_stay_finite() {
+    for name in ["llama.gguf", "llama-fused-qkv.gguf", "glm.gguf", "mistral3.gguf", "phi3-short.gguf", "phi3-long.gguf"] {
+        let Some(path) = family(name) else { continue };
+        let model = build(&path).unwrap_or_else(|e| panic!("{name}: {e}"));
+        let vocab = model.weights().arch.core().vocab_size;
+        let mut slot = model.new_slot().unwrap();
+        let prompt = [1u32, 2, 3, 4, 5];
+        let mut logits = vec![0f32; vocab];
+        model.forward(&mut *slot, &prompt, 0, Some(&mut logits[..])).unwrap();
+        let mut pos = prompt.len();
+        for _ in 0..4 {
+            assert!(logits.iter().all(|v| v.is_finite()), "{name}: non-finite logits at position {pos}");
+            let next = (0..vocab).max_by(|&a, &b| logits[a].total_cmp(&logits[b])).unwrap() as u32;
+            model.forward(&mut *slot, &[next], pos, Some(&mut logits[..])).unwrap();
+            pos += 1;
+        }
+        assert!(logits.iter().all(|v| v.is_finite()), "{name}: non-finite logits after the decode steps");
+        eprintln!("{name}: {} (vocab {vocab}) ran {} positions", model.name(), pos);
+    }
+}

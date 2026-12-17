@@ -11,17 +11,25 @@
 //!   `.metal` sources, `MetalMemory`.
 //! * [`program`]: `DecodeProgram` (recorded decode step with `VAR_POS` / `VAR_SLOT` patches).
 //! * [`kernels`]: `MetalKernels` (the writer per kernel, decode replay, concurrent groups).
-//! * [`tuner`]: `MetalTuner` as a stub.
+//! * [`java`]: `String.hashCode`, `java.util.Random`, Java's `%.nf`, `Properties.store`.
+//! * [`planner`], [`expert_placement`], [`governor`], [`ledger`]: `MemoryPlanner`, `ExpertPlacement`,
+//!   `MemoryGovernor`, `DeviceLedger` (work package X5, [rust/docs/17-metal-planner.md](../../docs/17-metal-planner.md)).
+//! * [`tuner`]: `MetalTuner`: the start-up self-check of the newer kernels, with the Java cache file format.
 
 pub mod constants;
 pub mod device;
 pub mod emu;
+pub mod expert_placement;
+pub mod governor;
+pub mod java;
 pub mod kernels;
+pub mod ledger;
 #[cfg(target_os = "macos")]
 pub mod macos;
 pub mod memory;
 pub mod metal;
 pub mod params;
+pub mod planner;
 pub mod program;
 pub mod shader;
 pub mod tuner;
