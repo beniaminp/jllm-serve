@@ -24,6 +24,25 @@ the math, they say what is different in Rust and why.
 | 13 | [The converter](13-converter.md) | rules and units, shard release and low-disk mode, FP8 and MLX, byte-identical to Java |
 | 15 | [Whisper on the CPU](15-whisper.md) | the encoder, the decoder with its two KV caches, cross-attention, and their checks against Java and numpy |
 | 14 | [Engine, slots, scheduler policy, saved conversations](14-engine.md) | the generation loop with stop strings, prefix reuse, jump-forward and background saves; `SlotPool` and `Admission` on an injected clock; `PassPlanner`; byte-compatible cache files |
+| 22 | [Audio protocol, text-to-speech and the API glue](22-audio-transcriber-tts.md) | Whisper transcriber protocol/word timestamps/transcripts, OuteTTS text front end/prompt/codec/WSOLA/speech, and HTTP-free audio API, CLI, models and settings |
+| 18 | [API server: OpenAI endpoints, structured output, media routes](18-api-server.md) | API server routes, OpenAI features, media HTTP protocols, multipart parsing and remaining work-package boundaries |
+| 19 | [Batched passes and speculative decoding](19-batch-speculation.md) | `BatchGroup` and `SlotBackend`: device lock, leader window, mixed passes, priorities and pause; `Speculator`, `NgramIndex`, `DraftModel`, cost model, constraint and MTP paths |
+| 21 | [CPU backend: MoE, MLA, paged KV and sparse attention](21-cpu-moe-mla-paged.md) | mixture-of-experts routers/experts, DeepSeek latent attention, Gemma 4 special attention, paged block cache, sparse summaries and decode attention, batched/mixed passes, saved state and rollback |
+| 20 | [Model loading and the context budget](20-loader-and-budget.md) | the loader, context-budget formulas, typed settings validation and remaining packages |
+| 23 | [Metal backend: `MetalBackend`, the KV caches and tiered storage](23-metal-backend.md) | the one-model-many-slots Metal backend, flat / paged / streamed caches, replay and greedy pipe, batched and mixed passes, saved states and tiered pool storage |
+| 28 | [Vision on Metal: ClipMetal, the vision.metal kernels and VisionEncoders](28-vision-metal.md) | the GPU vision encoder, half weights and buffer layouts, the vision kernel writers, backend selection, and checks against CPU on the emulator and Apple Silicon |
+| 32 | [The web console backend](32-console.md) | static asset embedding, cache headers and gzip, settings/logs, model manager, slots, download jobs, saved KV caches and explicit W3–W6 stubs |
+| 34 | [Video pipeline: AnimateDiff, GIF / WebP / MP4 encoders, video API and CLI](34-video-pipeline.md) | AnimateDiff sampling, guidance and previews, bit-exact GIF/WebP and ffmpeg MP4, video API / store / models / CLI, the SV4 server adapters |
+| 33 | [Metal diffusion operations](33-metal-ops.md) | MetalOps and Devices on the Metal device seam: diffusion.metal parameter layouts, buffer pool, dispatch grids, f16/f32 storage, and CPU-vs-Metal checks on the tiny diffusion fixtures |
+| 39 | [Console chat: `/api/chat` streaming, tools, think splitting and the OpenAI controller](39-console-chat.md) | ChatSupport validation, SSE events/keep-alive, tool loop and Holdback, ReasoningSplitter, OpenAI streaming and reasoning_content, cancellation, checks and W4–W6 boundaries |
+| 38 | [Release: the Rust binary, launcher, Docker image and builds](38-release.md) | Native release builds, the `jllm-rust` launcher, `Dockerfile.rust` image and entrypoint, environment variables, worked commands and checks |
+| 31 | [CLI: the jllm binary, settings, server and media commands](31-cli.md) | the 10 subcommands of `Main`, Java-exact help/config/errors/exit codes, the launcher mapping, and the media boundaries |
+| 30 | [Wan 2.1 diffusion transformer, VAE and flow pipeline](30-wan.md) | WanTransformer, causal 3-D VAE decoder, FlowScheduler (UniPC/Euler), WanPipeline and settings boundary, checked against diffusers/transformers on tiny fixtures |
+| 26 | [Whisper on Metal](26-whisper-metal.md) | the `audio.metal` kernels, GPU encoder/decoder sessions, weight upload, buffers, and emulator checks |
+| 27 | [xtask and the benchmark / study programs](27-xtask-and-benches.md) | R1 tools, study programs, command lines, formulas and remaining backend boundaries |
+| 29 | [Image pipeline, imaging, image API and WebP](29-image-pipeline.md) | txt2img / img2img / inpainting, masks, resampling, image endpoints and store, model resolution, the VP8L lossless WebP bitstream and its Java-exact bytes |
+| 24 | [Vision: projector, CPU encoder, vision context](24-vision.md) | `ClipModel`/`Mat`/`Mmproj`/`VMath`/`ClipCpu`, `VisionContext` and `MediaChat.render` wired into `Engine`, with tiny Qwen2.5-VL/Qwen3-VL fixtures and M-RoPE |
+| 25 | [Diffusion stack: operations, text encoders, samplers, UNet and VAE](25-diffusion.md) | D1–D3: channels-last CPU ops, CLIP/UMT5 text front ends with the byte-identical q8 cache, RNG and four samplers, UNet with AnimateDiff motion, tiled VAE |
 
 The plan the port follows is [docs/30](../../docs/30-rust-rewrite.md); the status of every work package is in
 [`../PORTING.md`](../PORTING.md).
