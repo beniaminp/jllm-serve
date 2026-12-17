@@ -667,9 +667,11 @@ version = "0.1.0"
 dependencies = [
  "gemm",
  "jllm-base",
+ "jllm-engine",
  "jllm-formats",
  "jllm-kv",
  "jllm-model",
+ "jllm-tokenizer",
  "memmap2",
  "tempfile",
 ]
@@ -1851,6 +1853,19 @@ checksum = "589f6da84c646204747d1270a2a5661ea66ed1cced2631d546fdfb155959f9ec"
 [[package]]
 name = "xtask"
 version = "0.1.0"
+dependencies = [
+ "flate2",
+ "indexmap",
+ "jllm-base",
+ "jllm-cpu",
+ "jllm-engine",
+ "jllm-formats",
+ "jllm-kv",
+ "jllm-media",
+ "jllm-model",
+ "jllm-tokenizer",
+ "unicode-general-category",
+]
 
 [[package]]
 name = "zerocopy"
