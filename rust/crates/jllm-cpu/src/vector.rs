@@ -125,6 +125,7 @@ dispatch! {
     pub fn dot4(w: &[f32], n: usize, x: &[f32], out: &mut [f32; 4], acc: bool) => dot4_imp
 }
 
+#[cfg(not(target_arch = "aarch64"))]
 #[inline(always)]
 fn dot4x4_imp(w: &[f32], n: usize, xs: [&[f32]; 4], out: &mut [[f32; 4]; 4], acc: bool) {
     let mut s = [[[0f32; 8]; 4]; 4]; // [vector][row][lane]
@@ -147,6 +148,82 @@ fn dot4x4_imp(w: &[f32], n: usize, xs: [&[f32]; 4], out: &mut [[f32; 4]; 4], acc
         }
     }
 }
+
+/// NEON form of the 4 x 2 half of the tile: two 4-lane vectors hold the 8 lanes of each accumulator (lanes 0..4
+/// in the low vector, 4..8 in the high one). Eight accumulators (4 rows x 2 tokens) take 16 NEON registers, so the
+/// tile stays in registers (the portable 4 x 4 source has 16 accumulators of 8 lanes = 32 registers and spills on
+/// AArch64). Each lane accumulates in the same order as [`dot4_imp`], and the final sum is the same butterfly, so
+/// the result is bit-identical.
+#[cfg(target_arch = "aarch64")]
+#[inline(always)]
+unsafe fn dot4x2_neon(
+    w: &[f32],
+    n: usize,
+    xa: &[f32],
+    xb: &[f32],
+    out_a: &mut [f32; 4],
+    out_b: &mut [f32; 4],
+    acc: bool,
+) {
+    use std::arch::aarch64::*;
+    // SAFETY (whole function): `n` is a multiple of 8, the slices have `n` (rows) / `4 * n` (w) elements; the
+    // pointer loads below stay inside those slices, and every NEON intrinsic here is baseline AArch64.
+    unsafe {
+        let z = vdupq_n_f32(0.0);
+        let mut al = [z; 4];
+        let mut ah = [z; 4];
+        let mut bl = [z; 4];
+        let mut bh = [z; 4];
+        let mut i = 0;
+        while i < n {
+            let xa_l = vld1q_f32(xa.as_ptr().add(i));
+            let xa_h = vld1q_f32(xa.as_ptr().add(i + 4));
+            let xb_l = vld1q_f32(xb.as_ptr().add(i));
+            let xb_h = vld1q_f32(xb.as_ptr().add(i + 4));
+            for k in 0..4 {
+                let base = k * n + i;
+                let wl = vld1q_f32(w.as_ptr().add(base));
+                let wh = vld1q_f32(w.as_ptr().add(base + 4));
+                al[k] = vfmaq_f32(al[k], wl, xa_l);
+                ah[k] = vfmaq_f32(ah[k], wh, xa_h);
+                bl[k] = vfmaq_f32(bl[k], wl, xb_l);
+                bh[k] = vfmaq_f32(bh[k], wh, xb_h);
+            }
+            i += 8;
+        }
+        for k in 0..4 {
+            let sl = vaddq_f32(al[k], ah[k]);
+            let mut s = [0f32; 4];
+            vst1q_f32(s.as_mut_ptr(), sl);
+            store_out(out_a, k, (s[0] + s[2]) + (s[1] + s[3]), acc);
+            let sl = vaddq_f32(bl[k], bh[k]);
+            vst1q_f32(s.as_mut_ptr(), sl);
+            store_out(out_b, k, (s[0] + s[2]) + (s[1] + s[3]), acc);
+        }
+    }
+}
+
+#[cfg(target_arch = "aarch64")]
+#[inline(always)]
+fn dot4x4_aarch64(w: &[f32], n: usize, xs: [&[f32]; 4], out: &mut [[f32; 4]; 4], acc: bool) {
+    // SAFETY: n is a multiple of 8 and xs/w cover the n elements; the NEON kernel checks the same contract.
+    unsafe {
+        let (a01, a23) = out.split_at_mut(2);
+        let (a0, a1) = a01.split_at_mut(1);
+        let (a2, a3) = a23.split_at_mut(1);
+        dot4x2_neon(w, n, xs[0], xs[1], &mut a0[0], &mut a1[0], acc);
+        dot4x2_neon(w, n, xs[2], xs[3], &mut a2[0], &mut a3[0], acc);
+    }
+}
+
+/// A 4 x 4 tile: the four rows `w[k * n ..]` against four activation vectors; `out[v][k]` is row k times vector v.
+/// Every accumulator follows the order of [`dot4`], so each output is bit-identical to the untiled kernel.
+#[cfg(target_arch = "aarch64")]
+pub fn dot4x4(w: &[f32], n: usize, xs: [&[f32]; 4], out: &mut [[f32; 4]; 4], acc: bool) {
+    dot4x4_aarch64(w, n, xs, out, acc);
+}
+
+#[cfg(not(target_arch = "aarch64"))]
 dispatch! {
     /// A 4 x 4 tile: the four rows `w[k * n ..]` against four activation vectors; `out[v][k]` is row k times vector v.
     /// Every accumulator follows the order of [`dot4`], so each output is bit-identical to the untiled kernel.
@@ -365,6 +442,30 @@ mod tests {
         let want: f64 = a.iter().zip(&b).map(|(x, y)| *x as f64 * *y as f64).sum();
         assert!((dot(&a, &b) as f64 - want).abs() < 1e-5);
         assert_eq!(dot(&a[..0], &b[..0]), 0.0);
+    }
+
+    #[test]
+    fn dot4x4_matches_dot4_bit_for_bit() {
+        let n = 128usize;
+        let w: Vec<f32> = (0..4 * n).map(|i| ((i * 37 % 101) as f32 / 50.0) - 1.0).collect();
+        let xs: Vec<Vec<f32>> = (0..4)
+            .map(|v| (0..n).map(|i| (((i * 13 + v * 29) % 97) as f32 / 48.0) - 1.0).collect())
+            .collect();
+        for acc in [false, true] {
+            let mut tile = if acc { [[3.5f32; 4]; 4] } else { [[0.0; 4]; 4] };
+            dot4x4(&w, n, [&xs[0], &xs[1], &xs[2], &xs[3]], &mut tile, acc);
+            for v in 0..4 {
+                let mut want = if acc { [3.5f32; 4] } else { [0.0; 4] };
+                dot4(&w, n, &xs[v], &mut want, acc);
+                assert_eq!(
+                    tile[v].map(f32::to_bits),
+                    want.map(f32::to_bits),
+                    "vector {v}, acc {acc}: tile {:?} vs dot4 {:?}",
+                    tile[v],
+                    want
+                );
+            }
+        }
     }
 
     #[test]
