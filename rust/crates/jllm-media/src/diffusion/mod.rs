@@ -1,12 +1,13 @@
-//! Diffusion stack (work packages D1-D5 of docs/30 §30.9.4): the float32 operations, the CLIP / UMT5 text
+//! Diffusion stack (work packages D1-D5 and D7 of docs/30 §30.9.4): the float32 operations, the CLIP / UMT5 text
 //! encoders and tokenizers, the schedulers, the UNet and the VAE, the image pipeline (txt2img / img2img /
-//! inpainting), the imaging helpers, the API layer, the image store, the VP8L WebP encoder and the Wan 2.1
-//! diffusion transformer, causal 3-D VAE, flow-matching scheduler and pipeline.
+//! inpainting), the imaging helpers, the API layer, the image store, the VP8L WebP encoder, the Wan 2.1 diffusion
+//! transformer, causal 3-D VAE, flow-matching scheduler and pipeline, and the Metal / float16 device (`MetalOps`,
+//! `Devices`).
 //!
-//! Port of the Java package `org.robomiri.jllm.diffusion`: `Ops`, `CpuOps`, `Tn`, `Rng`, `Scheduler`, `ClipTokenizer`,
-//! `UnigramTokenizer`, `ClipText`, `Umt5Encoder`, `UNet`, `Vae`, `Checkpoint`, `Loader`, `Devices`, `LatentPreview`,
-//! `DiffusionParams`, `DiffusersRepo`, `ImageModels`, `Multipart`, `ImagePipeline`, `Imaging`, `ImageApi`, `ImageCli`,
-//! `ImageStore`, `Vp8l`, `FlowScheduler`, `WanTransformer`, `WanVae`, `WanPipeline`.
+//! Port of the Java package `org.robomiri.jllm.diffusion`: `Ops`, `CpuOps`, `MetalOps`, `Devices`, `Tn`, `Rng`,
+//! `Scheduler`, `ClipTokenizer`, `UnigramTokenizer`, `ClipText`, `Umt5Encoder`, `UNet`, `Vae`, `Checkpoint`, `Loader`,
+//! `LatentPreview`, `DiffusionParams`, `DiffusersRepo`, `ImageModels`, `Multipart`, `ImagePipeline`, `Imaging`,
+//! `ImageApi`, `ImageCli`, `ImageStore`, `Vp8l`, `FlowScheduler`, `WanTransformer`, `WanVae`, `WanPipeline`.
 
 #![forbid(unsafe_code)]
 // The ports keep the Java loops (`for i in 0..n`) and the Java float literals so each line can be compared with its
@@ -27,6 +28,7 @@ pub mod image_pipeline;
 pub mod image_store;
 pub mod imaging;
 pub mod latent_preview;
+pub mod metal_ops;
 pub mod multipart;
 pub mod ops;
 pub mod params;
@@ -51,6 +53,7 @@ pub use image_api::{ApiException, Events};
 pub use image_pipeline::{Defaults, ImagePipeline, PipelineError};
 pub use image_store::ImageStore;
 pub use imaging::Image;
+pub use metal_ops::{MetalOps, MetalOpsConfig};
 pub use ops::{Act, Kind, Ops, Tensor};
 pub use params::DiffusionParams;
 pub use rng::Rng;

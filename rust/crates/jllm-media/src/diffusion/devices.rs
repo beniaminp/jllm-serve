@@ -1,38 +1,75 @@
-//! Port of `diffusion/Devices.java`: the compute devices of a diffusion pipeline. The diffusion networks are written
-//! against [`Ops`]; this holds one device for the transformer / UNet and one for the VAE (SDXL's VAE runs in float32 on
-//! the GPU), plus a human-readable description.
+//! Port of `diffusion/Devices.java`: the compute devices of a pipeline — where the text encoders and the UNet run
+//! (`main`) and where the VAE runs (`vae`, float32 for SDXL-type models because their VAE overflows in half).
 //!
-//! Only the CPU float32 device exists in this build. The Metal backend (`MetalOps`) is work package D7; an explicit
-//! `metal` request returns [`Error::Unsupported`] naming that package instead of silently pretending to use the GPU.
-//! `auto` falls back to the CPU, as Java does when Metal is not available.
-//!
-//! Rust owns the device through an `Arc<dyn Ops>` and the networks hold that handle (instead of Java's
-//! `AutoCloseable` owner), so a pipeline owns its devices and drops them with its fields.
+//! Java's `Devices` owns an `AutoCloseable` owner and exposes `main()` / `vae()` / `description()` /
+//! `memoryBytes()`. Here the devices are `Arc<dyn Ops>` (the networks borrow `&dyn Ops`), and closing is
+//! [`Devices::close`] (sync and trim) or simply dropping the struct.
 
 #![forbid(unsafe_code)]
 
 use std::sync::Arc;
 
 use jllm_base::{Error, Result};
+use jllm_metal::OpenOptions;
 
 use super::cpu_ops::CpuOps;
+use super::metal_ops::{Gpu, MetalOps, MetalOpsConfig};
 use super::ops::Ops;
 
-/// The devices of one pipeline (Java `Devices`). Rust owns the `Arc`s; dropping the last handle replaces `close`.
+/// The compute devices of a pipeline (Java `Devices`).
 #[derive(Clone)]
 pub struct Devices {
     main: Arc<dyn Ops>,
     vae: Arc<dyn Ops>,
     description: String,
+    main_metal: Option<Arc<MetalOps>>,
 }
 
 impl Devices {
-    /// The Java public constructor: explicit devices and a description.
+    /// A devices pair with an arbitrary owner (the Java constructor used by D4's pipeline).
     pub fn new(main: Arc<dyn Ops>, vae: Arc<dyn Ops>, description: impl Into<String>) -> Devices {
-        Devices { main, vae, description: description.into() }
+        Devices { main, vae, description: description.into(), main_metal: None }
     }
 
-    /// CPU in float32 (`Devices.cpu`).
+    pub(crate) fn metal(
+        main: Arc<MetalOps>,
+        vae: Arc<dyn Ops>,
+        description: String,
+        _gpu: Arc<Gpu>,
+    ) -> Devices {
+        let main_dyn: Arc<dyn Ops> = main.clone();
+        Devices { main: main_dyn, vae, description, main_metal: Some(main) }
+    }
+
+    /// Bytes held on the device: GPU buffer bytes (weights, pooled scratch, live activations), or 0 on the CPU
+    /// (the CPU stores no packed off-heap weight bytes here).
+    pub fn memory_bytes(&self) -> u64 {
+        self.main_metal.as_ref().map_or(0, |m| m.live_bytes())
+    }
+
+    pub fn live_bytes(&self) -> u64 {
+        self.main_metal.as_ref().map_or(0, |m| m.live_bytes())
+    }
+
+    pub fn peak_bytes(&self) -> u64 {
+        self.main_metal.as_ref().map_or(0, |m| m.peak_bytes())
+    }
+
+    pub fn profile_report(&self) -> String {
+        self.main_metal.as_ref().map_or_else(String::new, |m| m.profile_report())
+    }
+
+    pub fn reset_profile(&self) {
+        if let Some(m) = &self.main_metal {
+            m.reset_profile();
+        }
+    }
+
+    pub fn profile_enabled(&self) -> bool {
+        self.main_metal.as_ref().is_some_and(|m| m.profile_enabled())
+    }
+
+    /// CPU in float32 (Java `Devices.cpu`).
     pub fn cpu() -> Devices {
         let ops: Arc<dyn Ops> = Arc::new(CpuOps::new());
         Devices::new(Arc::clone(&ops), ops, "cpu float32")
@@ -44,22 +81,36 @@ impl Devices {
         Devices::new(ops.clone(), ops, "cpu float32")
     }
 
-    /// `Devices.open(backend, precision, xl)`:
-    ///
-    /// * `backend = "auto"` or `"cpu"` -> CPU float32 (the Metal path of `auto` is WP D7 and not ported, so auto falls
-    ///   back to the CPU like Java without a GPU library);
-    /// * `backend = "metal"` -> `Error::Unsupported` naming WP D7, never a fake success.
-    ///
-    /// `precision` and `xl` are accepted for the call-site compatibility of the Java signature; on the CPU they have
-    /// no effect, exactly as in Java.
-    pub fn open(backend: &str, _precision: &str, _xl: bool) -> Result<Devices> {
-        let b = backend.to_ascii_lowercase();
-        if b == "metal" {
-            return Err(Error::Unsupported(
-                "the Metal backend for diffusion (MetalOps) is WP D7, which is not ported yet".into(),
-            ));
+    /// Opens the selected backend (Java `Devices.open(backend, precision, xl)`): `auto`, `metal` or `cpu`;
+    /// `precision` is `auto`, `f16` or `f32`; `xl` keeps the VAE float32 on the GPU. Accepts both `&str` and
+    /// `Option<&str>` for the Java null defaults.
+    pub fn open<'a, B: Into<Option<&'a str>>, P: Into<Option<&'a str>>>(
+        backend: B,
+        precision: P,
+        xl: bool,
+    ) -> Result<Devices> {
+        let backend = backend.into();
+        let precision = precision.into();
+        Devices::open_with(&OpenOptions::default(), &MetalOpsConfig::from_env(), backend, precision, xl)
+    }
+
+    /// [`open`](Self::open) with explicit device selection and tunables.
+    pub fn open_with(
+        opts: &OpenOptions,
+        cfg: &MetalOpsConfig,
+        backend: Option<&str>,
+        precision: Option<&str>,
+        xl: bool,
+    ) -> Result<Devices> {
+        let b = backend.unwrap_or("auto").to_lowercase();
+        let want_metal = b == "metal" || (b == "auto" && jllm_metal::metal::available(opts));
+        if !want_metal {
+            if b == "metal" {
+                return Err(Error::invalid("the Metal backend is not available on this machine"));
+            }
+            return Ok(Devices::cpu());
         }
-        Ok(Devices::cpu())
+        MetalOps::open_with(opts, cfg, precision, xl)
     }
 
     pub fn main(&self) -> &dyn Ops {
@@ -82,9 +133,12 @@ impl Devices {
         &self.description
     }
 
-    /// Bytes held on the device: the Rust CPU device keeps weights in their ordinary `[N, K]` layout, so (like
-    /// [`CpuOps::weight_bytes`]) this is zero; the GPU budget is D7's.
-    pub fn memory_bytes(&self) -> u64 {
-        0
+    /// Waits for queued work and releases pooled scratch buffers (Java `Devices.close`; the owners are `Arc`s and
+    /// drop with the last handle).
+    pub fn close(&mut self) {
+        self.main.sync();
+        self.vae.sync();
+        self.main.trim(0);
+        self.vae.trim(0);
     }
 }

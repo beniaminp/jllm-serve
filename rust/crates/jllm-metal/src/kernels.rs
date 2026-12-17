@@ -820,6 +820,49 @@ impl MetalKernels {
         }
     }
 
+    // ---------------------------------------------------------------- generic dispatch (diffusion.metal)
+
+    /// Dispatches a kernel from another shader library (`diffusion.metal`'s `Df*Params` structs) with raw
+    /// parameter bytes. The buffers are bound at `0..bufs.len()`, each at `offsets[i] + buf.offset()`, and the
+    /// parameter bytes at index `bufs.len()`; the caller writes the fields in the shader struct's order.
+    ///
+    /// Unlike [`dispatch`](Self::dispatch), this does not participate in decode replay (the diffusion stack never
+    /// records steps) and accepts parameter structs larger than 64 bytes (`DfGemmParams` is 72 bytes; Metal's
+    /// `setBytes:length:atIndex:` accepts up to 4 KB).
+    pub fn dispatch_raw(
+        &mut self,
+        kernel: &str,
+        bufs: &[Buffer],
+        offsets: &[u64],
+        params: &[u8],
+        grid: [i32; 3],
+        threads: [i32; 3],
+    ) -> Result<()> {
+        if bufs.len() > MAX_BUFS || bufs.len() != offsets.len() {
+            return Err(MetalError::Usage(format!(
+                "{kernel}: {} buffers / {} offsets (at most {MAX_BUFS} buffers)",
+                bufs.len(),
+                offsets.len()
+            )));
+        }
+        if params.len() > 4096 {
+            return Err(MetalError::Usage(format!("{kernel}: {} parameter bytes exceed 4096", params.len())));
+        }
+        let pipe = self.metal.pipeline(kernel)?;
+        for (i, (b, &off)) in bufs.iter().zip(offsets).enumerate() {
+            self.bind(i, b, off)?;
+        }
+        let grid_u = grid.map(|v| v.max(0) as u32);
+        let threads_u = threads.map(|v| v.max(0) as u32);
+        let nbuf = bufs.len();
+        // SAFETY: every buffer was passed by the caller as a live `Buffer` of this context (diffusion kernels and
+        // scratch buffers are created with `self.metal.new_buffer_zeroed` and only released after a sync / when no
+        // command reads them); `offsets` and the grid / thread counts are computed by the ported writers from the
+        // same shapes the kernel reads, and `params` is the byte image of that shader's parameter struct.
+        unsafe { self.metal.dispatch(pipe, &self.bufs[..nbuf], &self.offs[..nbuf], params, 0, grid_u, threads_u) };
+        Ok(())
+    }
+
     // ---------------------------------------------------------------- dispatch plumbing
 
     fn bind(&mut self, i: usize, b: &Buffer, offset: u64) -> Result<()> {
