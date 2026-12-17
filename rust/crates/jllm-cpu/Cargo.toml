@@ -17,3 +17,7 @@ gemm = "0.19"
 memmap2 = "0.9.12"
 tempfile = "3"
 
+
+[dev-dependencies]
+jllm-engine.workspace = true
+jllm-tokenizer.workspace = true
