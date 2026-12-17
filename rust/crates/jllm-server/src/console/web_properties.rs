@@ -139,8 +139,118 @@ fn parse_bool(key: &str, value: &str) -> Result<bool> {
     }
 }
 
+/// The canonical `jllm.web.*` key for a Spring-style option, relaxed environment name or camel-case key.
+///
+/// Spring Boot relaxed binding maps `jllm.web.api-key` to `JLLM_WEB_APIKEY`; accept also `JLLM_WEB_API_KEY`,
+/// camel-case (`jllm.web.apiKey`) and underscores for compatibility. Returns `None` for any other key.
+pub fn canonical_key(key: &str) -> Option<&'static str> {
+    let prefix = key.get(..9)?;
+    if !(prefix.eq_ignore_ascii_case("jllm.web.") || prefix.eq_ignore_ascii_case("jllm_web_")) {
+        return None;
+    }
+    let suffix = &key[9..];
+    let norm: String = suffix
+        .chars()
+        .filter(|c| *c != '-' && *c != '_' && *c != '.')
+        .flat_map(char::to_lowercase)
+        .collect();
+    match norm.as_str() {
+        "settingsfile" => Some("jllm.web.settings-file"),
+        "apikey" => Some("jllm.web.api-key"),
+        "autoload" => Some("jllm.web.autoload"),
+        "loglines" => Some("jllm.web.log-lines"),
+        "toolsfile" => Some("jllm.web.tools-file"),
+        "reasoningformat" => Some("jllm.web.reasoning-format"),
+        "kvcache" => Some("jllm.web.kv-cache"),
+        "kvcachedir" => Some("jllm.web.kv-cache-dir"),
+        "kvcachemaxgb" => Some("jllm.web.kv-cache-max-gb"),
+        "kvcachemintokens" => Some("jllm.web.kv-cache-min-tokens"),
+        "kvcachesaveafterms" => Some("jllm.web.kv-cache-save-after-ms"),
+        "modeldirs" => Some("jllm.web.model-dirs"),
+        "kvspill" => Some("jllm.web.kv-spill"),
+        "kvspillmaxgb" => Some("jllm.web.kv-spill-max-gb"),
+        "kvidlereleaseseconds" => Some("jllm.web.kv-idle-release-seconds"),
+        _ => None,
+    }
+}
+
+fn comma_list(v: &str) -> Vec<String> {
+    v.split(',')
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .collect()
+}
+
+impl WebProperties {
+    /// Applies one canonical `jllm.web.*` key (see [`canonical_key`]). Returns `Ok(false)` for a non-web key.
+    pub fn set_property(&mut self, key: &str, value: &str) -> Result<bool> {
+        let Some(canon) = canonical_key(key) else { return Ok(false) };
+        let v = value.trim();
+        match canon {
+            "jllm.web.settings-file" => self.settings_file = v.to_string(),
+            "jllm.web.api-key" => self.api_key = v.to_string(),
+            "jllm.web.autoload" => self.autoload = comma_list(value),
+            "jllm.web.log-lines" => {
+                self.log_lines = jllm_base::javafmt::parse_int(v)
+                    .ok_or_else(|| Error::invalid(format!("{canon} must be an integer, got '{value}'")))?;
+            }
+            "jllm.web.tools-file" => self.tools_file = v.to_string(),
+            "jllm.web.reasoning-format" => self.reasoning_format = v.to_string(),
+            "jllm.web.kv-cache" => self.kv_cache = parse_bool(canon, value)?,
+            "jllm.web.kv-cache-dir" => self.kv_cache_dir = v.to_string(),
+            "jllm.web.kv-cache-max-gb" => {
+                self.kv_cache_max_gb = jllm_base::javafmt::parse_double(v)
+                    .ok_or_else(|| Error::invalid(format!("{canon} must be a number, got '{value}'")))?;
+            }
+            "jllm.web.kv-cache-min-tokens" => {
+                self.kv_cache_min_tokens = jllm_base::javafmt::parse_int(v)
+                    .ok_or_else(|| Error::invalid(format!("{canon} must be an integer, got '{value}'")))?;
+            }
+            "jllm.web.kv-cache-save-after-ms" => {
+                self.kv_cache_save_after_ms = jllm_base::javafmt::parse_long(v)
+                    .ok_or_else(|| Error::invalid(format!("{canon} must be an integer, got '{value}'")))?;
+            }
+            "jllm.web.model-dirs" => self.model_dirs = comma_list(value),
+            "jllm.web.kv-spill" => self.kv_spill = parse_bool(canon, value)?,
+            "jllm.web.kv-spill-max-gb" => {
+                self.kv_spill_max_gb = jllm_base::javafmt::parse_double(v)
+                    .ok_or_else(|| Error::invalid(format!("{canon} must be a number, got '{value}'")))?;
+            }
+            "jllm.web.kv-idle-release-seconds" => {
+                self.kv_idle_release_seconds = jllm_base::javafmt::parse_long(v)
+                    .ok_or_else(|| Error::invalid(format!("{canon} must be an integer, got '{value}'")))?;
+            }
+            _ => unreachable!("canonical_key returns a key from the table above"),
+        }
+        Ok(true)
+    }
+
+    /// Validates and returns a copy, with the record constructor's checks and messages.
+    pub fn validate(&self) -> Result<WebProperties> {
+        WebProperties::new(
+            &self.settings_file,
+            &self.api_key,
+            self.autoload.clone(),
+            self.log_lines,
+            &self.tools_file,
+            &self.reasoning_format,
+            self.kv_cache,
+            &self.kv_cache_dir,
+            self.kv_cache_max_gb,
+            self.kv_cache_min_tokens,
+            self.kv_cache_save_after_ms,
+            self.model_dirs.clone(),
+            self.kv_spill,
+            self.kv_spill_max_gb,
+            self.kv_idle_release_seconds,
+        )
+    }
+}
+
 /// Parses `--jllm.web.*` (and `jllm.web.*`) flags: `--key=value`, `--key value`, or a bare `key=value` as Spring Boot
-/// accepts. Other flags are ignored (server.port etc. are the launcher's business).
+/// accepts. Other flags are ignored (server.port etc. are the launcher's business). This is kept for callers that
+/// only need the web properties; the console launcher layers files and the environment on top first.
 pub fn from_args<I, S>(args: I) -> Result<WebProperties>
 where
     I: IntoIterator<Item = S>,
@@ -159,7 +269,7 @@ where
         } else {
             (stripped.to_string(), None)
         };
-        if !key.starts_with("jllm.web.") {
+        if canonical_key(&key).is_none() {
             i += 1;
             continue;
         }
@@ -168,65 +278,10 @@ where
             i += 1;
         }
         let v = value.unwrap_or_default();
-        match key.as_str() {
-            "jllm.web.settings-file" => p.settings_file = v.trim().to_string(),
-            "jllm.web.api-key" => p.api_key = v.trim().to_string(),
-            "jllm.web.autoload" => {
-                p.autoload = v.split(',').map(str::trim).filter(|s| !s.is_empty()).map(str::to_string).collect()
-            }
-            "jllm.web.log-lines" => {
-                p.log_lines = javafmt::parse_int(v.trim())
-                    .ok_or_else(|| Error::invalid(format!("jllm.web.log-lines must be an integer, got '{v}'")))?;
-            }
-            "jllm.web.tools-file" => p.tools_file = v.trim().to_string(),
-            "jllm.web.reasoning-format" => p.reasoning_format = v.trim().to_string(),
-            "jllm.web.kv-cache" => p.kv_cache = parse_bool(&key, &v)?,
-            "jllm.web.kv-cache-dir" => p.kv_cache_dir = v.trim().to_string(),
-            "jllm.web.kv-cache-max-gb" => {
-                p.kv_cache_max_gb = javafmt::parse_double(v.trim())
-                    .ok_or_else(|| Error::invalid(format!("{key} must be a number, got '{v}'")))?;
-            }
-            "jllm.web.kv-cache-min-tokens" => {
-                p.kv_cache_min_tokens = javafmt::parse_int(v.trim())
-                    .ok_or_else(|| Error::invalid(format!("{key} must be an integer, got '{v}'")))?;
-            }
-            "jllm.web.kv-cache-save-after-ms" => {
-                p.kv_cache_save_after_ms = javafmt::parse_long(v.trim())
-                    .ok_or_else(|| Error::invalid(format!("{key} must be an integer, got '{v}'")))?;
-            }
-            "jllm.web.model-dirs" => {
-                p.model_dirs = v.split(',').map(str::trim).filter(|s| !s.is_empty()).map(str::to_string).collect()
-            }
-            "jllm.web.kv-spill" => p.kv_spill = parse_bool(&key, &v)?,
-            "jllm.web.kv-spill-max-gb" => {
-                p.kv_spill_max_gb = javafmt::parse_double(v.trim())
-                    .ok_or_else(|| Error::invalid(format!("{key} must be a number, got '{v}'")))?;
-            }
-            "jllm.web.kv-idle-release-seconds" => {
-                p.kv_idle_release_seconds = javafmt::parse_long(v.trim())
-                    .ok_or_else(|| Error::invalid(format!("{key} must be an integer, got '{v}'")))?;
-            }
-            _ => {}
-        }
+        p.set_property(&key, &v)?;
         i += 1;
     }
-    WebProperties::new(
-        &p.settings_file,
-        &p.api_key,
-        p.autoload,
-        p.log_lines,
-        &p.tools_file,
-        &p.reasoning_format,
-        p.kv_cache,
-        &p.kv_cache_dir,
-        p.kv_cache_max_gb,
-        p.kv_cache_min_tokens,
-        p.kv_cache_save_after_ms,
-        p.model_dirs,
-        p.kv_spill,
-        p.kv_spill_max_gb,
-        p.kv_idle_release_seconds,
-    )
+    p.validate()
 }
 
 #[cfg(test)]

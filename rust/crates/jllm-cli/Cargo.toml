@@ -10,6 +10,10 @@ license.workspace = true
 name = "jllm"
 path = "src/main.rs"
 
+[[bin]]
+name = "jllm-console"
+path = "src/bin/jllm-console.rs"
+
 [dependencies]
 jllm-base.workspace = true
 jllm-formats.workspace = true
@@ -20,3 +24,8 @@ jllm-engine.workspace = true
 jllm-media.workspace = true
 jllm-metal.workspace = true
 jllm-server.workspace = true
+# Graceful Ctrl-C / SIGTERM handling for the standalone console binary.
+ctrlc = { version = "3.4", features = ["termination"] }
+
+[dev-dependencies]
+tempfile = "3"

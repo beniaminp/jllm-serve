@@ -77,14 +77,18 @@ Settings come from four places, the later one winning ([10 §10.10](10-engine-an
 `./jllm config [--key value ...]` prints the effective value of every key and where it came from. JVM switches
 (`-Djllm.…`, documented as "JVM" below) go in `JAVA_OPTS`.
 
-**Rust binary (work package R2).** The ported binary (`rust/target/release/jllm`, launched by `./jllm-rust`) reads the
-same four layers (`--config`, `$JLLM_CONFIG`, `./jllm.properties`, flags) and takes the same command lines, aliases,
-help text and exit codes as `./jllm` ([rust/docs/31-cli.md](../rust/docs/31-cli.md)). Where this chapter writes
-`./jllm`, `./jllm-rust` runs the Rust binary. It has no JVM: `JAVA_OPTS` and the `-Djllm.*` switches do not exist;
-their Rust equivalents are `JLLM_*` environment variables (examples below and
-[rust/docs/38-release.md](../rust/docs/38-release.md)). The Rust build does not have the web console yet, so
-`jllm-web/run.sh` is Java only, and the `image` / `video` commands and `serve --image-model` / `--video-model` return
-the unported WP D4 / D6 boundaries. The Rust launcher is `jllm-rust`.
+**Rust binaries (work packages CL1 / W1–W7 / R2).** The ported CLI (`rust/target/release/jllm`, launched by
+`./jllm-rust`) reads the same four layers (`--config`, `$JLLM_CONFIG`, `./jllm.properties`, flags) and takes the same
+command lines, aliases, help text and exit codes as `./jllm` ([rust/docs/31-cli.md](../rust/docs/31-cli.md)). The
+ported web console is the separate `jllm-console` binary (launched by `./jllm-web-rust.sh` on the host and by
+`docker/entrypoint-rust.sh` in the Rust image): it accepts the Spring Boot options `--server.port`, `--server.address`
+and every `--jllm.web.*` key plus `application.properties` and relaxed `JLLM_WEB_*` variables, with the same
+`jllm.web.settings-file` / `jllm.properties` / `$JLLM_CONFIG` layering for engine settings
+([rust/docs/38-release.md](../rust/docs/38-release.md), [docs/19 §19.4](19-docker.md#194-rust-binary-image-work-package-r2)).
+Where this chapter writes `./jllm`, `./jllm-rust` runs the Rust CLI and `./jllm-web-rust.sh` the Rust console. There is
+no JVM: `JAVA_OPTS` and the `-Djllm.*` switches do not exist; their Rust equivalents are `JLLM_*` environment variables
+(examples below and [rust/docs/38-release.md](../rust/docs/38-release.md)). The Rust `image` and `video` commands and
+`serve --image-model` / `--video-model` run the ported D4/D6 pipelines, as do the console media tabs.
 
 **The launchers** set the Java memory, which matters for the CPU backend:
 
@@ -94,7 +98,7 @@ the unported WP D4 / D6 boundaries. The Rust launcher is `jllm-rust`.
 | `./jllm-rust` (Rust) | — (native process, no heap) | — (ordinary process memory; the variables only feed the context planner) | runs `rust/target/release/jllm`, builds it with cargo when missing (`JLLM_NO_BUILD` disables), passes every argument through unchanged |
 | `jllm-web/run.sh` | `-XX:MaxRAMPercentage=60`, or `-Xmx$JLLM_XMX`; young generation `-Xmn${JLLM_XMN:-512m}` | the same | `JAVA_OPTS` appended |
 | Docker (`docker/entrypoint.sh`, Java) | `-XX:MaxRAMPercentage=${JLLM_HEAP_PERCENT:-60}` of the container limit | the container's memory limit (cgroup v2 `memory.max`, else v1), or `JLLM_DIRECT_MEMORY` | `JLLM_CPU_NATIVE` sets `-Djllm.cpu.native` |
-| Docker (`Dockerfile.rust`, Rust) | — (no heap) | — (process memory limited by the container) | `jllm serve` on port 8090; `JLLM_CONFIG`, `JLLM_XMX`, `JLLM_DIRECT_MEMORY` passed through; no console/API-key yet (docs/19 §19.4) |
+| Docker (`Dockerfile.rust`, Rust) | — (no heap) | — (process memory limited by the container) | `jllm-console` (W1–W7) on port 8090 with `JLLM_API_KEY` / `JLLM_AUTOLOAD`; `JLLM_CONFIG`, `JLLM_XMX`, `JLLM_DIRECT_MEMORY`, `JLLM_EXTRA_CA_CERT`; `jllm` CLI also present (docs/19 §19.4) |
 
 🧸 The CPU keeps a one-conversation cache inside Java's own box (the heap) and a shared, paged cache outside it, in a second
 box (direct memory) whose size Java also limits. Java's default for the second box is the size of the first (4 GB with
@@ -138,8 +142,8 @@ The best measured starting command for each family, and the settings to add for 
 leave the default; "—" means the setting does not apply. Speeds are tokens per second on the M1 Pro unless marked.
 The table writes the Java launcher `./jllm`; the Rust binary takes the same flags with `./jllm-rust` (or the release
 binary `rust/target/release/jllm` / the Rust Docker image `jllm-serve:rust`, [rust/docs/38-release.md](../rust/docs/38-release.md)).
-The speeds were measured with the Java build (Rust speed parity is package C8, not re-measured in R2), and in the Rust
-CLI the `image` / `video` rows and `--image-model` / `--video-model` still stop at the unported WP D4 / D6 boundaries.
+The speeds were measured with the Java build (Rust speed parity is package C8, not re-measured in R2). The Rust CLI
+runs the same `image` / `video` / `--image-model` / `--video-model` commands through the ported D4/D6 pipelines.
 
 | model (family) | command | backend | weights | KV cache | context | prefill / decode (measured) | add when |
 |---|---|---|---|---|---|---|---|
@@ -820,10 +824,10 @@ The defaults live in `src/main/resources/jllm.properties` (every key with its co
 (the proposer of `engine.speculative`), `kvPool` (whether the paged cache applies and why not), `mixedWanted` (the mixed
 scheduler's conditions), `newBackend` (Metal or CPU, the int8 / native probes). `ContextBudget.forModel` computes
 `backend.ctx=auto` and prints its basis. The Java launchers are `jllm`, `jllm-web/run.sh` and `docker/entrypoint.sh`, with
-the direct-memory limit in `scripts/jvm-memory.sh`. The Rust port has the launcher `jllm-rust`, the release script
-`scripts/rust-release.sh`, the Docker image `Dockerfile.rust` / `docker/entrypoint-rust.sh` /
-`scripts/docker-build-rust.sh`, and the Rust context planner in `rust/crates/jllm-engine/src/context_budget.rs`; see
-[rust/docs/38-release.md](../rust/docs/38-release.md).
+the direct-memory limit in `scripts/jvm-memory.sh`. The Rust port has the CLI launcher `jllm-rust`, the console
+launcher `jllm-web-rust.sh` (`jllm-console`), the release script `scripts/rust-release.sh`, the Docker image
+`Dockerfile.rust` / `docker/entrypoint-rust.sh` / `scripts/docker-build-rust.sh`, and the Rust context planner in
+`rust/crates/jllm-engine/src/context_budget.rs`; see [rust/docs/38-release.md](../rust/docs/38-release.md).
 
 Every number in this chapter is copied from the measured section it links to, with that section's machine and command line;
 when a number changes there, it should change here. `scripts/mac-validate.sh` re-measures the Metal rows on a Mac. The

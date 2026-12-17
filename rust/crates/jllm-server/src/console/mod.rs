@@ -30,6 +30,7 @@ pub mod images_controller;
 pub mod integrations;
 pub mod job;
 pub mod kv_store;
+pub mod launch;
 pub mod loaded_model;
 pub mod log_buffer;
 pub mod mcp;
