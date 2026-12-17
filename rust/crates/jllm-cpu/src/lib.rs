@@ -23,7 +23,10 @@ pub mod cpu_backend;
 pub mod dense;
 pub mod gguf_float;
 pub mod int8;
+pub mod hybrid;
 pub mod kv;
+pub mod mamba;
+pub mod qwen3next;
 pub mod level;
 pub mod matmul;
 pub mod mla;
@@ -32,7 +35,7 @@ pub mod pool;
 pub mod vector;
 
 pub use act::Activation;
-pub use cpu_backend::{CpuModel, CpuOptions, CpuSlot};
+pub use cpu_backend::{CpuModel, CpuOptions, CpuSlot, DenseModel};
 pub use level::Level;
 
 pub use matmul::CpuMatmul;

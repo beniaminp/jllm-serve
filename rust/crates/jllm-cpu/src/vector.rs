@@ -312,6 +312,18 @@ pub fn rmsnorm_row(inp: &[f32], out: &mut [f32], w: &[f32], eps: f32) {
     scale_mul(inp, scale, w, out);
 }
 
+/// In-place RMSNorm of one row (`VectorKernels.rmsnormRow(v, off, v, off, w, n, eps)`): same sum-of-squares order
+/// and the same separate `(in * scale) * w` multiplies as [`rmsnorm_row`], used by Qwen3-Next's per-head q/k norms
+/// and the gated DeltaNet norm.
+pub fn rmsnorm_row_in_place(buf: &mut [f32], w: &[f32], eps: f32) {
+    let n = buf.len();
+    let ss = sum_squares(buf);
+    let scale = (1.0 / ((ss / n as f32 + eps) as f64).sqrt()) as f32;
+    for i in 0..n {
+        buf[i] = (buf[i] * scale) * w[i];
+    }
+}
+
 /// Rotary embedding of one head in place: for `i < half`, `(a, b) = (v[i], v[i + half])` becomes
 /// `(a cos - b sin, b cos + a sin)`. Separate multiplies and add / subtract (no FMA).
 pub fn rope(v: &mut [f32], half: usize, cos: &[f32], sin: &[f32]) {
