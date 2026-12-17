@@ -738,7 +738,10 @@ dependencies = [
  "jllm-base",
  "jllm-cpu",
  "jllm-formats",
+ "jllm-kv",
+ "jllm-model",
  "libloading",
+ "memmap2",
  "tempfile",
 ]
 
