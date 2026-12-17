@@ -14,10 +14,12 @@ use jllm_base::{json, json::Value};
 use jllm_formats::Bytes;
 use jllm_formats::safetensors::{DType, Tensor as StTensor};
 use jllm_media::diffusion::{
-    Act, ClipText, ClipTokenizer, Cond, CpuOps, Kind, Ops, Scheduler, SchedulerKind,
-    UNet, UnigramTokenizer, Umt5Encoder, Vae,
+    Act, ClipText, ClipTokenizer, Cond, CpuOps, Devices, Kind, MetalOpsConfig, Ops, Rng, Scheduler,
+    SchedulerKind, UNet, UnigramTokenizer, Umt5Encoder, Vae,
 };
+use jllm_metal::OpenOptions;
 use std::path::{Path, PathBuf};
+use std::sync::MutexGuard;
 
 fn repo_resource(rel: &str) -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -1018,4 +1020,733 @@ fn umt5_cache_matches_java_files() {
         String::from_utf8(std::fs::read(&jidx).unwrap()).unwrap(),
         "jllm-q8.json bytes"
     );
+}
+
+// ------------------------------------------------------------------ D7: MetalOps and diffusion.metal
+
+struct MetalDev {
+    dev: Devices,
+    _emu: Option<MutexGuard<'static, ()>>,
+}
+
+/// Opens a Metal device for the tests: the emulator when `JLLM_METAL_EMULATOR` selects it, else the real GPU on
+/// macOS, falling back to the emulator library when present. Returns `None` (test skips) when neither is available.
+fn open_metal(precision: &str, xl: bool) -> Option<MetalDev> {
+    open_metal_with(precision, xl, MetalOpsConfig::from_env())
+}
+
+fn open_metal_with(precision: &str, xl: bool, cfg: MetalOpsConfig) -> Option<MetalDev> {
+    let env_emu = std::env::var("JLLM_METAL_EMULATOR")
+        .ok()
+        .is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true"));
+    if env_emu {
+        let Some(lib) = jllm_metal::find_emulator_library() else {
+            eprintln!("SKIP Metal checks: JLLM_METAL_EMULATOR is set but libjllm_metal_emu was not found \
+                       (run scripts/build-metal-emu.sh and copy it to rust/fixtures/cache/metal-emu/)");
+            return None;
+        };
+        let guard = jllm_metal::emu_lock();
+        let opts = OpenOptions { emulator: Some(true), lib: Some(lib) };
+        match Devices::open_with(&opts, &cfg, Some("metal"), Some(precision), xl) {
+            Ok(dev) => {
+                eprintln!("Metal device: {} (emulator)", dev.description());
+                return Some(MetalDev { dev, _emu: Some(guard) });
+            }
+            Err(e) => {
+                eprintln!("SKIP Metal checks: emulator failed to open: {e}");
+                return None;
+            }
+        }
+    }
+    let hw = OpenOptions { emulator: Some(false), lib: None };
+    if cfg!(target_os = "macos") || jllm_metal::metal::available(&hw) {
+        match Devices::open_with(&hw, &cfg, Some("metal"), Some(precision), xl) {
+            Ok(dev) => {
+                eprintln!("Metal device: {}", dev.description());
+                return Some(MetalDev { dev, _emu: None });
+            }
+            Err(e) => eprintln!("hardware Metal unavailable: {e}"),
+        }
+    }
+    if let Some(lib) = jllm_metal::find_emulator_library() {
+        let guard = jllm_metal::emu_lock();
+        let opts = OpenOptions { emulator: Some(true), lib: Some(lib) };
+        match Devices::open_with(&opts, &cfg, Some("metal"), Some(precision), xl) {
+            Ok(dev) => {
+                eprintln!("Metal device: {} (emulator)", dev.description());
+                return Some(MetalDev { dev, _emu: Some(guard) });
+            }
+            Err(e) => {
+                eprintln!("SKIP Metal checks: emulator failed to open: {e}");
+                return None;
+            }
+        }
+    }
+    eprintln!("SKIP Metal checks: no Metal GPU and no libjllm_metal_emu (run scripts/build-metal-emu.sh)");
+    None
+}
+
+fn rng_noise(seed: i64, n: usize, scale: f32) -> Vec<f32> {
+    let mut v = Rng::new(seed).normal(n);
+    for x in &mut v {
+        *x *= scale;
+    }
+    v
+}
+
+fn check_ops_parity(name: &str, cpu: &[f32], gpu: &[f32], rel_tol: f64) {
+    assert_eq!(cpu.len(), gpu.len(), "{name}: lengths differ");
+    let (max, _mean, rf) = diff(gpu, cpu);
+    let bound = rel_tol * rf.max(1.0);
+    assert!(max <= bound, "{name}: max diff {max:.3e} exceeds {bound:.3e} (max|cpu| {rf:.3e}, tol {rel_tol:.1e})");
+    eprintln!("{name:<46} max {max:.3e}  max|ref| {rf:.3e}  rel {:.3e} (limit {rel_tol:.1e})", max / rf.max(1e-12));
+}
+
+#[test]
+fn diffusion_metal_params_match_shader() {
+    // DiffusionTest.paramStructs / DiffusionParamsTest: every `struct ... Params` of diffusion.metal has the
+    // layout list of DiffusionParams (`i`/`f`/`l` fields in order), and no struct is orphaned.
+    let src = jllm_metal::shader::DIFFUSION;
+    let mut shader: Vec<(String, String)> = Vec::new();
+    let mut rest = src;
+    while let Some(pos) = rest.find("struct ") {
+        let after = &rest[pos + 7..];
+        let Some(brace) = after.find('{') else { break };
+        let name = after[..brace].trim();
+        if name.is_empty() || !name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
+            rest = &after[brace + 1..];
+            continue;
+        }
+        let body_start = pos + 7 + brace + 1;
+        let Some(end) = rest[body_start..].find("};") else { break };
+        let body = &rest[body_start..body_start + end];
+        let mut kinds = String::new();
+        for line in body.lines() {
+            let code = line.split("//").next().unwrap_or("").trim().trim_end_matches(';').trim();
+            let mut it = code.split_whitespace();
+            if let (Some(ty), Some(_field)) = (it.next(), it.next()) {
+                match ty {
+                    "int" => kinds.push('i'),
+                    "float" => kinds.push('f'),
+                    "long" => kinds.push('l'),
+                    _ => {}
+                }
+            }
+        }
+        shader.push((name.to_string(), kinds));
+        rest = &rest[body_start + end + 2..];
+    }
+    let layouts = jllm_media::diffusion::metal_ops::diffusion_param_layouts();
+    let mut bad = Vec::new();
+    for p in &layouts {
+        match shader.iter().find(|(n, _)| n == p.struct_name) {
+            None => bad.push(format!("{} is not in diffusion.metal", p.struct_name)),
+            Some((_, k)) if k != p.kinds => {
+                bad.push(format!("{}: Java {} vs shader {k}", p.struct_name, p.kinds))
+            }
+            Some(_) => {}
+        }
+    }
+    for (n, _) in &shader {
+        if !layouts.iter().any(|p| p.struct_name == n) {
+            bad.push(format!("struct {n} has no DiffusionParams layout"));
+        }
+    }
+    assert!(bad.is_empty(), "diffusion.metal parameter structs match the layouts: {bad:?}");
+    assert_eq!(layouts.len(), 8);
+}
+
+/// Port of `DiffusionTest.opsParity` and `VideoTest.opsParity`: every operation at the Java test shapes, CPU vs
+/// Metal float32 (3e-5 relative, or absolute below 1) and float16 (1.5e-2).
+#[test]
+fn metal_ops_match_cpu() {
+    for (precision, rel_tol) in [("f32", 3e-5), ("f16", 1.5e-2)] {
+        let Some(mut mdev) = open_metal(precision, false) else { return };
+        let g = mdev.dev.main();
+        let cpu = CpuOps::with_threads(2);
+        let tag = |name: &str| format!("{name} [{precision}]");
+
+        // convolutions: plain, strided, asymmetric padding, 4 -> 8 channels (direct), 16 -> 3 (direct), 1x1
+        let convs: [[usize; 9]; 6] = [
+            [1, 20, 18, 32, 40, 3, 1, 1, 1],
+            [2, 16, 16, 24, 70, 3, 2, 1, 1],
+            [1, 16, 16, 16, 16, 3, 2, 0, 1],
+            [1, 9, 11, 4, 8, 3, 1, 1, 1],
+            [1, 12, 12, 16, 3, 3, 1, 1, 1],
+            [1, 3, 4, 8, 7, 1, 1, 0, 0],
+        ];
+        for (ci_case, k) in convs.iter().enumerate() {
+            let [b, h, w, ci, co, ks, st, pt, pb] = *k;
+            let xin = rng_noise(1 + ci_case as i64, b * h * w * ci, 1.0);
+            let win = rng_noise(11 + ci_case as i64, co * ci * ks * ks, 0.2);
+            let bin = rng_noise(21 + ci_case as i64, co, 0.5);
+            let ho = (h + pt + pb - ks) / st + 1;
+            let wo = (w + pt + pb - ks) / st + 1;
+            let chan = rng_noise(31 + ci_case as i64, b * co, 0.5);
+            let res = rng_noise(41 + ci_case as i64, b * ho * wo * co, 0.5);
+            let run = |ops: &dyn Ops| -> Vec<f32> {
+                let x = ops.upload(xin.clone(), &[b, h, w, ci]).unwrap();
+                let wt = ops.weight(&st_tensor(&win, &[co, ci, ks, ks]), Kind::Conv).unwrap();
+                let bt = ops.weight(&st_tensor(&bin, &[co]), Kind::Vector).unwrap();
+                let ct = ops.upload(chan.clone(), &[b, co]).unwrap();
+                let rt = ops.upload(res.clone(), &[b, ho, wo, co]).unwrap();
+                let y = ops.conv2d(&x, &wt, Some(&bt), st, pt, pt, pb, pb, Some(&ct), Some(&rt)).unwrap();
+                ops.download(&y)
+            };
+            let c = run(&cpu);
+            let d = run(g);
+            check_ops_parity(
+                &tag(&format!("conv b={b} {h}x{w} {ci}->{co} k={ks} s={st} pad={pt}/{pb}")),
+                &c,
+                &d,
+                rel_tol,
+            );
+        }
+
+        // linear with every activation + bias + residual, and geglu
+        for (act_i, act) in [Act::None, Act::Silu, Act::Gelu, Act::QuickGelu, Act::GeluTanh].into_iter().enumerate() {
+            let (m, k, n) = (37usize, 48usize, 70usize);
+            let xin = rng_noise(50 + act_i as i64, m * k, 1.0);
+            let win = rng_noise(60 + act_i as i64, n * k, 0.3);
+            let bin = rng_noise(70 + act_i as i64, n, 0.3);
+            let res = rng_noise(80 + act_i as i64, m * n, 1.0);
+            let run = |ops: &dyn Ops| -> (Vec<f32>, Vec<f32>) {
+                let x = ops.upload(xin.clone(), &[m, k]).unwrap();
+                let w = ops.weight(&st_tensor(&win, &[n, k]), Kind::Linear).unwrap();
+                let b = ops.weight(&st_tensor(&bin, &[n]), Kind::Vector).unwrap();
+                let r = ops.upload(res.clone(), &[m, n]).unwrap();
+                let y = ops.linear(&x, &w, Some(&b), Some(&r), act).unwrap();
+                let lin = ops.download(&y);
+                let ge = ops.download(&ops.geglu(&y).unwrap());
+                (lin, ge)
+            };
+            let (c, cg) = run(&cpu);
+            let (d, dg) = run(g);
+            check_ops_parity(&tag(&format!("linear gelu+res act={act:?}")), &c, &d, rel_tol);
+            check_ops_parity(&tag(&format!("geglu act={act:?}")), &cg, &dg, rel_tol);
+        }
+
+        // group norm: small (one threadgroup per group), large (three kernels, chunked), and over clip samples
+        for (case, k) in [[2usize, 6, 6, 32, 8], [2, 48, 40, 64, 16], [1, 128, 100, 32, 32], [1, 1, 4097, 16, 2]].into_iter().enumerate() {
+            let [b, h, w, ch, gr] = k;
+            let xin = rng_noise(100 + case as i64, b * h * w * ch, 1.5);
+            let gam = rng_noise(110 + case as i64, ch, 0.5);
+            let bet = rng_noise(120 + case as i64, ch, 0.5);
+            let run = |ops: &dyn Ops| -> Vec<f32> {
+                let x = ops.upload(xin.clone(), &[b, h, w, ch]).unwrap();
+                let g = ops.weight(&st_tensor(&gam, &[ch]), Kind::Vector).unwrap();
+                let be = ops.weight(&st_tensor(&bet, &[ch]), Kind::Vector).unwrap();
+                let y = ops.group_norm(&x, &g, &be, gr, 1e-5, true).unwrap();
+                ops.download(&y)
+            };
+            let c = run(&cpu);
+            let d = run(g);
+            check_ops_parity(&tag(&format!("groupnorm {b}x{h}x{w} c={ch} g={gr}")), &c, &d, rel_tol);
+        }
+        for (case, k) in [[2usize, 3, 6, 6, 32, 8], [2, 8, 24, 20, 64, 16]].into_iter().enumerate() {
+            let [b, f, h, w, ch, gr] = k;
+            let xin = rng_noise(130 + case as i64, b * f * h * w * ch, 1.5);
+            let gam = rng_noise(140 + case as i64, ch, 0.5);
+            let bet = rng_noise(150 + case as i64, ch, 0.5);
+            let run = |ops: &dyn Ops| -> Vec<f32> {
+                let x = ops.upload(xin.clone(), &[b * f, h, w, ch]).unwrap();
+                let g = ops.weight(&st_tensor(&gam, &[ch]), Kind::Vector).unwrap();
+                let be = ops.weight(&st_tensor(&bet, &[ch]), Kind::Vector).unwrap();
+                let y = ops.group_norm_samples(&x, &g, &be, gr, 1e-6, false, b).unwrap();
+                ops.download(&y)
+            };
+            let c = run(&cpu);
+            let d = run(g);
+            check_ops_parity(&tag(&format!("groupnorm samples f={f} {h}x{w} c={ch} b={b}")), &c, &d, rel_tol);
+        }
+
+        // layer norm
+        {
+            let (rows, ch) = (21usize, 77usize);
+            let xin = rng_noise(160, rows * ch, 2.0);
+            let gam = rng_noise(161, ch, 0.5);
+            let bet = rng_noise(162, ch, 0.5);
+            let run = |ops: &dyn Ops| -> Vec<f32> {
+                let x = ops.upload(xin.clone(), &[rows, ch]).unwrap();
+                let g = ops.weight(&st_tensor(&gam, &[ch]), Kind::Vector).unwrap();
+                let be = ops.weight(&st_tensor(&bet, &[ch]), Kind::Vector).unwrap();
+                ops.download(&ops.layer_norm(&x, Some(&g), Some(&be), 1e-5).unwrap())
+            };
+            let c = run(&cpu);
+            let d = run(g);
+            check_ops_parity(&tag("layernorm"), &c, &d, rel_tol);
+        }
+
+        // attention: flash widths (64, 40, 32 causal, partial tiles) and the scores + softmax path (hd=100 and hd=104)
+        let atts: [[usize; 6]; 5] = [
+            [2, 5, 64, 100, 100, 0],
+            [1, 8, 40, 64, 77, 0],
+            [2, 4, 32, 77, 77, 1],
+            [1, 2, 100, 30, 50, 0],
+            [1, 2, 104, 7, 16, 0],
+        ];
+        for (case, k) in atts.into_iter().enumerate() {
+            let [b, hs, hd, lq, lk, causal] = k;
+            let dm = hs * hd;
+            let qin = rng_noise(170 + case as i64, b * lq * dm, 1.0);
+            let kin = rng_noise(180 + case as i64, b * lk * dm, 1.0);
+            let vin = rng_noise(190 + case as i64, b * lk * dm, 1.0);
+            let run = |ops: &dyn Ops| -> Vec<f32> {
+                let q = ops.upload(qin.clone(), &[b, lq, dm]).unwrap();
+                let kk = ops.upload(kin.clone(), &[b, lk, dm]).unwrap();
+                let v = ops.upload(vin.clone(), &[b, lk, dm]).unwrap();
+                let y = ops.attention(&q, &kk, &v, hs, causal != 0).unwrap();
+                ops.download(&y)
+            };
+            let c = run(&cpu);
+            let d = run(g);
+            check_ops_parity(
+                &tag(&format!("attention b={b} h={hs} hd={hd} lq={lq} lk={lk} causal={causal}")),
+                &c,
+                &d,
+                rel_tol,
+            );
+        }
+
+        // layout: upsample + convolution, concat, add + silu, swapAxes, addRows, frameShift, rows, stack
+        {
+            let xin = rng_noise(210, 2 * 7 * 9 * 16, 1.0);
+            let win = rng_noise(211, 24 * 16 * 9, 0.2);
+            let bin = rng_noise(212, 24, 0.5);
+            let other = rng_noise(213, 2 * 7 * 9 * 8, 1.0);
+            let run = |ops: &dyn Ops| -> (Vec<f32>, Vec<f32>, Vec<f32>) {
+                let x = ops.upload(xin.clone(), &[2, 7, 9, 16]).unwrap();
+                let w = ops.weight(&st_tensor(&win, &[24, 16, 3, 3]), Kind::Conv).unwrap();
+                let b = ops.weight(&st_tensor(&bin, &[24]), Kind::Vector).unwrap();
+                let up = ops.download(&ops.upsample_conv(&x, &w, Some(&b)).unwrap());
+                let ct = ops.concat(&x, &ops.upload(other.clone(), &[2, 7, 9, 8]).unwrap()).unwrap();
+                let cat = ops.download(&ct);
+                let mix = ops.download(&ops.silu(&ops.add(&ct, &ct).unwrap()).unwrap());
+                (up, cat, mix)
+            };
+            let (cu, cc, cm) = run(&cpu);
+            let (du, dc, dm) = run(g);
+            check_ops_parity(&tag("upsample+conv"), &cu, &du, rel_tol);
+            check_ops_parity(&tag("concat"), &cc, &dc, rel_tol);
+            check_ops_parity(&tag("add+silu"), &cm, &dm, rel_tol);
+        }
+        for (case, (o, d1, d2, ch)) in [(2usize, 5usize, 7usize, 12usize), (1, 16, 64, 40), (3, 1, 9, 8)]
+            .into_iter()
+            .enumerate()
+        {
+            let xin = rng_noise(220 + case as i64, o * d1 * d2 * ch, 1.0);
+            let run = |ops: &dyn Ops| -> Vec<f32> {
+                let x = ops.upload(xin.clone(), &[o, d1, d2, ch]).unwrap();
+                let y = ops.swap_axes(&x, o, d1, d2, &[o, d2, d1, ch]).unwrap();
+                ops.download(&y)
+            };
+            check_ops_parity(&tag(&format!("swapAxes {o}x{d1}x{d2}x{ch}")), &run(&cpu), &run(g), rel_tol);
+        }
+        {
+            let (rows, ch, period) = (70usize, 48usize, 16usize);
+            let xin = rng_noise(230, rows * ch, 1.0);
+            let tab = rng_noise(231, 32 * ch, 1.0);
+            let run = |ops: &dyn Ops| -> Vec<f32> {
+                let x = ops.upload(xin.clone(), &[rows, ch]).unwrap();
+                let t = ops.vector(tab.clone(), &[32, ch]).unwrap();
+                ops.download(&ops.add_rows(&x, &t, period).unwrap())
+            };
+            check_ops_parity(&tag("addRows"), &run(&cpu), &run(g), rel_tol);
+        }
+        {
+            let xin = rng_noise(240, 4 * 8, 2.0);
+            let gam = rng_noise(241, 8, 0.5);
+            let run = |ops: &dyn Ops| -> (Vec<f32>, Vec<f32>) {
+                let x = ops.upload(xin.clone(), &[4, 8]).unwrap();
+                let gg = ops.weight(&st_tensor(&gam, &[8]), Kind::Vector).unwrap();
+                let a = ops.download(&ops.rms_norm(&x, Some(&gg), 1e-6).unwrap());
+                let b = ops.download(&ops.rms_norm(&x, None, 1e-6).unwrap());
+                (a, b)
+            };
+            let (ca, cb) = run(&cpu);
+            let (da, db) = run(g);
+            check_ops_parity(&tag("rmsNorm"), &ca, &da, rel_tol);
+            check_ops_parity(&tag("rmsNorm none"), &cb, &db, rel_tol);
+        }
+        {
+            let xin = rng_noise(250, 4 * 8, 2.0);
+            let cos = rng_noise(251, 2 * 2, 1.0);
+            let sin = rng_noise(252, 2 * 2, 1.0);
+            let run = |ops: &dyn Ops| -> Vec<f32> {
+                let x = ops.upload(xin.clone(), &[4, 8]).unwrap();
+                let c = ops.vector(cos.clone(), &[2, 2]).unwrap();
+                let s = ops.vector(sin.clone(), &[2, 2]).unwrap();
+                ops.download(&ops.rope(&x, &c, &s, 2, 2).unwrap())
+            };
+            check_ops_parity(&tag("rope"), &run(&cpu), &run(g), rel_tol);
+        }
+        {
+            let xin = rng_noise(260, 2 * 3 * 6, 1.5);
+            let tp = rng_noise(261, 2 * 20, 1.0);
+            let tab = rng_noise(262, 30, 1.0);
+            let xr = rng_noise(263, 2 * 3 * 6, 1.0);
+            let yr = rng_noise(264, 2 * 3 * 6, 1.0);
+            let run = |ops: &dyn Ops| -> (Vec<f32>, Vec<f32>) {
+                let x = ops.upload(xin.clone(), &[2, 3, 6]).unwrap();
+                let t = ops.upload(tp.clone(), &[2, 20]).unwrap();
+                let tab = ops.vector(tab.clone(), &[30]).unwrap();
+                let m = ops.download(&ops.modulate(&x, &t, &tab, &[20, 0, 6, 12, 18], 2).unwrap());
+                let res = ops.upload(xr.clone(), &[2, 3, 6]).unwrap();
+                let y = ops.upload(yr.clone(), &[2, 3, 6]).unwrap();
+                let gadd = ops.download(&ops.gated_add(&res, &y, &t, &tab, 24, 6, 10, 2).unwrap());
+                (m, gadd)
+            };
+            let (cm, cg) = run(&cpu);
+            let (dm, dg) = run(g);
+            check_ops_parity(&tag("modulate"), &cm, &dm, rel_tol);
+            check_ops_parity(&tag("gatedAdd"), &cg, &dg, rel_tol);
+        }
+        {
+            let xin = rng_noise(270, 5 * 3, 1.0);
+            let run = |ops: &dyn Ops| -> (Vec<f32>, Vec<f32>, Vec<f32>) {
+                let x = ops.upload(xin.clone(), &[5, 3]).unwrap();
+                let s2 = ops.download(&ops.frame_shift(&x, 2).unwrap());
+                let s0 = ops.download(&ops.frame_shift(&x, 0).unwrap());
+                let r = ops.download(&ops.rows(&x, 1, 3).unwrap());
+                (s2, s0, r)
+            };
+            let (c2, c0, cr) = run(&cpu);
+            let (d2, d0, dr) = run(g);
+            check_ops_parity(&tag("frameShift 2"), &c2, &d2, rel_tol);
+            check_ops_parity(&tag("frameShift 0"), &c0, &d0, rel_tol);
+            check_ops_parity(&tag("rows"), &cr, &dr, rel_tol);
+        }
+        {
+            let a = rng_noise(280, 2 * 4, 1.0);
+            let b = rng_noise(281, 3 * 4, 1.0);
+            let run = |ops: &dyn Ops| -> Vec<f32> {
+                let x = ops.upload(a.clone(), &[2, 4]).unwrap();
+                let y = ops.upload(b.clone(), &[3, 4]).unwrap();
+                ops.download(&ops.stack(&x, &y).unwrap())
+            };
+            check_ops_parity(&tag("stack"), &run(&cpu), &run(g), rel_tol);
+            let xa = rng_noise(282, 5 * 4, 1.0);
+            let tab = rng_noise(283, 3 * 4, 1.0);
+            let run = |ops: &dyn Ops| -> Vec<f32> {
+                let x = ops.upload(xa.clone(), &[5, 4]).unwrap();
+                let t = ops.vector(tab.clone(), &[3, 4]).unwrap();
+                ops.download(&ops.add_rows(&x, &t, 3).unwrap())
+            };
+            check_ops_parity(&tag("addRows 3x4"), &run(&cpu), &run(g), rel_tol);
+        }
+        {
+            let data = rng_noise(290, 6 * 5, 0.5);
+            let xin = rng_noise(291, 3 * 5, 1.0);
+            let run = |ops: &dyn Ops| -> Vec<f32> {
+                let w = ops.matrix(data.clone(), Kind::Linear, &[6, 5]).unwrap();
+                let x = ops.upload(xin.clone(), &[3, 5]).unwrap();
+                ops.download(&ops.linear(&x, &w, None, None, Act::None).unwrap())
+            };
+            check_ops_parity(&tag("matrix linear"), &run(&cpu), &run(g), rel_tol);
+        }
+        mdev.dev.close();
+    }
+}
+
+/// CPU = Metal images and stages on the committed tiny fixtures: text encoder, UNet, VAE decode (the decoded
+/// picture) and encode. The limits are the Java `DiffusionTest` ones (`1e-5` relative in float32, `700x` that in
+/// float16: `7e-3`), compared both to the diffusers reference files and to the CPU run.
+#[test]
+fn metal_images_match_cpu_on_tiny_fixtures() {
+    for (precision, xl, limit) in [("f32", false, 1e-5), ("f16", false, 7e-3)] {
+        let Some(mut mdev) = open_metal(precision, xl) else { return };
+        let g = mdev.dev.main();
+        let gv = mdev.dev.vae();
+        let cpu = CpuOps::with_threads(2);
+        let meta = ref_json("ref/ref-txt2img-euler/ref.json");
+        let lh = meta.num("height", 64) as usize / 8;
+        let lw = meta.num("width", 64) as usize / 8;
+        let t0 = meta.dbl("t0", 0.0) as f32;
+
+        // --- text encoder (SD 1.x style, final norm)
+        let tok = ClipTokenizer::new(&fixture("repo/tiny-sd/tokenizer")).unwrap();
+        let rows = vec![
+            tok.encode(meta.str("negative", ""), tok.max_length),
+            tok.encode(meta.str("prompt", ""), tok.max_length),
+        ];
+        let cpu_text = ClipText::new(&cpu, &fixture("repo/tiny-sd/text_encoder"))
+            .unwrap()
+            .encode(&rows, 0, true, false)
+            .unwrap();
+        let gpu_text = ClipText::new(g, &fixture("repo/tiny-sd/text_encoder"))
+            .unwrap()
+            .encode(&rows, 0, true, false)
+            .unwrap();
+        let cpu_text_v = cpu.download(&cpu_text.hidden);
+        let gpu_text_v = g.download(&gpu_text.hidden);
+        report(&format!("metal text {precision} vs cpu"), &gpu_text_v, &cpu_text_v, limit);
+        report(
+            &format!("metal text {precision} vs ref"),
+            &gpu_text_v,
+            &read_ref_f32("ref/ref-txt2img-euler/text.f32"),
+            limit,
+        );
+
+        // --- UNet
+        let mut cpu_unet = UNet::new(&cpu, &fixture("repo/tiny-sd/unet")).unwrap();
+        let uin = nchw_to_nhwc(&read_ref_f32("ref/ref-txt2img-euler/unet_in.f32"), 2, 4, lh, lw);
+        let want_unet = nchw_to_nhwc(&read_ref_f32("ref/ref-txt2img-euler/unet_out.f32"), 2, 4, lh, lw);
+        let cpu_in = cpu.upload(uin.clone(), &[2, lh, lw, 4]).unwrap();
+        let cpu_unet_v = cpu.download(
+            &cpu_unet
+                .forward(
+                    &cpu_in,
+                    t0,
+                    &Cond { encoder: &cpu_text.hidden, pooled: None, time_ids: None },
+                    1,
+                )
+                .unwrap(),
+        );
+        let mut gpu_unet = UNet::new(g, &fixture("repo/tiny-sd/unet")).unwrap();
+        let gpu_in = g.upload(uin.clone(), &[2, lh, lw, 4]).unwrap();
+        let gpu_unet_v = g.download(
+            &gpu_unet
+                .forward(
+                    &gpu_in,
+                    t0,
+                    &Cond { encoder: &gpu_text.hidden, pooled: None, time_ids: None },
+                    1,
+                )
+                .unwrap(),
+        );
+        report(&format!("metal unet {precision} vs cpu"), &gpu_unet_v, &cpu_unet_v, limit);
+        report(&format!("metal unet {precision} vs ref"), &gpu_unet_v, &want_unet, limit);
+
+        // --- VAE decode (a picture) and encode
+        let cpu_vae = Vae::new(&cpu, &fixture("repo/tiny-sd/vae")).unwrap();
+        let gpu_vae = Vae::new(gv, &fixture("repo/tiny-sd/vae")).unwrap();
+        let mut z = nchw_to_nhwc(&read_ref_f32("ref/ref-txt2img-euler/vae_z.f32"), 1, 4, lh, lw);
+        for v in &mut z {
+            *v /= cpu_vae.scaling_factor;
+        }
+        let cpu_dec = cpu_vae.decode(&z, 1, lh, lw).unwrap();
+        let gpu_dec = gpu_vae.decode(&z, 1, lh, lw).unwrap();
+        let want_dec = read_ref_f32("ref/ref-txt2img-euler/vae_dec.f32");
+        report(&format!("metal vae decode {precision} vs cpu"), &gpu_dec, &cpu_dec, limit);
+        report(&format!("metal vae decode {precision} vs ref"), &gpu_dec, &want_dec, limit);
+        if precision == "f16" {
+            // DiffusionCompare's image PSNR (clamped [-1, 1] -> [0, 1]); float16 needs >= 55 dB on the picture.
+            let mse = gpu_dec
+                .iter()
+                .zip(&want_dec)
+                .map(|(&a, &b)| {
+                    let x = (f64::from(a) / 2.0 + 0.5).clamp(0.0, 1.0);
+                    let y = (f64::from(b) / 2.0 + 0.5).clamp(0.0, 1.0);
+                    (x - y).powi(2)
+                })
+                .sum::<f64>()
+                / gpu_dec.len() as f64;
+            let psnr = if mse == 0.0 { 99.0 } else { 10.0 * (1.0 / mse).log10() };
+            eprintln!("metal vae decode f16 image PSNR vs ref {psnr:.2} dB (need 55)");
+            assert!(psnr >= 55.0, "metal vae decode f16 image PSNR {psnr:.2} dB < 55");
+        }
+        let img = read_ref_f32("ref/ref-txt2img-euler/vae_img.f32");
+        let cpu_post = cpu_vae.encode(&img, 1, lh * 8, lw * 8).unwrap();
+        let gpu_post = gpu_vae.encode(&img, 1, lh * 8, lw * 8).unwrap();
+        let want_mean = nchw_to_nhwc(&read_ref_f32("ref/ref-txt2img-euler/vae_mean.f32"), 1, 4, lh, lw);
+        let want_std = nchw_to_nhwc(&read_ref_f32("ref/ref-txt2img-euler/vae_std.f32"), 1, 4, lh, lw);
+        report(&format!("metal vae mean {precision} vs cpu"), &gpu_post.mean, &cpu_post.mean, limit);
+        report(&format!("metal vae mean {precision} vs ref"), &gpu_post.mean, &want_mean, limit);
+        report(&format!("metal vae std {precision} vs cpu"), &gpu_post.std, &cpu_post.std, limit);
+        report(&format!("metal vae std {precision} vs ref"), &gpu_post.std, &want_std, limit);
+        mdev.dev.close();
+    }
+    // tiny-sdxl UNet (weights read in place from src/test/resources when present, as in the CPU test)
+    if let Some(dir) = repo_or_fixture("tiny-sdxl/unet") {
+        let meta = ref_json("ref/ref-txt2img-dpm/ref.json");
+        let h = meta.num("height", 64) as usize;
+        let w = meta.num("width", 64) as usize;
+        let lh = h / 8;
+        let lw = w / 8;
+        let t0 = meta.dbl("t0", 0.0) as f32;
+        let text = read_ref_f32("ref/ref-txt2img-dpm/text.f32");
+        let pooled = read_ref_f32("ref/ref-txt2img-dpm/pooled.f32");
+        let time_ids: Vec<f32> = [
+            h as f32, w as f32, 0.0, 0.0, h as f32, w as f32,
+            h as f32, w as f32, 0.0, 0.0, h as f32, w as f32,
+        ]
+        .to_vec();
+        let uin = nchw_to_nhwc(&read_ref_f32("ref/ref-txt2img-dpm/unet_in.f32"), 2, 4, lh, lw);
+        let want = nchw_to_nhwc(&read_ref_f32("ref/ref-txt2img-dpm/unet_out.f32"), 2, 4, lh, lw);
+        let cpu = CpuOps::with_threads(2);
+        let mut cpu_unet = UNet::new(&cpu, &dir).unwrap();
+        let cpu_enc = cpu.upload(text.clone(), &[2, 77, 80]).unwrap();
+        let cpu_in = cpu.upload(uin.clone(), &[2, lh, lw, 4]).unwrap();
+        let cpu_out = cpu.download(
+            &cpu_unet
+                .forward(
+                    &cpu_in,
+                    t0,
+                    &Cond { encoder: &cpu_enc, pooled: Some(&pooled), time_ids: Some(&time_ids) },
+                    1,
+                )
+                .unwrap(),
+        );
+        for (precision, limit) in [("f32", 1e-5), ("f16", 7e-3)] {
+            let Some(mut mdev) = open_metal(precision, true) else { return };
+            let g = mdev.dev.main();
+            let mut gpu_unet = UNet::new(g, &dir).unwrap();
+            assert!(gpu_unet.text_time);
+            let gpu_enc = g.upload(text.clone(), &[2, 77, 80]).unwrap();
+            let gpu_in = g.upload(uin.clone(), &[2, lh, lw, 4]).unwrap();
+            let gpu_out = g.download(
+                &gpu_unet
+                    .forward(
+                        &gpu_in,
+                        t0,
+                        &Cond { encoder: &gpu_enc, pooled: Some(&pooled), time_ids: Some(&time_ids) },
+                        1,
+                    )
+                    .unwrap(),
+            );
+            report(&format!("metal sdxl unet {precision} vs cpu"), &gpu_out, &cpu_out, limit);
+            report(&format!("metal sdxl unet {precision} vs ref"), &gpu_out, &want, limit);
+            mdev.dev.close();
+        }
+    } else {
+        eprintln!("skipped Metal SDXL UNet: tiny-sdxl/unet is missing");
+    }
+}
+
+/// Configuration switches (flash off, simple group norm, profiling) plus the F16 weight fast path and clear errors
+/// for invalid shapes.
+#[test]
+fn metal_config_weights_and_errors() {
+    use jllm_formats::halves::f32_to_f16;
+
+    fn f16_tensor(data: &[f32], shape: &[usize]) -> StTensor {
+        let mut bytes = Vec::with_capacity(data.len() * 2);
+        for &v in data {
+            bytes.extend_from_slice(&f32_to_f16(v).to_le_bytes());
+        }
+        StTensor::new(
+            "f16",
+            DType::F16,
+            shape.iter().map(|&d| d as i64).collect(),
+            Bytes::from_vec(bytes),
+        )
+    }
+
+    // CPU device selection checks
+    let cpu_dev = Devices::open(Some("cpu"), Some("f32"), false).unwrap();
+    assert_eq!(cpu_dev.description(), "cpu float32");
+    assert_eq!(cpu_dev.memory_bytes(), 0);
+
+    // F16 weights (the raw-half linear fast path and conv transpose) on both storage types
+    for (precision, rel_tol) in [("f32", 3e-5), ("f16", 1.5e-2)] {
+        let Some(mut mdev) = open_metal(precision, false) else { return };
+        let g = mdev.dev.main();
+        let cpu = CpuOps::with_threads(2);
+        // linear F16 weight
+        let (m, k, n) = (3usize, 8usize, 5usize);
+        let xin = rng_noise(301, m * k, 1.0);
+        let win = rng_noise(302, n * k, 0.4);
+        let run = |ops: &dyn Ops| -> Vec<f32> {
+            let x = ops.upload(xin.clone(), &[m, k]).unwrap();
+            let w = ops.weight(&f16_tensor(&win, &[n, k]), Kind::Linear).unwrap();
+            ops.download(&ops.linear(&x, &w, None, None, Act::None).unwrap())
+        };
+        check_ops_parity(&format!("f16 linear weight [{precision}]"), &run(&cpu), &run(g), rel_tol);
+        // conv F16 weight
+        let (b, h, wd, ci, co) = (1usize, 5usize, 6usize, 8usize, 4usize);
+        let xin = rng_noise(303, b * h * wd * ci, 1.0);
+        let win = rng_noise(304, co * ci * 9, 0.3);
+        let run = |ops: &dyn Ops| -> Vec<f32> {
+            let x = ops.upload(xin.clone(), &[b, h, wd, ci]).unwrap();
+            let w = ops.weight(&f16_tensor(&win, &[co, ci, 3, 3]), Kind::Conv).unwrap();
+            ops.download(&ops.conv2d(&x, &w, None, 1, 1, 1, 1, 1, None, None).unwrap())
+        };
+        check_ops_parity(&format!("f16 conv weight [{precision}]"), &run(&cpu), &run(g), rel_tol);
+        // vector weight from an F16 tensor is still stored as float32
+        let rows = 6usize;
+        let ch = 4usize;
+        let period = 2usize;
+        let xin = rng_noise(305, rows * ch, 1.0);
+        let tab = rng_noise(306, period * ch, 1.0);
+        let run = |ops: &dyn Ops| -> Vec<f32> {
+            let x = ops.upload(xin.clone(), &[rows, ch]).unwrap();
+            let t = ops.weight(&f16_tensor(&tab, &[period, ch]), Kind::Vector).unwrap();
+            ops.download(&ops.add_rows(&x, &t, period).unwrap())
+        };
+        check_ops_parity(&format!("f16 vector weight [{precision}]"), &run(&cpu), &run(g), rel_tol);
+
+        // invalid inputs return errors, never panic or launch an out-of-bounds kernel
+        let x = g.upload(vec![0.0; 2 * 3], &[2, 3]).unwrap();
+        let w42 = g.matrix(vec![0.0; 4 * 2], Kind::Linear, &[4, 2]).unwrap();
+        assert!(g.linear(&x, &w42, None, None, Act::None).is_err(), "linear width mismatch");
+        let wc = g.matrix(vec![0.0; 4 * 3 * 9], Kind::Conv, &[4, 3, 3, 3]).unwrap();
+        assert!(
+            g.conv2d(&x, &wc, None, 0, 1, 1, 1, 1, None, None).is_err(),
+            "conv stride 0"
+        );
+        let xa = g.upload(vec![0.0; 4], &[2, 2]).unwrap();
+        let xb = g.upload(vec![0.0; 6], &[2, 3]).unwrap();
+        assert!(g.add(&xa, &xb).is_err(), "add shape mismatch");
+        let g1 = g.weight(&st_tensor(&[1.0, 1.0], &[2]), Kind::Vector).unwrap();
+        assert!(
+            g.layer_norm(&x, Some(&g1), None, 1e-5).is_err(),
+            "layerNorm needs both gamma and beta"
+        );
+        let g2 = g.weight(&st_tensor(&[1.0, 1.0, 1.0], &[3]), Kind::Vector).unwrap();
+        let tp = g.upload(vec![0.0; 4], &[2, 2]).unwrap();
+        assert!(
+            g.modulate(&x, &tp, &g2, &[2, 0, 0, 0, 0], 2).is_err(),
+            "modulate needs 5 spec entries and a fitting table"
+        );
+        let rows = g.rows(&x, 2, 1).err();
+        assert!(rows.is_some(), "rows past the first dimension are rejected");
+        let x1d_a = g.upload(vec![0.0; 2], &[2]).unwrap();
+        let x1d_b = g.upload(vec![0.0; 3], &[3]).unwrap();
+        assert!(g.stack(&x1d_a, &x1d_b).is_err(), "stack needs at least two dimensions");
+        mdev.dev.close();
+    }
+
+    // flash = false forces the scores + softmax path; simple_norm = true forces one threadgroup per group; profile
+    // reports per-kernel times and resets.
+    let cfg = MetalOpsConfig {
+        flash: false,
+        profile: true,
+        simple_norm: true,
+        defines: String::new(),
+    };
+    let Some(mut mdev) = open_metal_with("f32", false, cfg) else { return };
+    assert!(mdev.dev.profile_enabled());
+    let g = mdev.dev.main();
+    let cpu = CpuOps::with_threads(2);
+    let (b, hs, hd, lq, lk) = (1usize, 2usize, 16usize, 5usize, 7usize);
+    let dm = hs * hd;
+    let qin = rng_noise(310, b * lq * dm, 1.0);
+    let kin = rng_noise(311, b * lk * dm, 1.0);
+    let vin = rng_noise(312, b * lk * dm, 1.0);
+    let run = |ops: &dyn Ops| -> Vec<f32> {
+        let q = ops.upload(qin.clone(), &[b, lq, dm]).unwrap();
+        let k = ops.upload(kin.clone(), &[b, lk, dm]).unwrap();
+        let v = ops.upload(vin.clone(), &[b, lk, dm]).unwrap();
+        ops.download(&ops.attention(&q, &k, &v, hs, true).unwrap())
+    };
+    check_ops_parity("attention flash=false", &run(&cpu), &run(g), 3e-5);
+    let rep = mdev.dev.profile_report();
+    eprintln!("profile report:\n{rep}");
+    assert!(rep.contains("df_softmax"), "profile report has the naive attention kernels: {rep}");
+    assert!(rep.contains("calls"), "profile report format");
+    mdev.dev.reset_profile();
+    assert_eq!(mdev.dev.profile_report(), "");
+    let (ch, rows) = (32usize, 4usize);
+    let xin = rng_noise(313, rows * ch, 1.0);
+    let gam = rng_noise(314, ch, 0.5);
+    let bet = rng_noise(315, ch, 0.5);
+    let run = |ops: &dyn Ops| -> Vec<f32> {
+        let x = ops.upload(xin.clone(), &[rows, ch]).unwrap();
+        let g = ops.weight(&st_tensor(&gam, &[ch]), Kind::Vector).unwrap();
+        let b = ops.weight(&st_tensor(&bet, &[ch]), Kind::Vector).unwrap();
+        ops.download(&ops.group_norm(&x, &g, &b, 4, 1e-5, true).unwrap())
+    };
+    check_ops_parity("groupnorm simpleNorm", &run(&cpu), &run(g), 3e-5);
+    assert!(mdev.dev.memory_bytes() > 0);
+    mdev.dev.close();
 }

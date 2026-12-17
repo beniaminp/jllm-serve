@@ -7,46 +7,95 @@
 //! the value drops when the network is done with it. The trait keeps the Java method set; `CpuOps` is the float32
 //! reference implementation.
 
+use std::fmt;
 use std::sync::Arc;
 
 use jllm_base::{Error, Result};
 
-/// A tensor of the diffusion stack (Java `Tn`): shape and row-major float32 data. Clones share the storage (the
-/// Java code shares the tensor object too; `free` becomes dropping the last handle).
-#[derive(Clone, Debug, PartialEq)]
+use super::metal_ops::MetalStorage;
+
+/// Where a tensor's values live: host memory (the CPU ops) or a Metal buffer (the GPU ops).
+#[derive(Clone)]
+enum TensorStorage {
+    Host(Arc<Vec<f32>>),
+    Metal(Arc<MetalStorage>),
+}
+
+/// A tensor of the diffusion stack (Java `Tn`): shape and row-major float32 data, or a Metal buffer when it was
+/// made by [`crate::diffusion::MetalOps`]. Clones share the storage (the Java code shares the tensor object too;
+/// `free` becomes dropping the last handle).
+#[derive(Clone)]
 pub struct Tensor {
     shape: Vec<usize>,
-    data: Arc<Vec<f32>>,
+    storage: TensorStorage,
+}
+
+impl fmt::Debug for Tensor {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match &self.storage {
+            TensorStorage::Host(d) => write!(f, "Tensor{:?}(host {} values)", self.shape, d.len()),
+            TensorStorage::Metal(m) => write!(f, "Tensor{:?}(metal {} bytes)", self.shape, m.bytes()),
+        }
+    }
+}
+
+impl PartialEq for Tensor {
+    fn eq(&self, other: &Self) -> bool {
+        if self.shape != other.shape {
+            return false;
+        }
+        match (&self.storage, &other.storage) {
+            (TensorStorage::Host(a), TensorStorage::Host(b)) => a == b,
+            (TensorStorage::Metal(a), TensorStorage::Metal(b)) => Arc::ptr_eq(a, b),
+            _ => false,
+        }
+    }
+}
+
+fn shape_numel(shape: &[usize]) -> Result<usize> {
+    shape
+        .iter()
+        .try_fold(1usize, |n, &d| n.checked_mul(d))
+        .ok_or_else(|| Error::invalid(format!("tensor shape overflows: {shape:?}")))
 }
 
 impl Tensor {
     /// A tensor from shape and data, checking that the element counts agree.
     pub fn new(shape: impl Into<Vec<usize>>, data: Vec<f32>) -> Result<Tensor> {
         let shape = shape.into();
-        let n = shape
-            .iter()
-            .try_fold(1usize, |n, &d| n.checked_mul(d))
-            .ok_or_else(|| Error::invalid(format!("tensor shape overflows: {shape:?}")))?;
+        let n = shape_numel(&shape)?;
         if n != data.len() {
             return Err(Error::invalid(format!(
                 "tensor shape {shape:?} has {n} elements, got {}",
                 data.len()
             )));
         }
-        Ok(Tensor { shape, data: Arc::new(data) })
+        Ok(Tensor { shape, storage: TensorStorage::Host(Arc::new(data)) })
     }
 
     /// A zero-filled tensor of the given shape (`CpuOps.create`).
     pub fn zeros(shape: impl Into<Vec<usize>>) -> Result<Tensor> {
         let shape = shape.into();
-        let n = shape
-            .iter()
-            .try_fold(1usize, |n, &d| n.checked_mul(d))
-            .ok_or_else(|| Error::invalid(format!("tensor shape overflows: {shape:?}")))?;
+        let n = shape_numel(&shape)?;
         if n > i32::MAX as usize - 16 {
             return Err(Error::invalid(format!("tensor too large: {shape:?}")));
         }
-        Ok(Tensor { shape, data: Arc::new(vec![0.0; n]) })
+        Ok(Tensor { shape, storage: TensorStorage::Host(Arc::new(vec![0.0; n])) })
+    }
+
+    /// A tensor backed by a Metal buffer (used by `MetalOps`).
+    pub(crate) fn metal(shape: impl Into<Vec<usize>>, storage: MetalStorage) -> Result<Tensor> {
+        let shape = shape.into();
+        shape_numel(&shape)?;
+        Ok(Tensor { shape, storage: TensorStorage::Metal(Arc::new(storage)) })
+    }
+
+    /// The Metal storage, or `None` for a host tensor.
+    pub(crate) fn metal_storage(&self) -> Option<&Arc<MetalStorage>> {
+        match &self.storage {
+            TensorStorage::Metal(m) => Some(m),
+            TensorStorage::Host(_) => None,
+        }
     }
 
     pub fn shape(&self) -> &[usize] {
@@ -54,16 +103,33 @@ impl Tensor {
     }
 
     pub fn data(&self) -> &[f32] {
-        &self.data
+        match &self.storage {
+            TensorStorage::Host(d) => d,
+            TensorStorage::Metal(_) => panic!(
+                "tensor {:?} lives on the Metal device; read it through Ops::download",
+                self.shape
+            ),
+        }
     }
 
     pub fn data_mut(&mut self) -> &mut [f32] {
-        let v: &mut Vec<f32> = Arc::make_mut(&mut self.data);
-        v.as_mut_slice()
+        match &mut self.storage {
+            TensorStorage::Host(d) => Arc::make_mut(d).as_mut_slice(),
+            TensorStorage::Metal(_) => panic!(
+                "tensor {:?} lives on the Metal device; read it through Ops::download",
+                self.shape
+            ),
+        }
     }
 
     pub fn into_data(self) -> Vec<f32> {
-        Arc::try_unwrap(self.data).unwrap_or_else(|a| (*a).clone())
+        match self.storage {
+            TensorStorage::Host(d) => Arc::try_unwrap(d).unwrap_or_else(|a| (*a).clone()),
+            TensorStorage::Metal(_) => panic!(
+                "tensor {:?} lives on the Metal device; read it through Ops::download",
+                self.shape
+            ),
+        }
     }
 
     pub fn rank(&self) -> usize {

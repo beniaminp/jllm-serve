@@ -1,9 +1,10 @@
-//! Diffusion stack (work packages D1-D3 of docs/30 §30.9.4): the float32 operations, the CLIP / UMT5 text
-//! encoders and tokenizers, the schedulers, the UNet and the VAE.
+//! Diffusion stack (work packages D1-D3 and D7 of docs/30 §30.9.4): the float32 operations, the CLIP / UMT5 text
+//! encoders and tokenizers, the schedulers, the UNet and the VAE, and the Metal / float16 device (`MetalOps`,
+//! `Devices`).
 //!
-//! Port of the Java package `org.robomiri.jllm.diffusion`: `Ops`, `CpuOps`, `Tn`, `Rng`, `Scheduler`, `ClipTokenizer`,
-//! `UnigramTokenizer`, `ClipText`, `Umt5Encoder`, `UNet`, `Vae`, `Checkpoint`, `Loader` (the last two are internal
-//! helpers the networks share). The image pipeline and the Metal device are later packages (D4, D7).
+//! Port of the Java package `org.robomiri.jllm.diffusion`: `Ops`, `CpuOps`, `MetalOps`, `Devices`, `Tn`, `Rng`,
+//! `Scheduler`, `ClipTokenizer`, `UnigramTokenizer`, `ClipText`, `Umt5Encoder`, `UNet`, `Vae`, `Checkpoint`, `Loader`
+//! (the last two are internal helpers the networks share). The image pipeline is a later package (D4).
 
 #![forbid(unsafe_code)]
 // The ports keep the Java loops (`for i in 0..n`) and the Java float literals so each line can be compared with its
@@ -14,6 +15,8 @@ pub mod checkpoint;
 pub mod clip_text;
 pub mod clip_tokenizer;
 pub mod cpu_ops;
+pub mod devices;
+pub mod metal_ops;
 pub mod ops;
 pub mod rng;
 pub mod scheduler;
@@ -26,6 +29,8 @@ pub use checkpoint::{Checkpoint, Loader};
 pub use clip_text::ClipText;
 pub use clip_tokenizer::ClipTokenizer;
 pub use cpu_ops::CpuOps;
+pub use devices::Devices;
+pub use metal_ops::{MetalOps, MetalOpsConfig};
 pub use ops::{Act, Kind, Ops, Tensor};
 pub use rng::Rng;
 pub use scheduler::{Kind as SchedulerKind, Scheduler};
