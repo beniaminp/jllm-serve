@@ -23,20 +23,21 @@ impl ParamKind for f32 {
 
 /// A kernel parameter struct: plain 4-byte fields, written to the dispatch as its bytes.
 pub trait KernelParam: Copy {
-    /// Which shader struct this is.
-    const LAYOUT: KernelParams;
     /// The field names in declaration order (snake_case of the shader's camelCase names).
     const FIELDS: &'static [&'static str];
     /// One char per field: `i` or `f`.
     fn kinds() -> String;
-    /// The struct bytes, `LAYOUT.bytes()` of them.
+    /// The struct bytes, `size_of::<Self>()` of them.
     fn as_bytes(&self) -> &[u8] {
         // SAFETY: repr(C) struct of 4-byte i32 / f32 fields, no padding (asserted at compile time per struct).
         unsafe { std::slice::from_raw_parts(self as *const Self as *const u8, size_of::<Self>()) }
     }
     /// Index of the field `name` (a decode-step variable patches fields by index).
     fn field(name: &str) -> usize {
-        Self::FIELDS.iter().position(|f| *f == name).unwrap_or_else(|| panic!("{}: no field {name}", Self::LAYOUT.struct_name()))
+        Self::FIELDS
+            .iter()
+            .position(|f| *f == name)
+            .unwrap_or_else(|| panic!("{}: no field {name}", std::any::type_name::<Self>()))
     }
 }
 
@@ -81,7 +82,30 @@ macro_rules! kernel_params {
             const _: () = assert!(size_of::<$sname>() <= 64, "parameter struct does not fit a JMCmd");
 
             impl KernelParam for $sname {
-                const LAYOUT: KernelParams = KernelParams::$variant;
+                const FIELDS: &'static [&'static str] = &[$(stringify!($field)),*];
+                fn kinds() -> String {
+                    [$(<$ty as ParamKind>::CHAR),*].iter().collect()
+                }
+            }
+        )*
+    };
+}
+
+/// Parameter structs that are not part of `KernelParams` (the `kernels.metal` list checked by `tests/params.rs`):
+/// the parameter layouts of `vision.metal` (work package V4, `ClipMetal`). Same 4-byte fields and compile-time size
+/// assertions; the vision writer tests and the emulator runs exercise them.
+macro_rules! standalone_kernel_params {
+    ($( $sname:ident { $($field:ident : $ty:ident),* $(,)? } )*) => {
+        $(
+            #[repr(C)]
+            #[derive(Clone, Copy, Debug, Default, PartialEq)]
+            pub struct $sname { $(pub $field: $ty),* }
+
+            const _: () = assert!(size_of::<$sname>() == 4 * [$(stringify!($field)),*].len(),
+                "parameter struct has padding or a field that is not 4 bytes");
+            const _: () = assert!(size_of::<$sname>() <= 64, "parameter struct does not fit a JMCmd");
+
+            impl KernelParam for $sname {
                 const FIELDS: &'static [&'static str] = &[$(stringify!($field)),*];
                 fn kinds() -> String {
                     [$(<$ty as ParamKind>::CHAR),*].iter().collect()
@@ -135,4 +159,13 @@ kernel_params! {
     M2ScanParams / M2Scan { heads: i32, head_dim: i32, groups: i32, state: i32, ntok: i32, proj_stride: i32, dt_off: i32, conv_dim: i32, d_inner: i32, dt_min: f32, dt_max: f32 }
     M2NormParams / M2Norm { d_inner: i32, group_size: i32, ntok: i32, proj_stride: i32, eps: f32 }
     Rms3Params / Rms3 { rank: i32, state: i32, stride: i32, ntok: i32, eps: f32 }
+}
+
+standalone_kernel_params! {
+    VitGemmParams { m: i32, n: i32, k: i32, ldx: i32, ldo: i32, act: i32, accumulate: i32, has_bias: i32 }
+    VitNormParams { cols: i32, rms: i32, has_w: i32, has_b: i32, eps: f32, ldx: i32, ldo: i32 }
+    VitAttnParams { t: i32, heads: i32, dh: i32, scale: f32 }
+    VitRopeParams { t: i32, heads: i32, dh: i32 }
+    VitElemParams { n: i32, act: i32 }
+    VitGatherParams { rows: i32, width: i32, group: i32 }
 }

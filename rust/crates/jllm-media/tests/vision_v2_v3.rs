@@ -10,6 +10,7 @@ use jllm_cpu::ThreadPool;
 use jllm_engine::engine::{Decoding, Engine, MediaVision};
 use jllm_engine::sampling::SamplingParams;
 use jllm_media::vision::clip_cpu::ClipCpu;
+use jllm_media::vision::clip_metal::{self, ClipMetal};
 use jllm_media::vision::clip_model::{ClipModel, Projector};
 use jllm_media::vision::media_chat::{self, MARK};
 use jllm_media::vision::mmproj;
@@ -386,8 +387,21 @@ fn vision_context_errors_are_clear() {
     let arch = gm.architecture().clone();
     let tok = Arc::new(gm.tokenizer().unwrap());
     let proj = tiny_dir().join("mmproj-tiny-vl.gguf");
-    let metal = err_msg(VisionContext::open(&proj, tok.clone(), &arch, Options::new("metal", 2, Limits::NONE, 16)));
-    assert_eq!(metal, "vision.backend=metal, but the Metal library is not available");
+    let gpu = ClipMetal::available(&clip_metal::open_options(None));
+    let no_metal = std::env::var("JLLM_VISION_NO_METAL").map(|v| v == "true").unwrap_or(false);
+    if gpu && !no_metal {
+        let metal = VisionContext::open(&proj, tok.clone(), &arch, Options::new("metal", 2, Limits::NONE, 16)).unwrap();
+        assert!(metal.encoder_name().starts_with("metal ("), "metal backend: {}", metal.encoder_name());
+        let auto = VisionContext::open(&proj, tok.clone(), &arch, Options::new("auto", 2, Limits::NONE, 16)).unwrap();
+        assert!(auto.encoder_name().starts_with("metal ("), "auto backend takes the GPU: {}", auto.encoder_name());
+    } else {
+        let metal = err_msg(VisionContext::open(&proj, tok.clone(), &arch, Options::new("metal", 2, Limits::NONE, 16)));
+        assert_eq!(metal, "vision.backend=metal, but the Metal library is not available");
+        let auto = VisionContext::open(&proj, tok.clone(), &arch, Options::new("auto", 2, Limits::NONE, 16)).unwrap();
+        assert_eq!(auto.encoder_name(), "cpu (2 threads)", "auto backend falls back to the CPU");
+    }
+    let other = VisionContext::open(&proj, tok.clone(), &arch, Options::new("not-a-device", 2, Limits::NONE, 16)).unwrap();
+    assert_eq!(other.encoder_name(), "cpu (2 threads)", "an unknown backend uses the CPU");
     let mut wrong = arch.clone();
     if let Architecture::Decoder(d) = &mut wrong {
         d.core.dim = 64;

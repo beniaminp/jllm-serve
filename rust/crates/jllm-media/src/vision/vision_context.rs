@@ -7,11 +7,14 @@
 //! bounded by `vision.cache-mb`.
 //!
 //! Java is `synchronized` on `build`: here a `Mutex` around the cache and the last-encode counters serializes builds
-//! the same way. `ClipMetal` is WP V4: `backend=auto` uses the CPU and `backend=metal` fails with the Java message.
+//! the same way. The encoder is chosen as `VisionEncoders.create` does: `metal` forces the GPU and fails when it is
+//! unavailable, `auto` takes the GPU when it can and falls back to the CPU (printing a note on a failure), and any
+//! other value uses the CPU.
 #![forbid(unsafe_code)]
 
-use super::clip_model::ClipModel;
 use super::clip_cpu::ClipCpu;
+use super::clip_metal::{self, ClipMetal};
+use super::clip_model::ClipModel;
 use super::mmproj;
 use super::preprocess::{self, Limits, Pixels, Prepared, Projector};
 use super::rgb::Rgb;
@@ -52,7 +55,7 @@ pub struct Options {
     pub limits: Limits,
     /// Megabytes of encoded pictures to keep.
     pub cache_mb: usize,
-    /// Explicit path of `libjllm_metal` (the Metal encoder is WP V4).
+    /// Explicit path of `libjllm_metal` (`VisionContext.Options.metalLib`).
     pub metal_lib: Option<String>,
 }
 
@@ -132,20 +135,7 @@ impl VisionContext {
     /// fit the text model (`IOException` in Java; the same messages).
     pub fn open(mmproj: &Path, tok: Arc<Tokenizer>, arch: &Architecture, opts: Options) -> Result<VisionContext> {
         let clip = Arc::new(ClipModel::open(mmproj)?);
-        let b = if opts.backend.is_empty() { "cpu" } else { opts.backend.as_str() };
-        let encoder: Box<dyn VisionEncoder> = match b {
-            "metal" => {
-                return Err(io_err("vision.backend=metal, but the Metal library is not available"));
-            }
-            _ => {
-                let threads = if opts.threads > 0 {
-                    opts.threads
-                } else {
-                    std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1)
-                };
-                Box::new(ClipCpu::new(clip.clone(), threads)?)
-            }
-        };
+        let encoder = create_encoder(clip.clone(), &opts)?;
         match VisionContext::new(clip, encoder, tok, arch, opts) {
             Ok(v) => Ok(v),
             Err(Error::InvalidArgument(m)) => Err(io_err(m)),
@@ -481,6 +471,42 @@ impl VisionContext {
         let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
         st.cache.clear();
         st.cache_bytes = 0;
+    }
+}
+
+/// `VisionEncoders.create`: `metal` runs the encoder on the GPU and fails if there is none; `auto` takes the GPU
+/// when it can and falls back to the CPU (also when creating the GPU encoder fails, printing Java's note); `cpu` (or
+/// anything else) never uses the GPU.
+fn create_encoder(clip: Arc<ClipModel>, opts: &Options) -> Result<Box<dyn VisionEncoder>> {
+    let b = if opts.backend.is_empty() { "cpu" } else { opts.backend.as_str() };
+    if b == "metal" || b == "auto" {
+        let metal_opts = clip_metal::open_options(opts.metal_lib.as_deref());
+        let no_metal = std::env::var("JLLM_VISION_NO_METAL").map(|v| v == "true").unwrap_or(false);
+        let gpu = ClipMetal::available(&metal_opts);
+        if gpu && !no_metal {
+            match ClipMetal::new(clip.clone(), &metal_opts) {
+                Ok(enc) => return Ok(Box::new(enc)),
+                Err(e) if b == "metal" => {
+                    return Err(match e {
+                        Error::InvalidArgument(m) => io_err(m),
+                        other => other,
+                    });
+                }
+                Err(e) => eprintln!("note: the vision encoder cannot use the GPU ({e}), using the CPU"),
+            }
+        } else if b == "metal" {
+            return Err(io_err("vision.backend=metal, but the Metal library is not available"));
+        }
+    }
+    let threads = if opts.threads > 0 {
+        opts.threads
+    } else {
+        std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1)
+    };
+    match ClipCpu::new(clip, threads) {
+        Ok(cpu) => Ok(Box::new(cpu)),
+        Err(Error::InvalidArgument(m)) => Err(io_err(m)),
+        Err(e) => Err(e),
     }
 }
 

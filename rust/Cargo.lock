@@ -721,6 +721,7 @@ dependencies = [
  "jllm-cpu",
  "jllm-engine",
  "jllm-formats",
+ "jllm-metal",
  "jllm-model",
  "jllm-tokenizer",
  "png",

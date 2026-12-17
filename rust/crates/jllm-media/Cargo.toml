@@ -17,6 +17,8 @@ jllm-tokenizer.workspace = true
 # V2/V3: VisionContext reads the text model's architecture and rope sections, builds MediaPrompt for the engine
 jllm-model.workspace = true
 jllm-engine.workspace = true
+# V4: the Metal device layer (X1), vision.metal parameter structs and kernel writers (X2)
+jllm-metal.workspace = true
 # A3: zlib's deflate for the compression ratio of a segment (Java's Deflater): zlib-rs is zlib's output, bit for bit
 flate2 = { version = "1.1", default-features = false, features = ["zlib-rs"] }
 

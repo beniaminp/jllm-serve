@@ -5,7 +5,8 @@ This chapter covers work packages **V2** (`ClipModel`, `Mat`, `Mmproj`, `VMath`,
 [docs/30 §30.9.4](../../docs/30-rust-rewrite.md#3094-work-packages). The picture front end (`ImageDecoder`, `Resize`,
 `Preprocess`, `ImageParts`, `ImageFetcher`, `Rgb`) is V1 and is described in
 [12-media-front-ends.md](12-media-front-ends.md); the Java side of all of this is
-[docs/20](../../docs/20-vision.md). The Metal encoder (`ClipMetal`) is V4 and is not here.
+[docs/20](../../docs/20-vision.md). The Metal encoder (`ClipMetal`) is V4 and is described in
+[28-vision-metal.md](28-vision-metal.md).
 
 Contents: [24.1 In plain words](#241-in-plain-words) · [24.2 The projector file and its tensors](#242-the-projector-file-and-its-tensors) ·
 [24.3 The float kernels](#243-the-float-kernels) · [24.4 The CPU encoder](#244-the-cpu-encoder) ·
@@ -202,8 +203,11 @@ the Java wording. There is no placeholder output for an unsupported architecture
 `Architecture`. `Options { backend, threads, limits, cache_mb, metal_lib }` (defaults: `cpu`, 0 = all cores,
 `Limits::NONE`, 256 MB). Backend selection:
 
-* `cpu`, `auto` (empty too): `ClipCpu` with `opts.threads > 0 ? threads : available_parallelism()`;
-* `metal`: error `vision.backend=metal, but the Metal library is not available` (the GPU encoder is V4).
+* `cpu` (and empty or unknown): `ClipCpu` with `opts.threads > 0 ? threads : available_parallelism()`;
+* `metal` or `auto`: `create_encoder` checks `ClipMetal::available` (with `JLLM_METAL_EMULATOR` / `metal_lib` selection
+  of [28-vision-metal.md](28-vision-metal.md)). If available and `JLLM_VISION_NO_METAL` is not `true`, it tries
+  `ClipMetal`; `auto` prints Java's note and falls back to `ClipCpu` on failure. If unavailable (`metal` only, or
+  `noMetal` disabled it) the error is `vision.backend=metal, but the Metal library is not available`.
 
 Construction reads the text model's rotary sections: for `Architecture::Decoder` the first `rope_tables` entry, for
 `Architecture::Qwen3Next` its `rope`; `mrope = table.mrope`, `mrope_interleaved = table.mrope_interleaved`. A
@@ -345,7 +349,7 @@ within 1·10⁻⁵ absolute for norms/activations/rope/gemm and 1·10⁻⁴ for 
 | `VMath` | `vmath::{pad, tile, gemm, layer_norm, rms_norm, gelu_tanh, gelu_quick, silu, erf, activate, gated, add_to, attention, rope2d}`, `WeightRows` | `gemm` via `jllm_cpu::dense::matmul_f32`; tiles via `jllm_cpu::vector` |
 | `ClipCpu` | `clip_cpu::ClipCpu` | implements `VisionEncoder` |
 | `VisionEncoder` + `Encoded` | `vision_encoder::{VisionEncoder, Encoded}` | trait is `Send + Sync` |
-| `VisionEncoders` | in `vision_context::VisionContext::open` | `cpu`/`auto` → CPU, `metal` → clear error (V4) |
+| `VisionEncoders` | `vision_context::create_encoder` + `clip_metal::ClipMetal` | `cpu` → CPU; `metal` → GPU or exact error; `auto` → GPU if available, CPU fallback; V4, see [28](28-vision-metal.md) |
 | `VisionContext` (+ `Options`, `Part`, `Ids`, `Chunk`, `Encoded`) | `vision_context::{VisionContext, Options}` | implements `jllm_engine::engine::MediaVision` |
 | `MediaChat.render` | `media_chat::render` | `MARK`, `strip_marks` stayed from V1 |
 | `Engine.setVision / vision` | `Engine::set_vision / vision` + `MediaVision`, `VisionImage` | trait object avoids a crate cycle |
@@ -362,7 +366,7 @@ within 1·10⁻⁵ absolute for norms/activations/rope/gemm and 1·10⁻⁴ for 
 | `ClipModel.open`/`VisionContext.open` throw `IOException` for validation errors | `ClipModel` metadata errors are `Error::Io`, `VisionContext::open` maps `InvalidArgument` from construction to `Error::Io`; `ClipCpu::encode` / `VisionContext::build` return `InvalidArgument` / `Io` errors | same message texts, Rust error values; the CLI prints the same sentence. |
 | `VisionContext` `synchronized` on `build`; `LinkedHashMap(..., true)` LRU | `Mutex<State>` held for the build; `VecDeque` MRU at the back | same serialisation and eviction order; simpler than a map for a handful of pictures. |
 | JVM properties `jllm.vision.causal`, `jllm.vision.dump`, `jllm.vision.inject` | `JLLM_VISION_CAUSAL=true`; dump/inject not ported | Rust uses environment variables; dump/inject are debugging aids, not behaviour. |
-| `VisionEncoders.create`: `auto` tries `ClipMetal` when available, prints a note on failure | `auto` always `ClipCpu`; `metal` errors `vision.backend=metal, but the Metal library is not available` | `ClipMetal` is V4; there is no GPU encoder in this tree to try. |
+| `VisionEncoders.create`: `auto` tries `ClipMetal` when available, prints a note on failure | `create_encoder`: `metal` opens `ClipMetal`, `auto` tries it and prints the Java note then falls back to `ClipCpu`; `JLLM_VISION_NO_METAL=true` disables the GPU | V4; details in [28-vision-metal.md](28-vision-metal.md). |
 | `VisionContext.close()` closes encoder and clip model | `VisionContext::close` clears the cache; `Drop` frees the encoder/`Arc<ClipModel>` when the last owner drops | Rust ownership; `Engine::set_vision(..., owns=true)` calls `close()` on its context, and other `Arc` holders remain valid. |
 | `MediaPrompt.Span` holds the encoder's `float[]` | `Span` owns a cloned `Vec<f32>` (and deepstack clones) | `jllm_engine::Span` is a plain data record; the cache still keeps the encoder output. |
 | `ByteBuffer` dump of embeddings in tests | fixtures `.f32` little-endian written by the Java harness | same bytes, no Java dependencies. |
@@ -393,7 +397,7 @@ What the tests assert:
 | `clip_cpu_tiny_qwen25vl_like_vision_test` | projector hyper-parameters (2 layers, merge 2, window pattern 2), preprocess 32×24, 12 tokens 4×3, 1536 floats, Java diff 2.936·10⁻⁶, repeat diff 0, non-degenerate |
 | `clip_cpu_tiny_qwen3vl_deepstack_like_vision_test` | deepstack only on block 0; 12 tokens; embd diff 3.576·10⁻⁶, deepstack diff 4.768·10⁻⁶; non-degenerate scale |
 | `vision_context_tiny_qwen25vl_equals_java` | tokens, identity virtual ids, span start/length/hash/embd length, M-RoPE `t/h/w/e/sections/interleaved/tailShift`, `nonCausal`, `describe`, cache hit (`lastEncodedImages` 1 then 0), placeholder framing, wrong picture counts |
-| `vision_context_errors_are_clear` | `metal` backend, wrong embedding width, missing rotary sections with the Java messages |
+| `vision_context_errors_are_clear` | `metal` backend error when unavailable (or succeeds and `auto` takes the GPU when available), wrong embedding width, missing rotary sections with the Java messages |
 | `vision_context_qwen3vl_interleaved_and_deepstack_equals_java` | tokens/identity/span hash, deepstack count and length, interleaved `e` zero in the picture and text position outside, sections `[6,5,5]` |
 | `media_chat_and_engine_tiny_qwen25vl_end_to_end` | `MediaChat.render` == direct `VisionContext.build` over `render_chat` + `prepare_prompt`; framing/pad/virtual ids; M-RoPE grid and `tailShift`; no projector / wrong mark-count errors; mock backend receives the span's embeddings, the rope table, deterministic 8 tokens, second request `cached_tokens = len - 1`, other picture `cached_tokens = span.start`, different first-token logprob; text after the request equals a fresh engine and rope rows restored (`set_rope_positions(..., None)`) |
 | `media_chat_and_engine_qwen3vl_deepstack_end_to_end` | span hash matches Java, deepstack feature passed to `forward_embeds` (first value equals span's), interleaved M-RoPE `e`, deterministic generation, cached picture |
@@ -404,8 +408,9 @@ uses the tiny text model's `Architecture::core()` (dim 128, vocab 264) and the G
 
 ## 24.10 Not done or uncertain
 
-* **`ClipMetal` and `VisionEncoders` GPU selection** are V4. `VisionContext` with `backend=metal` errors; with `auto`
-  it always uses `ClipCpu`.
+* **`ClipMetal` and `VisionEncoders` GPU selection** are V4 (done; see [28-vision-metal.md](28-vision-metal.md)).
+  `VisionContext` with `backend=metal` uses the GPU when available and otherwise fails with the Java message; `auto`
+  uses the GPU when available and falls back to `ClipCpu`.
 * **The real CPU text backend's image path**: `CpuModel` (C6a) does not implement `forward_embeds`,
   `forward_embeds_bidirectional` or `set_rope_positions`; those are C6b. The V3 engine checks therefore run on the
   existing mock backend (which supports embeds and rope), while the actual encoder and prompt/M-RoPE values are
