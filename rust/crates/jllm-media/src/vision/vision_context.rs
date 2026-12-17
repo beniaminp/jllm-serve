@@ -524,6 +524,50 @@ impl MediaVision for VisionContext {
     fn close(&self) {
         VisionContext::close(self);
     }
+
+    fn last_encode_ms(&self) -> f64 {
+        VisionContext::last_encode_ms(self)
+    }
+
+    fn last_encoded_images(&self) -> usize {
+        VisionContext::last_encoded_images(self)
+    }
+}
+
+/// The [`VisionOpener`](jllm_engine::loader::VisionOpener) registered with the loader: opens a [`VisionContext`] for a
+/// GGUF model's projector with the `vision.*` / `backend.*` settings. `jllm-media` depends on `jllm-engine`, not the
+/// other way round, so the loader asks through this hook; [`install_loader`] registers it (the CLI calls it at
+/// startup) and the console/loader tests can call it too.
+struct ContextOpener;
+
+impl jllm_engine::loader::VisionOpener for ContextOpener {
+    fn open(
+        &self,
+        mmproj: &Path,
+        tok: Arc<Tokenizer>,
+        arch: &Architecture,
+        opts: &jllm_engine::loader::VisionOptions,
+    ) -> Result<jllm_engine::loader::OpenedVision> {
+        let mut o = Options::new(
+            opts.backend.clone(),
+            usize::try_from(opts.threads.max(0)).unwrap_or(0),
+            Limits { min_tokens: opts.image_min_tokens, max_tokens: opts.image_max_tokens },
+            usize::try_from(opts.cache_mb.max(0)).unwrap_or(0),
+        );
+        o.metal_lib = opts.metal_lib.clone();
+        let vc = Arc::new(VisionContext::open(mmproj, tok, arch, o)?);
+        let description = vc.describe();
+        Ok(jllm_engine::loader::OpenedVision {
+            vision: vc as Arc<dyn MediaVision>,
+            description,
+        })
+    }
+}
+
+/// Registers the real vision projector opener with `jllm_engine::loader::{ModelLoader}`. Idempotent; call it once at
+/// process startup (the `jllm` binary does) or before loading a model with `vision.enabled=true`.
+pub fn install_loader() {
+    jllm_engine::loader::set_vision_opener(Arc::new(ContextOpener));
 }
 
 fn digest(s: &str) -> String {

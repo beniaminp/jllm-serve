@@ -272,7 +272,7 @@ so its golden is intentionally not compared).
 | Java `GgufMetalCheck` uses `MemorySegment` at offset 96 | Rust test places a slice at byte 96 inside a page-aligned `AlignedBuf` with spare pages | `Metal::wrap_range` page rounding needs the whole touched pages mapped |
 | X5 `prefillMatmuls` uses Java `Random(7)` and `key` strings | `Tuner::prefill_matmuls` uses `JavaRandom::new(7)`, probes with `n = 37` on the emulator and `n = 128` on a GPU, and the same per-shape cache keys | same decisions, quantities and logs; the emulator path reports agreement and keeps the exact f32 form because there are no GPU timings |
 | `java::Formatter` rounding issue in X5 unit test | expected value fixed to Java's `1.2e-07` (the formatter itself already matched Java) | the test had a wrong hand-written constant, not a code bug |
-| `MetalBackend.java` 3,436 lines including MLA/MoE/hybrid | `backend.rs` dense GQA decoder; MLA, MoE, per-layer head shapes return `Error::Unsupported` naming WP X3/X4 | work package X4 (MLAMetal, Hybrid/Mamba/Qwen3Next, MoeSplit) is separate; C5/C6b are parallel |
+| `MetalBackend.java` 3,436 lines including MLA/MoE/hybrid | `backend.rs` dense GQA decoder, wired by `ModelLoader.new_backend` for `backend=metal` / `auto` on macOS; MLA, MoE, per-layer head shapes and the hybrid/Mamba/Qwen3-Next backends return `Error::Unsupported` naming WP X4 | X3 is merged; X4 (MLAMetal, Hybrid/Mamba/Qwen3Next, MoeSplit) remains |
 
 **Safety.** `backend.rs`, `streamed_kv.rs`, `kv_storage.rs` and `tuner.rs` contain no `unsafe` blocks. The only `unsafe`
 is in `device.rs` (`JMCmd: Send` with a SAFETY note: the command struct is only used with the context's mutex),
@@ -336,14 +336,15 @@ formats and the mixed matmul.
 
 * **X4 families**: DeepSeek MLA (`MlaMetal`), mixture-of-experts layers and the CPU-expert split (`MoeSplit`), hybrid
   attention/SSM (`HybridMetalBackend`), Mamba (`MambaMetalBackend`) and Qwen3-Next (`Qwen3NextMetalBackend`). These
-  constructors return a clear `Unsupported` naming WP X3/X4 today; `MetalBackend` runs dense grouped-query-attention
-  decoders (Llama, Mistral, Qwen2, Qwen3, Gemma, GLM-Phi dense variants with GQA). The kernel writers for MoE
+  constructors return a clear `Unsupported` naming WP X4 today; `MetalBackend` runs dense grouped-query-attention
+  decoders (Llama, Mistral, Qwen2, Qwen3, Gemma, GLM-Phi dense variants with GQA) and is wired into `ModelLoader` for
+  `backend=metal` (and `auto` on macOS). The kernel writers for MoE
   (`moe_up`, `moe_down`, tiles) are tested by `gguf_metal_check`; the host pass that routes tokens and splits experts is
   part of X4.
 * **Sparse decode attention**: `MetalKvStorage` allocates and updates the key-summary buffers, but `gqa_run` still runs
   dense attention over the selected blocks; the block selection path (docs/27) waits for the sparse backend work.
-* **Deepstack / multimodal Metal** (`forward_embeds` with deepstack features): returns `Unsupported` until the vision
-  model's Metal path is ported (`WP X3/X4`).
+* **Deepstack / multimodal Metal** (`forward_embeds` with deepstack features): returns `Unsupported` on the Metal text
+  backend until that part of X4 is ported (the vision encoder `ClipMetal` itself is V4 and merged).
 * **q4 KV on the GPU with special attention** and **per-layer head shapes** (Gemma 4): fall back to q8 / refused as in
   Java; the q4 special kernels and per-shape plans are not written.
 * **Memory planner at runtime**: X5's planner/governor/ledger are ported and tested, but `MetalBackend` only registers

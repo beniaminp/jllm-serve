@@ -4,17 +4,17 @@
 //!
 //! Work package L1 of docs/30 §30.9.4; the chapter is `rust/docs/20-loader-and-budget.md`.
 //!
-//! What is wired here is the part the existing backends support: the dense CPU backend (`CpuModel`, `CpuOptions`
-//! with the flat KV cache), the quantized cache converter (`ModelConverter`), the GGUF loader and tokenizer, the
-//! Hub downloader and the auto context sizing (`ContextBudget`). The parts owned by packages not merged in this
-//! tree return a clear `Error::Unsupported` naming the package instead of pretending to work:
+//! What is wired here is the complete Java loader path: dense CPU models (`CpuModel`), the hybrids / Mamba /
+//! Qwen3-Next CPU backends (`CpuModel` selection, WP C7), dense Metal (`jllm_metal::MetalBackend`, WP X3), the paged /
+//! sparse / tiered KV pools (`KvPools`, `CpuModel::new_with_pool`, `MetalBackend::new_kv_pool`, WP C5/X6), the batch
+//! group for batched and mixed passes (`BatchGroup`, WP E3), speculative decoding (`Speculator`, `DraftModel`, WP E5),
+//! and the multimodal projector (`Mmproj` + the `VisionContext` opener hook over `VisionContext.open`, WP V2/V3/V4).
 //!
-//! * the Metal backend (`MetalBackend` / the hybrid and Qwen3-Next Metal backends, WP X3/X4);
-//! * the paged / tiered / sparse KV cache wiring on the CPU backend (WP C5, though `CpuKvStorage` and `KvPool`
-//!   exist in `jllm-kv` / `jllm-cpu`, `CpuModel` has no paged slot yet);
-//! * the mixed scheduler / `BatchGroup` (WP E3): `mixed` returns an error, a plain CPU load returns the backend
-//!   directly (`engine.batch-decode` has no batched pass in `CpuModel` yet);
-//! * the multimodal projector (`Mmproj` / `Scaffold` / `VisionContext`, WP V2/V3) when one is found.
+//! What still returns a clear `Error::Unsupported` naming the package instead of pretending to work:
+//!
+//! * the Metal backends of the X4 families (`Qwen3NextMetalBackend`, `HybridMetalBackend`, `MambaMetalBackend`,
+//!   `MLAMetal`, MoE host routing and per-layer head shapes): WP X4. Dense grouped-query attention `MetalBackend`
+//!   is WP X3 and wired here.
 #![forbid(unsafe_code)]
 
 use std::collections::{BTreeSet, HashMap};
@@ -27,7 +27,7 @@ use std::time::Instant;
 use jllm_base::{Error, Result, Settings, Value, json};
 use jllm_cpu::{CpuModel, CpuOptions};
 use jllm_formats::{GgufFile, QType};
-use jllm_kv::{KvDtype, KvSparse, KvTierConfig, Stream};
+use jllm_kv::{KvDtype, KvPool, KvSparse, KvTierConfig, Stream};
 use jllm_model::backend::{Backend, Model};
 use jllm_model::gguf::GgufModel;
 use jllm_model::hub::{self, GgufSelectionError, HttpStatusError, HuggingFaceHub};
@@ -38,7 +38,9 @@ use jllm_model::{Architecture, Attention, Decoder};
 use jllm_tokenizer::{ChatTemplate, GgufTokenizerError, Tokenizer};
 
 use crate::context_budget::ContextBudget;
-use crate::engine::Engine;
+use crate::engine::batch_group::{BatchGroup, MixedConfig};
+use crate::engine::MediaVision;
+use crate::engine::{Engine, SlotBackend};
 use crate::sampling::set_fast_masks;
 use crate::settings::{SettingsExt, SpeculationConfig, SpeculationMode};
 
@@ -97,8 +99,8 @@ impl Drop for Loaded {
     fn drop(&mut self) {
         if let Some(e) = self.engine.take() {
             e.close();
-            forget_paged(&self.weights);
         }
+        forget_paged(&self.weights);
     }
 }
 
@@ -120,6 +122,42 @@ pub struct VisionOptions {
     pub image_max_tokens: i32,
     pub cache_mb: i32,
     pub metal_lib: Option<String>,
+}
+
+/// An opened multimodal projector, ready for `Engine::set_vision` (Java `VisionContext.open` result).
+pub struct OpenedVision {
+    /// The projector bound to the model's tokenizer and architecture (a `VisionContext`).
+    pub vision: Arc<dyn MediaVision>,
+    /// Java's `vc.describe()` line printed as `Vision: ...`.
+    pub description: String,
+}
+
+/// How the loader opens a multimodal projector. `jllm-media` implements this over `VisionContext::open` (it depends
+/// on `jllm-engine`, not the other way round), and registers it with [`set_vision_opener`] (`jllm_media::vision::
+/// vision_context::install_loader`, called by the CLI at startup).
+pub trait VisionOpener: Send + Sync {
+    fn open(
+        &self,
+        mmproj: &Path,
+        tok: Arc<Tokenizer>,
+        arch: &Architecture,
+        opts: &VisionOptions,
+    ) -> Result<OpenedVision>;
+}
+
+type OpenerSlot = Mutex<Option<Arc<dyn VisionOpener>>>;
+static VISION_OPENER: OnceLock<OpenerSlot> = OnceLock::new();
+
+/// Registers the process-wide vision projector opener (idempotent; a later call replaces the previous opener).
+pub fn set_vision_opener(opener: Arc<dyn VisionOpener>) {
+    let slot = VISION_OPENER.get_or_init(|| Mutex::new(None));
+    *slot.lock().unwrap_or_else(|e| e.into_inner()) = Some(opener);
+}
+
+fn vision_opener() -> Option<Arc<dyn VisionOpener>> {
+    VISION_OPENER
+        .get()
+        .and_then(|slot| slot.lock().unwrap_or_else(|e| e.into_inner()).clone())
 }
 
 /// The static entry points of Java's `ModelLoader`.
@@ -305,7 +343,10 @@ impl ModelLoader {
         let loaded = (|| -> Result<Loaded> {
             let spec = Self::speculation(s, &p.arch, &p.weights)?;
             let ctx = Self::context_length(s, &p.arch, &p.weights, slots.max(1), spec.mode == SpeculationMode::Draft)?;
-            let batch_size = Self::batch(s, &p.arch)?;
+            let mut batch_size = Self::batch(s, &p.arch)?;
+            if Self::mixed_wanted(s, &p.arch)? {
+                batch_size += s.get_int("engine.mixed-reserve")?;
+            }
             // the draft model first, on the same device (Java loads it before the target's backend)
             let draft = if spec.mode == SpeculationMode::Draft {
                 Some(Self::load_draft(s, hub, &p.tok, &p.arch, ctx)?)
@@ -321,7 +362,7 @@ impl ModelLoader {
                     return Err(e);
                 }
             };
-            let backend = Backend::new(model_backend)?;
+            let backend = Self::batched(s, &p.weights, Backend::new(model_backend)?)?;
             let kv = KvDtype::parse(s.get("backend.kv-dtype")?)?;
             let q4 = if kv == KvDtype::Q4 {
                 format!(" recent={}", s.get_int("backend.kv-q4-recent")?)
@@ -383,8 +424,9 @@ impl ModelLoader {
     }
 
     /// Gives `engine` eyes when its GGUF model has a multimodal projector next to it (`model.mmproj`, or an
-    /// `mmproj*.gguf` in the same folder / repository; docs/20).
-    fn attach_vision(s: &Settings, hub: &HuggingFaceHub, model: &str, p: &Prepared, _engine: &Engine) -> Result<()> {
+    /// `mmproj*.gguf` in the same folder / repository; docs/20). A projector named explicitly and failing is an error;
+    /// one found automatically that does not fit the model is only reported, as in Java.
+    fn attach_vision(s: &Settings, hub: &HuggingFaceHub, model: &str, p: &Prepared, engine: &Engine) -> Result<()> {
         let Some(gguf) = &p.gguf else { return Ok(()) };
         if !s.get_bool("vision.enabled")? {
             return Ok(());
@@ -392,10 +434,31 @@ impl ModelLoader {
         let Some(mm) = locate_mmproj(s, Some(hub), model, gguf)? else {
             return Ok(());
         };
-        Err(Error::Unsupported(format!(
-            "multimodal projector {} (Mmproj, ClipModel, VisionContext — WP V2/V3) cannot be attached",
-            mm.display()
-        )))
+        let opts = Self::vision_options(s)?;
+        let opened = match vision_opener() {
+            Some(opener) => opener.open(&mm, p.tok.clone(), &p.arch, &opts),
+            None => Err(Error::Unsupported(
+                "no multimodal projector loader is registered (call jllm_media::vision::vision_context::install_loader)"
+                    .into(),
+            )),
+        };
+        match opened {
+            Ok(v) => {
+                engine.set_vision(Some(v.vision), true);
+                eprintln!("Vision: {}", v.description);
+                Ok(())
+            }
+            Err(e) => {
+                if s.opt("model.mmproj")?.is_some() {
+                    return Err(e);
+                }
+                let name = mm.file_name().and_then(|n| n.to_str()).unwrap_or("");
+                eprintln!(
+                    "warning: the projector {name} next to the model cannot be used, loading it as a text model: {e}"
+                );
+                Ok(())
+            }
+        }
     }
 
     /// The vision encoder options of the settings.
@@ -565,15 +628,65 @@ impl ModelLoader {
         Ok(KvDtype::parse(s.get("backend.kv-dtype")?)? != KvDtype::Q4)
     }
 
+    /// The mixed-pass settings of `s` (`BatchGroup.MixedConfig`).
+    pub fn mixed_config(s: &Settings) -> Result<MixedConfig> {
+        Ok(MixedConfig {
+            budget: s.get_int("engine.pass-budget")?,
+            reserve: s.get_int("engine.mixed-reserve")?,
+            min_chunk: 16,
+            age_promote: s.get_long("engine.age-promote-ms")?.saturating_mul(1_000_000),
+            background_cap: s.get_int("engine.background-chunk-cap")?,
+        })
+    }
+
+    /// The batch group of `weights`, or `None` with `engine.batch-decode` off (Gemma 4's per-layer head shapes keep
+    /// one cache per layer shape: no shared batched pass).
+    fn group(s: &Settings, weights: &Arc<ModelWeights>) -> Result<Option<BatchGroup>> {
+        if let Architecture::Decoder(d) = &weights.arch
+            && !d.uniform_shape()
+        {
+            return Ok(None);
+        }
+        if !s.get_bool("engine.batch-decode")? {
+            return Ok(None);
+        }
+        let priority_order = s.get_bool("engine.priority-order")?;
+        let key = Arc::as_ptr(weights) as usize;
+        let map = GROUPS.get_or_init(|| Mutex::new(HashMap::new()));
+        let mut m = map.lock().unwrap_or_else(|e| e.into_inner());
+        Ok(Some(
+            m.entry(key)
+                .or_insert_with(|| BatchGroup::with_priority_order(priority_order))
+                .clone(),
+        ))
+    }
+
+    /// `backend` as a member of its weights' batch group, or as it is when batching is off (Java `batched`).
+    fn batched(s: &Settings, weights: &Arc<ModelWeights>, backend: Backend) -> Result<SlotBackend> {
+        let Some(group) = Self::group(s, weights)? else {
+            return Ok(backend.into());
+        };
+        let wanted = Self::mixed_wanted(s, &weights.arch)?;
+        if wanted && backend.slot().kv_sequence().is_some() && !group.mixed() {
+            group.enable_mixed(Self::mixed_config(s)?);
+        }
+        let reserve = if wanted {
+            usize::try_from(s.get_int("engine.mixed-reserve")?).unwrap_or(0)
+        } else {
+            0
+        };
+        Ok(group.join_with_reserve(backend, reserve).into())
+    }
+
     /// Another engine on the weights of `l`: its own backend and KV cache, the same tokenizer, template, stop tokens
-    /// and queue timeout. Prompt-lookup speculation would carry over in Java (not available here, WP E5); a draft
-    /// model does not carry over (it would need its own copy).
+    /// and queue timeout. Prompt-lookup / MTP speculation carries over; a draft model does not (it would need its own
+    /// copy). The vision encoder is shared (`owns = false`; the first engine closes it).
     pub fn extra_engine(s: &Settings, l: &Loaded) -> Result<Engine> {
         let first = l.engine();
         // Java builds another backend on the same weights; in the Model / SlotState split the shared model (weights,
         // thread pool, rope tables) is one object and a new engine only takes a fresh slot of it (this is also what
         // lets Engine::adopt_prefix see the same `Arc<dyn Model>` and copy a prefix between slots).
-        let backend = Backend::new(first.model().clone())?;
+        let backend = Self::batched(s, &l.weights, Backend::new(first.model().clone())?)?;
         let eos: Vec<i32> = first.stop_token_ids().iter().copied().collect();
         let e = Engine::builder(backend, first.tokenizer().clone(), l.weights.arch.core(), &eos)
             .queue_timeout_ms(first.queue_timeout_ms())
@@ -586,6 +699,7 @@ impl ModelLoader {
             e.enable_speculation(speculator_config(&spec), None)
                 .map_err(engine_error)?;
         }
+        e.set_vision(first.vision(), false);
         Ok(e)
     }
 
@@ -732,13 +846,11 @@ impl ModelLoader {
     }
 
     /// A backend on `weights`, which stay open whatever happens (they may be shared). `member`: the backend will
-    /// join its weights' batch group (not wired, WP E3) and share the group's CPU threads.
+    /// join its weights' batch group (engine.batch-decode) and share the paged pool of the model.
     fn new_backend(s: &Settings, arch: &Architecture, weights: &Arc<ModelWeights>, ctx: i32, slots: i32, member: bool) -> Result<Arc<dyn Model>> {
-        let batch_size = Self::batch(s, arch)?;
+        let mut batch_size = Self::batch(s, arch)?;
         if member && Self::mixed_wanted(s, arch)? {
-            return Err(Error::Unsupported(
-                "engine.scheduler=mixed needs the mixed-pass BatchGroup and paged KV cache — WP E3/C5".into(),
-            ));
+            batch_size += s.get_int("engine.mixed-reserve")?; // room for riders of a full prefill chunk (BatchGroup.Member hides it)
         }
         let backend_name = Self::resolve_backend(s)?;
         let threads_setting = s.get_int("backend.threads")?;
@@ -774,107 +886,250 @@ impl ModelLoader {
         if mamba && kv_dtype != KvDtype::F32 {
             eprintln!("note: backend.kv-dtype={kv_dtype} is ignored for a Mamba model (it has no KV cache)");
         }
-        let open = metal_open_options(s)?;
-        let ctx_u = usize::try_from(ctx).map_err(|_| Error::invalid(format!("bad context length {ctx}")))?;
-        let batch_u = usize::try_from(batch_size).map_err(|_| Error::invalid(format!("bad batch size {batch_size}")))?;
-        let tier = if matches!(arch, Architecture::Decoder(_)) && (member || backend_name == "metal") {
-            Self::tier_config(s)?
-        } else {
-            None
+        let open_opts = metal_open_options(s)?;
+        let ctx_usize = usize::try_from(ctx).map_err(|_| Error::invalid(format!("bad context length {ctx}")))?;
+        let max_batch = usize::try_from(batch_size).map_err(|_| Error::invalid(format!("bad batch size {batch_size}")))?;
+        // C7 / X4: Mamba, attention-state-space hybrids and Qwen3-Next on the CPU or Metal.
+        if qwen_next || hybrid || mamba {
+            if backend_name == "metal" {
+                if qwen_next {
+                    let model = jllm_metal::Qwen3NextMetalBackend::new(weights.clone(), ctx_usize, max_batch, &open_opts, kv_dtype)?;
+                    return Ok(Arc::new(model));
+                }
+                if hybrid {
+                    let model = jllm_metal::HybridMetalBackend::new(weights.clone(), ctx_usize, max_batch, &open_opts, kv_dtype)?;
+                    return Ok(Arc::new(model));
+                }
+                let model = jllm_metal::MambaMetalBackend::new(weights.clone(), ctx_usize, max_batch, &open_opts)?;
+                return Ok(Arc::new(model));
+            }
+            if backend_name != "cpu" {
+                return Err(Error::invalid(format!("unknown backend '{backend_name}' (cpu|metal|auto)")));
+            }
+            let int8 = Self::int8_activations(s.get("backend.cpu.int8-activations")?)?;
+            let deterministic = std::env::var("JLLM_CPU_DETERMINISTIC")
+                .is_ok_and(|v| v.eq_ignore_ascii_case("true"));
+            let opts = CpuOptions {
+                ctx: ctx_usize,
+                max_batch,
+                threads,
+                kv_dtype,
+                int8,
+                deterministic,
+            };
+            let model = CpuModel::new(weights.clone(), opts)?;
+            return Ok(Arc::new(model));
+        }
+        let Architecture::Decoder(_dec) = arch else {
+            return Err(Error::Unsupported(format!("this architecture ({}) is not supported — WP C6b", arch.core().architecture)));
         };
+        let mut tier = if member { Self::tier_config(s)? } else { None };
+        if let Some(t) = &tier
+            && backend_name == "metal"
+            && t.hot_bytes == 0
+            && !t.plan
+        {
+            // no budget given and no planner: the hot tier is the GPU's free share, as backend.ctx=auto reckons it
+            let ws = jllm_metal::memory::working_set(&open_opts).min(i64::MAX as u64) as i64;
+            if ws > 0 {
+                let resident = jllm_metal::ledger::DeviceLedger::global().total().min(i64::MAX as u64) as i64;
+                let wbytes = weights.byte_size().min(i64::MAX as u64) as i64;
+                let reserve = (512i64 << 20).max(ws / 32);
+                let free = (ws - resident - wbytes - reserve).max(0);
+                tier = Some(t.with_hot_bytes((crate::context_budget::share() * free as f64).max(0.0) as u64));
+            }
+        }
+        let planned = backend_name == "metal" && tier.as_ref().is_some_and(|t| t.plan && t.hot_bytes == 0);
+        let block_tokens = usize::try_from(s.get_int("backend.kv-block")?)
+            .map_err(|_| Error::invalid(format!("bad KV block size {}", s.get_int("backend.kv-block").unwrap_or(0))))?;
+        let stream_kv = match &tier {
+            Some(t) if backend_name == "metal" => {
+                if planned {
+                    if t.stream != Stream::Force {
+                        plan_streams(weights, ctx_usize, slots.max(1) as usize, max_batch, kv_dtype, &open_opts, t)
+                    } else {
+                        jllm_metal::MetalBackend::kv_bytes_per_position(weights, kv_dtype) > 0
+                    }
+                } else {
+                    jllm_metal::MetalBackend::streams_kv(weights, ctx_usize, kv_dtype, block_tokens, t)
+                }
+            }
+            _ => false,
+        };
+        if planned && !stream_kv {
+            if let Some(t) = &tier {
+                let per_pos = jllm_metal::MetalBackend::kv_bytes_per_position(weights, kv_dtype);
+                if per_pos > 0 {
+                    // the planner's hot cap starts small and grows as contexts do
+                    let positions = (i64::from(slots.max(1)) * i64::from(ctx.max(0))).clamp(0, 8192) as u64;
+                    tier = Some(t.with_hot_bytes(positions.saturating_mul(per_pos)));
+                }
+            }
+        }
         if backend_name == "metal" {
-            if qwen_next {
-                let model = jllm_metal::Qwen3NextMetalBackend::new(weights.clone(), ctx_u, batch_u, &open, kv_dtype)?;
-                return Ok(Arc::new(model));
-            }
-            if hybrid {
-                let model = jllm_metal::HybridMetalBackend::new(weights.clone(), ctx_u, batch_u, &open, kv_dtype)?;
-                return Ok(Arc::new(model));
-            }
-            if mamba {
-                let model = jllm_metal::MambaMetalBackend::new(weights.clone(), ctx_u, batch_u, &open)?;
-                return Ok(Arc::new(model));
-            }
-            let Architecture::Decoder(dec) = arch else {
-                return Err(Error::Unsupported(format!(
-                    "this architecture ({}) is not supported by the Metal backends yet",
-                    arch.core().architecture
-                )));
+            let pool = if member && !stream_kv {
+                Self::kv_pool(s, weights, kv_dtype, ctx, slots, true, tier.as_ref(), &open_opts)?
+            } else {
+                None
+            };
+            let model_tier = if stream_kv {
+                tier.map(|t| t.with_stream(Stream::Force))
+            } else {
+                tier
             };
             let split_layers = jllm_metal::MoeSplit::parse_layers(s.get("backend.metal.cpu-moe")?)
                 .map_err(|e| Error::invalid(format!("backend.metal.cpu-moe {e}")))?;
-            let int8 = Self::int8_activations(s.get("backend.cpu.int8-activations")?)?;
-            let split = jllm_metal::MoeSplit::with(split_layers, threads, int8, None, slots.max(1) as usize);
-            let mut opts = jllm_metal::MetalOptions::new(ctx_u, batch_u, kv_dtype);
-            opts.open = open.clone();
+            let int8_split = Self::int8_activations(s.get("backend.cpu.int8-activations")?)?;
+            let split = jllm_metal::MoeSplit::with(split_layers, threads, int8_split, None, slots.max(1) as usize);
+            let mut opts = jllm_metal::MetalOptions::new(ctx_usize, max_batch, kv_dtype);
+            opts.open = open_opts;
+            opts.tier = model_tier;
+            opts.pool = pool;
             opts.split = split;
-            opts.tier = tier.clone();
-            let paged = member && Self::paged(s, Some(weights), slots)?;
-            if paged {
-                let block = s.get_int("backend.kv-block")?;
-                let pool_tokens = s.get_long("backend.kv-pool-tokens")?;
-                if let Some(pool) = jllm_metal::MetalBackend::new_kv_pool(
-                    weights,
-                    ctx_u,
-                    slots.max(1) as usize,
-                    kv_dtype,
-                    block as usize,
-                    pool_tokens.max(0) as u64,
-                    &open,
-                    tier.as_ref(),
-                )? {
-                    opts.pool = Some(pool);
-                }
-            }
-            let _ = &dec;
             let model = jllm_metal::MetalBackend::new(weights.clone(), opts)?;
             return Ok(Arc::new(model));
         }
         if backend_name != "cpu" {
             return Err(Error::invalid(format!("unknown backend '{backend_name}' (cpu|metal|auto)")));
         }
-        if let Architecture::Decoder(dec) = arch {
-            if member {
-                let paged = Self::paged(s, Some(weights), slots)?;
-                let sparse_on = s.get_bool("backend.kv-sparse")?;
-                let wanted = paged || sparse_on || tier.is_some();
-                if wanted {
-                    if !dec.uniform_shape() {
-                        eprintln!(
-                            "note: backend.kv-paged does not apply to Gemma 4's per-layer attention head shapes: the flat KV cache is used"
-                        );
-                    } else if any_special(dec, ctx) {
-                        eprintln!(
-                            "note: backend.kv-paged does not apply to attention sinks, chunked attention or attention temperature (gpt-oss, Llama 4): their attention kernels read the flat cache, so it is used"
-                        );
-                    } else if kv_dtype == KvDtype::Q4 || dec.attention().as_gqa().is_none() {
-                        eprintln!(
-                            "note: {} is not available for this model on the CPU ({}), using the flat KV cache",
-                            if tier.is_some() { "backend.kv-tier" } else { "backend.kv-paged" },
-                            if kv_dtype == KvDtype::Q4 { "q4 cache" } else { "latent attention" }
-                        );
-                    } else {
-                        return Err(Error::Unsupported(
-                            "the paged KV cache on the CPU backend (CpuBackend.newKvPool / CpuKvStorage slots, backend.kv-paged / backend.kv-sparse / backend.kv-tier) — WP C5"
-                                .into(),
-                        ));
-                    }
-                }
-            }
-        }
+        let pool = if member {
+            Self::kv_pool(s, weights, kv_dtype, ctx, slots, false, tier.as_ref(), &open_opts)?
+        } else {
+            None
+        };
         let int8 = Self::int8_activations(s.get("backend.cpu.int8-activations")?)?;
         let deterministic = std::env::var("JLLM_CPU_DETERMINISTIC")
             .is_ok_and(|v| v.eq_ignore_ascii_case("true"));
         let opts = CpuOptions {
-            ctx: ctx_u,
-            max_batch: batch_u,
+            ctx: ctx_usize,
+            max_batch,
             threads,
             kv_dtype,
             int8,
             deterministic,
         };
-        let model = CpuModel::new(weights.clone(), opts)?;
+        let model = if pool.is_some() {
+            CpuModel::new_with_pool(weights.clone(), opts, pool)?
+        } else {
+            CpuModel::new(weights.clone(), opts)?
+        };
         Ok(Arc::new(model))
+    }
+
+    /// The shared KV pool of `weights` when paged / sparse / tiered storage is wanted (`ModelLoader.kvPool`), or
+    /// `None` with Java's note when the model cannot use one. A created pool lives in `weights.kv_pools` and is shared by
+    /// every slot of the model.
+    #[allow(clippy::too_many_arguments)]
+    fn kv_pool(
+        s: &Settings,
+        weights: &Arc<ModelWeights>,
+        kv_dtype: KvDtype,
+        ctx: i32,
+        slots: i32,
+        metal: bool,
+        tier: Option<&KvTierConfig>,
+        open_opts: &jllm_metal::OpenOptions,
+    ) -> Result<Option<Arc<KvPool>>> {
+        let wanted = Self::paged(s, Some(weights), slots)?
+            || Self::mixed_wanted(s, &weights.arch)?
+            || s.get_bool("backend.kv-sparse")?
+            || tier.is_some();
+        if !wanted {
+            return Ok(None);
+        }
+        if let Architecture::Decoder(dec) = &weights.arch {
+            if !dec.uniform_shape() {
+                eprintln!(
+                    "note: backend.kv-paged does not apply to Gemma 4's per-layer attention head shapes: the flat KV cache is used"
+                );
+                return Ok(None);
+            }
+            if any_special(dec, ctx) {
+                eprintln!(
+                    "note: backend.kv-paged does not apply to attention sinks, chunked attention or attention temperature (gpt-oss, Llama 4): their attention kernels read the flat cache, so it is used"
+                );
+                return Ok(None);
+            }
+        }
+        let ctx_usize = usize::try_from(ctx).map_err(|_| Error::invalid(format!("bad context length {ctx}")))?;
+        let slots_usize = usize::try_from(slots.max(1)).unwrap_or(1);
+        let block = usize::try_from(s.get_int("backend.kv-block")?)
+            .map_err(|_| Error::invalid(format!("bad KV block size {}", s.get_int("backend.kv-block").unwrap_or(0))))?;
+        let pool_tokens = s.get_long("backend.kv-pool-tokens")?;
+        let q8_rot = kv_dtype == KvDtype::Q8 && jllm_kv::dtype::q8_rotate();
+        let sparse = KvSparse::get().enabled;
+        let tier_key = tier
+            .map(|t| format!("|tier={},{},{}", t.hot_bytes, t.host_bytes, t.disk_format))
+            .unwrap_or_default();
+        let key = format!(
+            "{}|{}{}|{}|{}|{}{}{}",
+            if metal { "metal" } else { "cpu" },
+            kv_dtype,
+            if q8_rot { "r" } else { "" },
+            block,
+            ctx_usize,
+            pool_tokens,
+            if sparse { "|sparse" } else { "" },
+            tier_key
+        );
+        let pool = weights.kv_pools.get_result(&key, || -> Result<Option<Arc<KvPool>>> {
+            if metal {
+                jllm_metal::MetalBackend::new_kv_pool(
+                    weights,
+                    ctx_usize,
+                    slots_usize,
+                    kv_dtype,
+                    block,
+                    u64::try_from(pool_tokens.max(0)).unwrap_or(0),
+                    open_opts,
+                    tier,
+                )
+            } else {
+                let hot = tier.map(|t| t.hot_bytes);
+                let dir = tier.and_then(|t| t.dir.as_deref());
+                jllm_cpu::CpuModel::new_kv_pool_with_tier(
+                    weights,
+                    ctx_usize,
+                    slots_usize,
+                    kv_dtype,
+                    block,
+                    pool_tokens,
+                    jllm_kv::dtype::q8_rotate(),
+                    hot,
+                    dir,
+                )
+            }
+        })?;
+        let Some(pool) = pool else {
+            eprintln!(
+                "note: {} is not available for this model on {} ({}), using the flat KV cache",
+                if tier.is_some() { "backend.kv-tier" } else { "backend.kv-paged" },
+                if metal { "Metal" } else { "the CPU" },
+                if kv_dtype == KvDtype::Q4 { "q4 cache" } else { "latent attention" }
+            );
+            return Ok(None);
+        };
+        pool.set_sharing(s.get_bool("backend.kv-prefix-share")?);
+        if let Some(t) = tier {
+            pool.set_prefetch(t.prefetch);
+            if pool.spill().is_none() {
+                if let Some(dir) = t.dir.as_deref() {
+                    let fp = format!(
+                        "{}|{}|{}|{}",
+                        weights.arch,
+                        s.get("model.quant")?,
+                        weights.byte_size(),
+                        kv_dtype
+                    );
+                    let max_gb = s.get_long("backend.kv-tier-max-gb")?;
+                    let max_bytes = u64::try_from(max_gb.max(0)).unwrap_or(0).saturating_mul(1_000_000_000);
+                    if let Err(e) = jllm_kv::tier::attach(&pool, t, &fp, &dir.join("blocks"), max_bytes) {
+                        eprintln!("warning: no block store for the KV tiers in {}: {e}", dir.display());
+                    }
+                }
+            }
+        }
+        Ok(Some(pool))
     }
 }
 
@@ -891,6 +1146,7 @@ fn speculator_config(spec: &SpeculationConfig) -> crate::engine::speculator::Con
 }
 
 static PAGED: OnceLock<Mutex<HashMap<usize, bool>>> = OnceLock::new();
+static GROUPS: OnceLock<Mutex<HashMap<usize, BatchGroup>>> = OnceLock::new();
 static SPARSE_NOTED: AtomicBool = AtomicBool::new(false);
 
 /// Maps the engine crate's error back to the workspace error (Java's checked `Exception` in the loader).
@@ -904,12 +1160,65 @@ fn engine_error(e: crate::engine::EngineError) -> Error {
     }
 }
 
-/// Removes the per-model `backend.kv-paged=auto` decision (the model's weights are going away).
+/// Removes the per-model `backend.kv-paged=auto` decision and its batch group (the model's weights are going away).
 pub fn forget_paged(w: &ModelWeights) {
     let key = w as *const ModelWeights as usize;
     if let Some(map) = PAGED.get() {
         map.lock().unwrap_or_else(|e| e.into_inner()).remove(&key);
     }
+    if let Some(map) = GROUPS.get() {
+        map.lock().unwrap_or_else(|e| e.into_inner()).remove(&key);
+    }
+}
+
+/// `MetalBackend.planStreams`: with the memory planner on and no explicit hot budget, whether the planner finds
+/// streaming cheaper than keeping the KV cache resident (or resident impossible) for `slots * ctx` positions.
+#[allow(clippy::too_many_arguments)]
+fn plan_streams(
+    weights: &ModelWeights,
+    ctx: usize,
+    slots: usize,
+    max_batch: usize,
+    kv_dtype: KvDtype,
+    opts: &jllm_metal::OpenOptions,
+    tier: &KvTierConfig,
+) -> bool {
+    let Ok(dec) = weights.decoder() else { return false };
+    let per_pos = jllm_metal::MetalBackend::kv_bytes_per_position(weights, kv_dtype).min(i64::MAX as u64) as i64;
+    if per_pos == 0 || tier.stream == Stream::Off {
+        return false;
+    }
+    let Some(g) = dec.attention().as_gqa() else { return false };
+    let ws = jllm_metal::memory::working_set(opts).min(i64::MAX as u64) as i64;
+    let layers = dec.core.layers as i32;
+    let acts = (i64::from(jllm_metal::constants::ATT_TILE.min(max_batch as i32)) * g.heads as i64 * ctx as i64 * 4)
+        + max_batch as i64 * (3 * dec.core.dim as i64 + 2 * g.q_dim() as i64 + 2 * dec.max_mlp_dim() as i64) * 4
+        + weights.lm_head.rows() as i64 * 4 * 17
+        + (128i64 << 20);
+    let fixed = weights.byte_size().min(i64::MAX as u64) as i64
+        + slots as i64 * acts
+        + jllm_metal::ledger::DeviceLedger::global().total().min(i64::MAX as u64) as i64;
+    let row_bytes = kv_dtype.row_bytes(g.kv_dim(), g.kv_heads) as i64;
+    let inputs = jllm_metal::planner::Inputs {
+        budget: ws,
+        fixed,
+        expert_bytes: vec![0; layers as usize],
+        experts: vec![0; layers as usize],
+        top_k: vec![0; layers as usize],
+        usage: None,
+        kv_per_position: per_pos,
+        kv_positions: slots as i64 * ctx as i64,
+        can_stream: true,
+        window_bytes: slots as i64 * 4 * ctx as i64 * row_bytes,
+        layers,
+        typical_positions: 1.max(ctx as i64 / 2),
+        stage_bytes_per_us: jllm_metal::planner::STAGE_BYTES_PER_US,
+    };
+    let plan = jllm_metal::planner::plan(&inputs, &jllm_metal::expert_placement::Costs::default());
+    for line in jllm_metal::planner::describe(&inputs, &plan) {
+        eprintln!("Metal memory plan (load): {line}");
+    }
+    plan.mode == jllm_metal::planner::Mode::Streamed
 }
 
 /// `Metal.OpenOptions` from the settings: `backend.metal.lib` is Java's library path, used as the emulator library

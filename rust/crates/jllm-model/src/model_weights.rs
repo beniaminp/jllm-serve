@@ -55,6 +55,9 @@ pub struct ModelWeights {
     pub final_norm: Vec<f32>,
     /// The multi-token-prediction head of a Qwen3.5 GGUF, `None` if the model has none.
     pub mtp: Option<Qwen3NextMtp>,
+    /// The paged / tiered KV pools of this model (`KvPools`): one shared pool per (backend, cache type, block size,
+    /// context), created on first use by the loader and released when the weights are unloaded.
+    pub kv_pools: jllm_kv::KvPools,
     #[allow(dead_code)] // keeps the loader's buffers alive, see the module docs
     owner: Box<dyn Any + Send + Sync>,
     bytes: u64,
@@ -123,7 +126,7 @@ impl ModelWeights {
             }
             _ => None,
         };
-        Ok(ModelWeights { arch, quant, embed, lm_head, layers, final_norm, mtp, owner, bytes })
+        Ok(ModelWeights { arch, quant, embed, lm_head, layers, final_norm, mtp, kv_pools: jllm_kv::KvPools::new(), owner, bytes })
     }
 
     /// Opens the quantized cache in `dir` (default head: Q8_0), converting the Hugging Face checkpoint first if there is

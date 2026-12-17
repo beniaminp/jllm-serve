@@ -15,15 +15,18 @@ use jllm_server::audio_routes::{
     SpeechModel as ServerSpeechModel, SpeechOptions as ServerSpeechOptions,
     SpeechToText as ServerSpeechToText,
 };
+use jllm_server::image_http::{ImageHttp, MediaImagePipeline};
+use jllm_server::video_http::{MediaVideoEncoder, MediaVideoPipeline, VideoConfig, VideoHttp};
 use jllm_server::ApiServer;
 
 use crate::cli::{engine_error, DispatchError};
 
 /// `Main.serve`.
 pub fn serve(s: &Settings, hub: &HuggingFaceHub, model: &str) -> Result<(), DispatchError> {
-    let image_source = s.opt("image.model")?;
+    jllm_media::vision::vision_context::install_loader();
+    let image_source = s.opt("image.model")?.map(str::to_string);
     let video_source = if s.get_bool("video.enabled")? {
-        s.opt("video.model")?
+        s.opt("video.model")?.map(str::to_string)
     } else {
         None
     };
@@ -68,20 +71,6 @@ pub fn serve(s: &Settings, hub: &HuggingFaceHub, model: &str) -> Result<(), Disp
     } else {
         None
     };
-    // Image and video pipelines are D4 / D6; Java loads them here after the text model. Fail with the package name
-    // before opening sockets.
-    if let Some(source) = image_source {
-        return Err(Error::Unsupported(format!(
-            "image model '{source}' (ImageModels, DiffusersRepo, ImagePipeline — WP D4) is not available in this build"
-        ))
-        .into());
-    }
-    if let Some(source) = video_source {
-        return Err(Error::Unsupported(format!(
-            "video model '{source}' (VideoModels, VideoPipeline, VideoHttp — WP D6) is not available in this build"
-        ))
-        .into());
-    }
 
     let mut engines: Vec<Arc<Engine>> = Vec::new();
     let slot_pool: Option<Arc<SlotPool>> = if let Some(l) = &loaded {
@@ -131,6 +120,37 @@ pub fn serve(s: &Settings, hub: &HuggingFaceHub, model: &str) -> Result<(), Disp
         drop(l.into_engine());
     }
 
+    // D4 / D6 media pipelines (Java loads them after the text model and slots, before binding the server).
+    let images: Option<Arc<ImageHttp>> = match &image_source {
+        Some(source) => {
+            let pipe = jllm_media::diffusion::image_models::load(s, hub, source)?;
+            let id = jllm_media::diffusion::image_models::default_id(source);
+            let description = pipe.description();
+            let http = Arc::new(ImageHttp::new(Arc::new(MediaImagePipeline::new(pipe)), &id));
+            eprintln!("Image model {id}: {description}");
+            Some(http)
+        }
+        None => None,
+    };
+    let videos: Option<Arc<VideoHttp>> = match &video_source {
+        Some(source) => {
+            let pipe = jllm_media::diffusion::video_models::load(s, hub, source)?;
+            let id = jllm_media::diffusion::video_models::default_id(source);
+            let description = pipe.description();
+            let ffmpeg = jllm_media::diffusion::video_encoder::resolve_ffmpeg(Some(s.get("video.ffmpeg")?));
+            let cfg = VideoConfig { ffmpeg, default_format: s.get("video.format")?.to_string() };
+            let http = Arc::new(VideoHttp::with_encoder(
+                Arc::new(MediaVideoPipeline::new(pipe)),
+                Arc::new(MediaVideoEncoder),
+                &id,
+                cfg,
+            ));
+            eprintln!("Video model {id}: {description}");
+            Some(http)
+        }
+        None => None,
+    };
+
     let server = ApiServer::on_slots(
         slot_pool.clone(),
         model,
@@ -138,6 +158,12 @@ pub fn serve(s: &Settings, hub: &HuggingFaceHub, model: &str) -> Result<(), Disp
         u16::try_from(port).map_err(|_| Error::invalid(format!("server.port must be 0..65535, got '{port}'")))?,
         api_options,
     )?;
+    if let Some(img) = &images {
+        server.with_images(img.clone());
+    }
+    if let Some(vid) = &videos {
+        server.with_video(vid.clone());
+    }
     server.image_limits(
         s.get_long("vision.max-image-bytes")?,
         s.get_long("vision.max-image-pixels")?,
@@ -161,12 +187,16 @@ pub fn serve(s: &Settings, hub: &HuggingFaceHub, model: &str) -> Result<(), Disp
     }
 
     eprintln!(
-        "Listening on http://{host}:{}  (chat UI at /, API at /v1/chat/completions)",
-        server.port()
+        "Listening on http://{host}:{}  (chat UI at /, API at /v1/chat/completions{}{})",
+        server.port(),
+        if images.is_some() { ", /v1/images/generations" } else { "" },
+        if videos.is_some() { ", /v1/videos/generations" } else { "" }
     );
     server.serve();
     server.close();
     drop(server);
+    drop(images);
+    drop(videos);
     if let Some(pool) = &slot_pool {
         pool.stop();
     }

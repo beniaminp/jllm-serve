@@ -1,10 +1,9 @@
 //! Port of `server/ImageHttp.java` and `diffusion/ImageApi.java` (the HTTP protocol, multipart/JSON parsing,
 //! validation, routing, status codes, SSE events, response formats and the files store).
 //!
-//! The diffusion pipeline itself (image generation, `Imaging`, `ImagePipeline`) is work package D4 and is not
-//! ported yet. It sits behind [`ImagePipeline`]; [`UnavailableImagePipeline`] is the explicit boundary a server
-//! uses until D4 lands: every validation still runs first, and a request that reaches the pipeline gets an error
-//! naming WP D4. Tests supply a tiny fake pipeline to replay successful responses and streaming.
+//! The diffusion pipeline itself is the merged D4 [`MediaImagePipeline`] adapter over
+//! `jllm_media::diffusion::ImagePipeline` (txt2img, img2img, inpainting, previews and timings); the server talks to it
+//! through the [`ImagePipeline`] trait. Tests can also supply a tiny fake pipeline to replay responses and streaming.
 #![forbid(unsafe_code)]
 
 use crate::media_common::{
@@ -147,6 +146,157 @@ impl ImagePipeline for UnavailableImagePipeline {
              belongs to WP D4"
                 .into(),
         ))
+    }
+}
+
+/// The real D4 image pipeline adapter: wraps `jllm_media::diffusion::ImagePipeline` behind the server's
+/// `Send + Sync` [`ImagePipeline`] seam (`Mutex` serializes generation like Java's `synchronized generate`), converting
+/// requests, pre-decoded inputs/masks, progress previews, timings and PNG outputs. Wire it with
+/// `ImageHttp::new(Arc::new(MediaImagePipeline::new(pipe)), id)` or [`MediaImagePipeline::from_settings`].
+pub struct MediaImagePipeline {
+    inner: std::sync::Mutex<jllm_media::diffusion::ImagePipeline>,
+}
+
+impl MediaImagePipeline {
+    pub fn new(pipeline: jllm_media::diffusion::ImagePipeline) -> MediaImagePipeline {
+        MediaImagePipeline { inner: std::sync::Mutex::new(pipeline) }
+    }
+
+    /// Resolves and loads a diffusers model from the `image.*` settings (`ImageModels::load`).
+    pub fn from_settings(
+        s: &jllm_base::Settings,
+        hub: &jllm_model::hub::HuggingFaceHub,
+        source: &str,
+    ) -> jllm_base::Result<MediaImagePipeline> {
+        Ok(MediaImagePipeline::new(
+            jllm_media::diffusion::image_models::load(s, hub, source)?,
+        ))
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, jllm_media::diffusion::ImagePipeline> {
+        self.inner.lock().unwrap_or_else(|e| e.into_inner())
+    }
+}
+
+struct MediaImageListener<'a> {
+    inner: &'a mut dyn ImageProgress,
+}
+
+impl jllm_media::diffusion::image_pipeline::Listener for MediaImageListener<'_> {
+    fn progress(
+        &mut self,
+        image_index: usize,
+        step: usize,
+        total: usize,
+        preview: Option<&jllm_media::diffusion::imaging::Image>,
+    ) {
+        let out = preview.map(|p| ImageOutput {
+            width: p.width as u32,
+            height: p.height as u32,
+            png: jllm_media::diffusion::imaging::png(p),
+        });
+        self.inner.progress(image_index, step as i32, total as i32, out.as_ref());
+    }
+
+    fn wants_preview(&self) -> bool {
+        self.inner.wants_preview()
+    }
+
+    fn cancelled(&self) -> bool {
+        self.inner.cancelled()
+    }
+}
+
+impl ImagePipeline for MediaImagePipeline {
+    fn description(&self) -> String {
+        self.lock().description()
+    }
+
+    fn defaults(&self) -> ImageDefaults {
+        let d = self.lock().defaults.clone();
+        ImageDefaults {
+            steps: d.steps,
+            guidance: d.guidance,
+            size: d.size as i32,
+            scheduler: d.scheduler,
+            distilled: d.distilled,
+        }
+    }
+
+    fn size_multiple(&self) -> i32 {
+        self.lock().size_multiple() as i32
+    }
+
+    fn has_inpaint_unet(&self) -> bool {
+        self.lock().has_inpaint_unet()
+    }
+
+    fn generate(
+        &self,
+        req: &ImageRequest,
+        n: usize,
+        listener: &mut dyn ImageProgress,
+    ) -> Result<ImageGeneration, PipelineError> {
+        use jllm_media::diffusion::image_pipeline::PipelineError as MediaError;
+        let to_image = |i: &ImageInput| -> std::result::Result<jllm_media::diffusion::imaging::Image, PipelineError> {
+            jllm_media::diffusion::imaging::Image::new(i.width, i.height, i.rgb.clone())
+                .map_err(|e| PipelineError::Invalid(e.to_string()))
+        };
+        let init = match &req.init {
+            Some(i) => Some(to_image(i)?),
+            None => None,
+        };
+        let mut mask = None;
+        let mut mask_width = 0usize;
+        let mut mask_height = 0usize;
+        if let Some(m) = &req.mask {
+            let (px, w, h) = jllm_media::diffusion::imaging::decode_mask(&m.bytes)
+                .map_err(|e| PipelineError::Invalid(e.to_string()))?;
+            mask = Some(px);
+            mask_width = w;
+            mask_height = h;
+        }
+        let media_req = jllm_media::diffusion::image_pipeline::Request {
+            prompt: req.prompt.clone(),
+            negative_prompt: req.negative_prompt.clone(),
+            width: req.width.max(0) as usize,
+            height: req.height.max(0) as usize,
+            steps: req.steps,
+            guidance: req.guidance,
+            seed: req.seed,
+            scheduler: req.scheduler.clone(),
+            clip_skip: req.clip_skip.max(0) as usize,
+            init,
+            mask,
+            mask_width,
+            mask_height,
+            strength: req.strength,
+        };
+        let mut pipe = self.lock();
+        let result = {
+            let mut adapter = MediaImageListener { inner: listener };
+            pipe.generate(&media_req, n, Some(&mut adapter))
+        };
+        let images = match result {
+            Ok(v) => v,
+            Err(MediaError::Invalid(m)) => return Err(PipelineError::Invalid(m)),
+            Err(MediaError::Cancelled) => return Err(PipelineError::Cancelled),
+            Err(MediaError::Image(e)) => return Err(PipelineError::Failed(e.to_string())),
+        };
+        let timings = ImageTimings {
+            text_s: pipe.text_ns as f64 / 1e9,
+            unet_s: pipe.unet_ns as f64 / 1e9,
+            vae_s: pipe.vae_ns as f64 / 1e9,
+        };
+        let outputs = images
+            .iter()
+            .map(|img| ImageOutput {
+                width: img.width as u32,
+                height: img.height as u32,
+                png: jllm_media::diffusion::imaging::png(img),
+            })
+            .collect();
+        Ok(ImageGeneration { images: outputs, timings })
     }
 }
 

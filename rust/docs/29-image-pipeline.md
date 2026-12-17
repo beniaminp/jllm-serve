@@ -332,7 +332,7 @@ descriptions, predictor blocks, back references and code-length flattening (nois
 | | Java | Rust | Why |
 |---|---|---|---|
 | Device ownership | `Devices` owns `Ops`, networks borrow, `AutoCloseable` `close()` | `Arc<dyn Ops>` in `Devices`; networks own a clone; no `close` | safe ownership without a self-referential struct; dropping frees |
-| Device backends | CPU f32 and Metal (f16/f32, `image.precision`) | CPU f32 only; `Devices::open("metal", ...)` returns `Error::Unsupported("... (work package D7)")`; `cpu`/`auto` give CPU f32 | D7 (`MetalOps`) is not ported; never fake Metal success |
+| Device backends | CPU f32 and Metal (f16/f32, `image.precision`) | merged D7 `Devices`/`MetalOps`: `auto` picks Metal when available (CPU fallback), explicit `metal` uses Metal or errors; `cpu` gives CPU f32 | D7 `MetalOps`/`Devices` are merged; hardware parity/benchmarks remain machine-dependent |
 | Errors | `IOException`, `IllegalArgumentException`, `CancellationException`, `ApiException` | `Error::Io` / `InvalidArgument` / `Unsupported`; `PipelineError::{Invalid, Cancelled, Image}`; `ApiException { status, code, message }` | workspace error values; cancellation is a typed variant |
 | `Listener` / `Events` | interfaces taking nullable objects, `IOException` from event sink | `&mut dyn Listener` / `&mut (dyn Events + 'ev)`, `Result<()>` from `send`; listener stores `Rc<Cell<bool>>` gone flag | no null; lifetimes safe, same order of events |
 | Pipeline locking | `synchronized generate` | `&mut self` on `generate` / `one` | borrow checker serialises one request at a time |
@@ -345,7 +345,7 @@ descriptions, predictor blocks, back references and code-length flattening (nois
 | ImageStore | `LinkedHashMap` access order, `SecureRandom` | `Vec` LRU, `/dev/urandom` with hash fallback | no unsafe, same eviction and 24-hex ids |
 | ImageStore persistence | in memory only | in memory only; model cache on disk is `ImageModels` | Java has no image-store disk format |
 | `DiffusersRepo` free space | `Files.getFileStore` | `fs4::available_space` (same crate as Hub) | no JDK file store API |
-| `ImageCli` | writes to `image.out`, numbered files | same; `Progress` listener | CLI registration in `Main` waits for CL1 |
+| `ImageCli` | writes to `image.out`, numbered files | same; `Progress` listener; `jllm image` and `download --image-model` call `ImageModels::resolve`/`ImageCli::run` | CL1 registration is wired |
 | `DiffusionParams` | enum only used by MetalOps | ported with `ALL`, `struct_name`, `kinds`, `bytes` | keeps the D7 layout table ready |
 | `unsafe` | FFM in Java diffusion classes | `#![forbid(unsafe_code)]` in all D4 modules | safe API only |
 
@@ -362,7 +362,7 @@ descriptions, predictor blocks, back references and code-length flattening (nois
 | `diffusers_repo_multipart_and_store_match_diffusion_test` | `DiffusionTest.repoAndHttp`: 22-file SDXL listing selects fp16 weights/configs/tokenizers and excludes full-precision, single-file, onnx, openvino, safety checker; multipart with binary PNG and CRLF inside parses 3 parts exactly; `ImageStore` evicts oldest at 2 images/1000 bytes, 24-hex ids, LRU get order, byte-bound keeps newest; `default_id`, local `folder`, `is_local_image_model` |
 | `pipeline_txt2img_sd_and_sdxl_match_diffusers` | `DiffusionTest` case 1 tiny-sd `ref-txt2img-euler`: latents rel `8.78e-7`, image rel `2.19e-6`, PSNR `130.8 dB`; tiny-sdxl `ref-txt2img-dpm`: latents rel `1.24e-6`, image rel `1.21e-6`, PSNR `135.7 dB` (skips if `tiny-sdxl/unet` is absent; it is the over-1 MB file read from the repository test resources) |
 | `pipeline_img2img_inpaint_and_inpaint9_match_diffusers` | `ref-img2img-eulera` (Euler-a 0.6): latents `9.02e-7`, image `1.93e-6`, PSNR `130.9 dB`; `ref-inpaint-dpm` (4-channel blending, DPM++ 2M 0.7): `1.16e-6` / `1.92e-6`, `130.8 dB`; `ref-inpaint9` (9-channel tiny-inpaint, strength 1): `9.12e-7` / `1.26e-6`, `133.9 dB` |
-| `pipeline_validation_and_errors_match_java` | `size_multiple = 32` for tiny-sd; all `DiffusionTest` message checks (multiples of 32, 2048×2048 limit, steps, guidance, mask without image, strength, scheduler); cancellation raised inside a step; `Devices::open("metal")` is `Unsupported` WP D7, `cpu` / `auto` succeed |
+| `pipeline_validation_and_errors_match_java` | `size_multiple = 32` for tiny-sd; all `DiffusionTest` message checks (multiples of 32, 2048×2048 limit, steps, guidance, mask without image, strength, scheduler); cancellation raised inside a step; `Devices::open("metal")` opens Metal when available (or reports the device error), `cpu` / `auto` succeed |
 | `image_api_generation_edits_urls_and_streaming` | `ImageApi`: `n=2` URL response (`seed` 7 and 8, width 64, revised prompt), PNG stored and decodable, `b64_json` decodable, all error messages (size, prompt, n, format, edit without image, mask without image, URL image, invalid base64, `"!!!!"` MIME skip -> unsupported image, scheduler, upscale), edit with uploaded image + white mask, edit with a base64 data URL image, streaming progress + partial preview PNG + completed events, cancelled response when the event sink cancels during progress, upscale 9 refused |
 | `image_models_load_and_image_cli_write_a_picture` | `ImageModels::load` on the local tiny-sd folder applies `image.vae-tile=64`, `image.vae-tile-overlap=8`, defaults; `ImageCli::run` writes a 64×64 PNG; an incomplete local folder is refused with Java's message |
 
@@ -375,17 +375,18 @@ Java 21.0.11) were run in a scratch directory outside the repository, per AGENTS
 
 ## 29.9 Not done and uncertain
 
-* **D5 / D6 / D7 boundaries.** Wan 2.1 (D5), `VideoPipeline` / `VideoEncoder` / `VideoApi` / `VideoStore` and the
-  independent `Vp8lDecoder` test (D6) and `MetalOps` / Metal `Devices::open("metal")` (D7) are not here. D4 returns
-  clear `Unsupported` where D7 is needed; video calls the D4 pipeline hooks but the frame batch loop is D6.
+* **D5 / D6 / D7 integration.** Wan 2.1 (D5), `VideoPipeline` / `VideoEncoder` / `VideoApi` / `VideoStore` (D6) and
+  `MetalOps` / Metal `Devices` (D7) are merged; `jllm-server` wires `MediaImagePipeline`/`MediaVideoPipeline` and the
+  `serve` startup loads both, and `jllm image`/`jllm video`/`download` call the D4/D6 CLI and resolvers. What remains
+  is real large-model/GPU validation (no SD/SDXL checkpoint is committed; the tests use tiny fixtures).
 * **HTTP routes.** `ImageHttp` (`/v1/images/generations`, `/v1/images/edits`, `/v1/images/files/<id>.png`), the
-  `/v1/models` image entry and SSE framing wait for SV4 (`jllm-server`). `ImageApi::run` is independent of it and
-  tested directly with capture events; the `DiffusionTest.engineServer` HTTP assertions are not ported.
-* **CLI registration.** `ImageCli::run` is ported and tested writing a PNG, but `Main`'s `jllm image` subcommand
-  and help text wait for CL1.
+  `/v1/models` image entry, SSE framing and the real `MediaImagePipeline` adapter are in `jllm-server`; the tiny-sd
+  HTTP generation test runs the real D4 pipeline (`tests/media.rs`). `ImageApi::run` is also tested directly.
+* **CLI registration.** `ImageCli::run` is wired into `Main`'s `jllm image` subcommand and help/usage/exit codes are
+  tested on the tiny-sd fixture; `download --image-model` prints the resolved folder.
 * **Hub download path.** `DiffusersRepo::download` reuses the existing Hub client (H1 checked it); this package
   does not run a live download or a fake-Hub image repository test. `ImageModels::resolve` on an incomplete local
-  folder and local loading are tested.
+  folder, local loading, and the `jllm download --image-model <local-folder>` path are tested.
 * **PNG / JPEG byte equality.** Only WebP bytes are required to match Java. PNG output is a valid standard PNG
   whose zlib stream differs from ImageIO's; JPEG output is from `jpeg-encoder` and JPEG input from `zune-jpeg`
   (lossy differences of a few levels as in chapter 12). GIF/BMP palette alpha edge cases and ImageIO gray+alpha
@@ -393,12 +394,12 @@ Java 21.0.11) were run in a scratch directory outside the repository, per AGENTS
 * **ImageStore "disk".** Java `ImageStore` is in memory (LRU, ids are capability tokens); D4 keeps that exactly and
   does not invent a disk format. Model files on disk are handled by `ImageModels` / `DiffusersRepo`.
 * **Large real models.** The tests use the tiny random pipelines (the same fixtures as `DiffusionTest` /
-  `DiffusionCompare`). No real SD-turbo / SDXL / inpainting checkpoint is present here; float16 and Metal parity
-  are D7. DPM++ 2M amplifies per-step rounding as noted in docs/22 §22.13; the tiny CPU cases are at `≤ 2.2e-6`
-  relative and `130–136 dB`.
+  `DiffusionCompare`). No real SD-turbo / SDXL / inpainting checkpoint is present here; float16/Metal code paths are
+  covered by D7's tiny tests, while real GPU parity/performance is machine-dependent. DPM++ 2M amplifies per-step
+  rounding as noted in docs/22 §22.13; the tiny CPU cases are at `≤ 2.2e-6` relative and `130–136 dB`.
 * **ImageApi edge details.** Java accepts negative `clip_skip` into `ClipText.encode` (where Rust's existing
   `usize` API normalizes it to 0 in `ImageApi`); no fixture exercises negative `clip_skip`. `ImageSize` /
   `Imaging` dimension errors are returned as `Result` rather than Java exceptions. `ImageCli` prints progress to
   stderr like Java, and non-ASCII boundary bytes in `Multipart` would differ (HTTP boundaries are ASCII).
-* **`DiffusionParams`.** The layout enum is ported and checked against `diffusion.metal`; the Metal dispatch that
-  uses it is D7.
+* **`DiffusionParams`.** The layout enum is ported and checked against `diffusion.metal`; the merged D7 `MetalOps`
+  consumes the same layouts and is covered by `docs/33-metal-ops.md` tests.

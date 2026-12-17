@@ -32,6 +32,22 @@ impl KvPools {
         m.entry(key.to_string()).or_insert_with(create).clone()
     }
 
+    /// The fallible form of [`get`](Self::get): a creation error leaves the registry untouched and is returned to the
+    /// caller; a successful `None` (the model cannot be paged) is remembered, as in Java.
+    pub fn get_result<E>(
+        &self,
+        key: &str,
+        create: impl FnOnce() -> std::result::Result<Option<Arc<KvPool>>, E>,
+    ) -> std::result::Result<Option<Arc<KvPool>>, E> {
+        let mut m = self.pools.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(pool) = m.get(key) {
+            return Ok(pool.clone());
+        }
+        let pool = create()?;
+        m.insert(key.to_string(), pool.clone());
+        Ok(pool)
+    }
+
     /// The pool `get` would return, without creating one.
     pub fn peek(&self, key: &str) -> Option<Arc<KvPool>> {
         self.pools.lock().unwrap_or_else(|e| e.into_inner()).get(key).cloned().flatten()

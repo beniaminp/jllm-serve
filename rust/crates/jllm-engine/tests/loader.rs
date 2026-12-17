@@ -314,7 +314,7 @@ fn resolve_local_gguf_and_local_selection() {
 }
 
 #[test]
-fn unsupported_features_return_clear_errors() {
+fn wired_speculation_paging_mixed_and_metal_boundaries() {
     let Some(gguf) = tiny_gguf() else { return };
     let hub = HuggingFaceHub::with(Some("http://127.0.0.1:9"), None, 100).unwrap();
     let model = gguf.to_str().unwrap();
@@ -328,23 +328,49 @@ fn unsupported_features_return_clear_errors() {
         "--backend.kv-paged",
         "false",
     ];
-    // default engine.speculative=ngram: Speculator (WP E5) is wired in the loader now
+    // default engine.speculative=ngram: Speculator (E5) is wired in the loader
     let mut args = base.to_vec();
     args.extend(["--engine.speculative", "ngram"]);
     let loaded = ModelLoader::load(&settings(&args), &hub, model).unwrap_or_else(|e| panic!("ngram load: {e}"));
     drop(loaded);
-    // explicit paged cache: WP C5
+    // explicit paged cache: C5 builds the shared CPU KvPool and slots use it
     let mut args = base.to_vec();
     args.extend(["--engine.speculative", "off", "--backend.kv-paged", "true"]);
-    let e = ModelLoader::load(&settings(&args), &hub, model).err().unwrap().to_string();
-    assert!(e.contains("WP C5"), "{e}");
-    // Metal backend: WP X3
+    let loaded = ModelLoader::load(&settings(&args), &hub, model).unwrap_or_else(|e| panic!("paged load: {e}"));
+    assert!(loaded.engine().is_paged(), "backend.kv-paged=true uses a paged slot");
+    let greedy = SamplingParams::new(0f32, 0, 1.0, 0.0, 1.0, 0.0, 0.0, 1, 2, vec![]).unwrap();
+    let prompt = loaded.engine().tokenizer().encode("hi");
+    loaded.engine().generate(&prompt, &greedy, &mut |_| Ok(()), &|| false).unwrap_or_else(|e| panic!("paged generate: {e}"));
+    drop(loaded);
+    // mixed scheduler: E3 wraps the backend in a BatchGroup with mixed passes and pages the cache
+    let mut args = base.to_vec();
+    args.extend([
+        "--engine.speculative",
+        "off",
+        "--engine.scheduler",
+        "mixed",
+        "--backend.kv-paged",
+        "false",
+    ]);
+    let loaded = ModelLoader::load(&settings(&args), &hub, model).unwrap_or_else(|e| panic!("mixed load: {e}"));
+    assert!(loaded.engine().is_batched(), "batch-decode wraps the backend in a BatchGroup member");
+    assert!(loaded.engine().batch_group().is_some_and(|g| g.mixed()), "mixed scheduler enables mixed passes");
+    assert!(loaded.engine().is_paged(), "mixed scheduler pages the cache");
+    let greedy = SamplingParams::new(0f32, 0, 1.0, 0.0, 1.0, 0.0, 0.0, 1, 2, vec![]).unwrap();
+    let prompt = loaded.engine().tokenizer().encode("hi");
+    loaded.engine().generate(&prompt, &greedy, &mut |_| Ok(()), &|| false).unwrap_or_else(|e| panic!("mixed generate: {e}"));
+    drop(loaded);
+    // Metal: dense X3 is wired (it loads or reports its device/unsupported-model error, never a stale WP X3 gate)
     let mut args = base.to_vec();
     args.extend(["--engine.speculative", "off", "--backend", "metal"]);
-    let e = ModelLoader::load(&settings(&args), &hub, model).err().unwrap().to_string();
-    assert!(e.contains("WP X3"), "{e}");
+    match ModelLoader::load(&settings(&args), &hub, model) {
+        Ok(l) => drop(l),
+        Err(e) => {
+            let msg = e.to_string();
+            assert!(!msg.contains("WP X3"), "dense Metal must not return the stale X3 boundary: {msg}");
+        }
+    }
 }
-
 // ------------------------------------------------------------------ SmokeTest: saved cache across engines
 
 #[test]

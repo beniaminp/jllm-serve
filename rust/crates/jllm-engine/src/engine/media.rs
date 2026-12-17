@@ -24,6 +24,14 @@ pub struct VisionImage<'a> {
 pub trait MediaVision: Send + Sync {
     fn build(&self, ids: &[i32], images: &[VisionImage<'_>]) -> Result<MediaPrompt>;
     fn close(&self);
+    /// Milliseconds the last `build` spent encoding new pictures (Java `VisionContext.lastEncodeMs`).
+    fn last_encode_ms(&self) -> f64 {
+        0.0
+    }
+    /// Pictures the last `build` had to encode (the others came from the context's cache).
+    fn last_encoded_images(&self) -> usize {
+        0
+    }
 }
 
 /// First of the ids [`MediaPrompt::identity`] puts inside spans.

@@ -145,9 +145,10 @@ Java `BiConsumer<Integer,float[]>`).
 `JLLM_VIDEO_NOMOTION=true` (case-insensitive); when set, `unet.forward` gets `frames = 1` for timing the image
 layers alone (the clip is garbage, as Java says). The default is false.
 
-**Metal / D7.** `Devices::open("metal", ...)` returns `Error::Unsupported("the Metal backend for diffusion (MetalOps)
-is WP D7, which is not ported yet")`; `auto` and `cpu` use the CPU float32 device. D6 never pretends to run on the
-GPU.
+**Metal / D7.** `Devices::open("metal", ...)` uses the merged D7 `MetalOps` path (f16/f32 according to
+`video.precision`), and `auto` takes Metal when `jllm_metal::metal::available` says so, falling back to the CPU
+float32 device when no GPU library is usable; explicit `metal` reports the device error. D6 never pretends to run on
+the GPU.
 
 ## 34.4 The encoders and their bitstreams
 
@@ -375,8 +376,8 @@ adapter folder, else `s.get("model.dir")/source.replace('/', "_")`. `resolve_ada
   `Downloading {source}@{revision} ({weights}, {:.1} MB) into {dir}`, and download only that weights file.
 
 `load(s, hub, adapter_source)` reads `video.base-model` and calls `load_with_base`, which resolves adapter and base
-(through D4 `ImageModels::resolve`), opens `Devices::open(video.backend, video.precision, false)` (Metal is WP D7),
-constructs the pipeline and applies `image.vae-tile`, `image.vae-tile-overlap` and `video.decode-chunk`.
+(through D4 `ImageModels::resolve`), opens `Devices::open(video.backend, video.precision, false)` (merged D7 Metal or
+CPU), constructs the pipeline and applies `image.vae-tile`, `image.vae-tile-overlap` and `video.decode-chunk`.
 
 📐 **`VideoCli::run`.** The prompt defaults to `"a red balloon floating over a green hill, white clouds moving,
 photo"` when `prompt` is unset; `ffmpeg = resolve_ffmpeg(Some(video.ffmpeg))`; loads `VideoModels::load`, prints
@@ -424,8 +425,13 @@ as `could not write the {ext} file: …`). `MediaVideoPipeline` holds `Mutex<med
 generation like Java's `synchronized generate`), forwards `description`/`defaults`/`max_frames`/`size_multiple`,
 converts requests and the listener (including preview PNGs and decoding events), maps `Invalid`/`Cancelled`/`Image`
 errors and returns frames with RGB plus PNG and JPEG (quality 0.92) bytes so `/v1/videos/generations` and
-`/v1/videos/encode` work end to end. `VideoHttp::new` still uses `UnavailableVideoEncoder` so the existing SV4
-protocol tests can assert the old WP D6 unavailable boundary; the integration call above is the replacement point.
+`/v1/videos/encode` work end to end. `jllm serve` now loads the video model with `VideoModels::load` and constructs
+`VideoHttp::with_encoder(MediaVideoPipeline, MediaVideoEncoder, ...)`, prints the Java `Video model <id>: ...` line and
+adds the `/v1/videos/generations` route suffix. `VideoHttp::new` still keeps `UnavailableVideoEncoder` only for the
+legacy SV4 fallback test; `/v1/videos/encode` resizes mismatched frames with D4 `Imaging::resize_image` and
+`include_frames` encodes on demand with `Imaging::png`/`jpeg`. `jllm-server`'s
+`video_http_generates_through_the_real_tiny_animatediff_pipeline` test drives the real adapters over HTTP on the tiny
+fixtures.
 
 ## 34.7 Differences from Java and why
 
@@ -460,7 +466,7 @@ protocol tests can assert the old WP D6 unavailable boundary; the integration ca
 |---|---|
 | `scheduler_video_test` | `VideoTest.scheduler`: DDIM linspace 4 steps `999, 666, 333, 0`; 25 steps `999, 957, 916, … 0`; leading 4 steps `751, 501, 251, 1`; `addNoise` then `predictOriginal` returns the clean latents within `1e-5`; `Kind.parse("DDIM")` |
 | `encoders_match_java_bytes_and_roundtrip` | All **19** committed Java 21 encoder fixtures (total 155,506 bytes: 11 WebP + 8 GIF): every encoded byte identical; WebP decoded by the ported `Vp8lDecoder` back to the exact input pixels and expected millisecond durations (`125` ms each for 4 frames at 8 fps, 500 ms total; 5 frames at 7.5 fps: `133, 134, 133, 133, 134` ms, 667 ms total); single frame is a still `VP8L`; smooth 256×192 two-frame WebP is 45,328 bytes < 73,728 = raw/4; GIF decoded by the `gif` crate with exact delays (5 frames 8 fps: `13, 12, 13, 12, 13`; 12 frames 60 fps: 8 frames `2, 3, 2, 3, 2, 3, 2, 3`, 20 cs total), worst PSNR on the 64×48 clip > 25 dB, noisy 120×100 clip (LZW resets) decodes; `gif_timing`/`delay` checked over `1, 7.5, 8, 12, 16, 24, 25, 30, 33.3, 49.9, 50` fps (all frames, exact delays) and above 50 fps (`50.1 .. 240`, `n = 1, 2, 3, 7, 16, 61`: delays ≥ 2 cs, order, total length); format parse aliases/error; error messages for empty frames, bad fps, mixed sizes; MP4 without ffmpeg message; `resolve_ffmpeg("off")`, bad path; with the local ffmpeg a 64×48 6-frame MP4 starts with `ftyp` (test ran here; skips when ffmpeg is absent) |
-| `video_pipeline_equals_diffusers_stages` | `VideoCompare` CPU f32 on tiny-sd + tiny-motion-adapter: initial noise **exact** (`max diff 0`) for all three refs; `ref-video-ddim` UNet rel **`1.104e-6`**, latents `1.663e-6`, frames `1.753e-6`, step 0/1/2 `1.672e-6`/`1.664e-6`/`1.663e-6`, PSNR **`130.5 dB`**; `ref-video-euler` UNet `1.190e-6`, latents `3.237e-6`, frames `3.565e-6`, PSNR **`126.2 dB`**; `ref-video-dpmpp_2m` UNet `9.681e-7`, latents `2.507e-6`, frames `2.039e-6`, PSNR **`129.9 dB`** (all limits `1e-5` relative, PSNR > 90 dB); defaults/info/description/size_multiple/max_frames/weight_bytes; `Devices::open("metal")` is `Unsupported(... WP D7)` |
+| `video_pipeline_equals_diffusers_stages` | `VideoCompare` CPU f32 on tiny-sd + tiny-motion-adapter: initial noise **exact** (`max diff 0`) for all three refs; `ref-video-ddim` UNet rel **`1.104e-6`**, latents `1.663e-6`, frames `1.753e-6`, step 0/1/2 `1.672e-6`/`1.664e-6`/`1.663e-6`, PSNR **`130.5 dB`**; `ref-video-euler` UNet `1.190e-6`, latents `3.237e-6`, frames `3.565e-6`, PSNR **`126.2 dB`**; `ref-video-dpmpp_2m` UNet `9.681e-7`, latents `2.507e-6`, frames `2.039e-6`, PSNR **`129.9 dB`** (all limits `1e-5` relative, PSNR > 90 dB); defaults/info/description/size_multiple/max_frames/weight_bytes; `Devices::open("metal")` uses the merged Metal device (or its device error) |
 | `video_pipeline_validation_cancellation_preview_and_cli` | Validation messages (size multiple 32, >1024×1024, frames `1..8`, steps, guidance, scheduler), inpaint and SDXL base refusal (when tiny-sdxl UNet present), cancellation `Cancelled("cancelled")`, progress sequence including a `4×4` preview at latent resolution, decoded chunking `(1,2),(2,2)` then `(2,2)` with `set_decode_chunk(2)`, `last_latents`/`last_pixels` sizes and timings, `set_vae_tiling`; `VideoCli::run` writes a 64×64 GIF and a WebP when `image.out` ends `.webp` (local tiny model); `VideoModels` adapter detection/`default_id`/local load/incomplete folder error |
 | `video_store_and_api_generation_encode_streaming` | `VideoStore` eviction at 2 clips / 1000 bytes, 24-hex ids, LRU reorder, ext/mime kept; `VideoApi::generate` `n=2` URL response (seeds 7 and 8, dimensions, format/mime, usage/timing keys, stored WebP decodes to a 64×64 frame), `b64_json` + `include_frames` PNG (`64×64` decoded) and `true` → JPEG (`FF D8`), `false` absent; streaming 3 progress events, partial image `8×8` at step 1 (base64 PNG), decoding event and completed event; `preview: false` sends no partial image; cancel during streaming returns `cancelled:true` empty data; 16 validation cases/messages; `/v1/videos/encode` GIF from two 32×24 pictures (bytes, dimensions, duration `0.5`), URL/WebP with mismatched 64×48 frame resized to 32×24, and 11 encode validation cases (empty/blank/URL/bad base64/bad image/fps/format/mp4/257 frames/4097 side) |
 | `video_models_fake_hub_download` | `VideoTest.modelDownload`: local fake Hub serves the listing, `config.json` and fp16 weights; `resolve_adapter` downloads only `config.json` and `diffusion_pytorch_model.fp16.safetensors` into `model.dir/test_adapter`, leaves `README.md` and the plain weights alone, a second call makes no weights request (`1` request total); `is_adapter_repo` on the listing/config, empty listing, null config; `default_id("guoyww/animatediff-motion-adapter-v1-5-2")` |
@@ -479,31 +485,29 @@ The Java fixtures were generated in a scratch directory outside the repository (
 21.0.11 (`javac --release 21`); only the generated files were copied into `rust/fixtures/media/diffusion/video_java/`.
 The `ref-video-*` folders are copies of the existing Java test resources.
 
-**Whole-crate test run.** `cargo test -p jllm-media` runs **158 passed, 0 failed, 1 ignored** across the 15 test
-binaries plus 37 library unit tests (the ignored test is the pre-existing Whisper Metal audio benchmark); the new
-`video` binary contributes **7 passed**, and `diffusion.rs` (17), `diffusion_d4.rs` (9) and `wan.rs` (8) all still
-pass.
+**Whole-crate test run.** `cargo test -p jllm-media` runs **166 passed, 0 failed, 1 ignored** across the test
+binaries plus 37 library unit tests (the ignored test is the pre-existing Whisper Metal audio benchmark); the `video`
+binary contributes **7 passed**, `diffusion_d4.rs` (9), `diffusion.rs` (21) and `wan.rs` (8) all pass, and the
+`jllm-server` media suite adds 11 tests including the real-pipeline HTTP end-to-end checks.
 
 ## 34.9 Not done and uncertain
 
-* **Metal / D7.** `MetalOps` is not ported: `Devices::open("metal", ...)` returns the explicit WP D7
-  `Unsupported` error, the f16/Metal rows of `VideoTest` (`opsParity` for `swapAxes`, `addRows`, group norm over
-  frames, and the `metal` `f32`/`f16` pipeline comparisons) are not run, and only the CPU float32 numbers are
-  checked. D7 owns `MetalOps` and the Metal device selection.
+* **Metal / GPU validation.** D7 `MetalOps`/`Devices` are merged and the f16/Metal tests live in
+  `docs/33-metal-ops.md`; hardware parity and performance vary by machine and are not re-measured here, while the
+  committed tiny pipeline tests run CPU float32.
 * **Real models and MP4 bytes.** Only the tiny synthetic AnimateDiff and Wan pipelines are on disk; no real
   `stable-diffusion-v1-5` / `animatediff-motion-adapter-v1-5-2` clip was generated and no performance figure was
   measured. MP4 output runs with the local ffmpeg (`/opt/homebrew/bin/ffmpeg` here) and is checked for the `ftyp`
   box and matching lengths; its encoded bytes depend on the ffmpeg build and are not compared with Java's ffmpeg
   output. When ffmpeg is absent the test prints a skip and the `mp4` error path is still checked.
-* **SV4 HTTP end-to-end with the real pipeline.** The server-side `MediaVideoPipeline` and `MediaVideoEncoder`
-  adapters are wired and compile, but the existing SV4 media tests still use their fake pipeline/encoder and
-  `VideoHttp::new` keeps the unavailable boundary; a live HTTP test through the real pipeline (and loading video
-  models from `Main`/CL1) is left to CL1/SV4 integration. The `VideoApi` protocol is intentionally present in both
-  `jllm-media::diffusion::video_api` (port of `VideoApi.java`, callable directly) and `jllm-server::video_http`
-  (the SV4 HTTP layer); the server adapter is the bridge to the media functions.
-* **`VideoCli` registration.** `video_cli::run` and `run_wan` work and are tested writing files, but the `jllm video`
-  subcommand/help text in `Main` waits for CL1. The Java `VideoCli` picks a `ThreadLocalRandom` seed when unset; Rust
-  uses `/dev/urandom` (or a hash fallback), so an unseeded run is random in both.
+* **SV4 / CLI integration.** `MediaVideoPipeline` and `MediaVideoEncoder` are wired into `jllm serve`'s
+  `serve --video-model`, and `jllm-server` has a tiny end-to-end HTTP generation test on the committed fixtures; the
+  existing SV4 protocol tests still use fake pipelines and `VideoHttp::new` keeps the legacy fallback encoder. The
+  `VideoApi` protocol is intentionally present in both `jllm-media::diffusion::video_api` (port of `VideoApi.java`,
+  callable directly) and `jllm-server::video_http` (the SV4 HTTP layer); the server adapter bridges the two.
+* **`VideoCli` registration.** `jllm video`, `serve --video-model` and `download --video-model` now call the merged
+  `VideoCli::run`/`VideoModels` paths (tested on the tiny fixtures); Java's `ThreadLocalRandom` unseeded choice is
+  `/dev/urandom` (or hash fallback), so an unseeded run is random in both.
 * **Hub download edge.** The fake-Hub test covers listing, config, fp16-only selection and no re-download; the
   free-space failure branch, revision handling on a live Hub and the large adapter/weights files are not exercised
   (same limitation as D4/D5). `VideoModels::load` shares `ImageModels::resolve` for the base model.

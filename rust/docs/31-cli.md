@@ -58,12 +58,12 @@ The ten commands of Java `Main` and what each does:
 | command | Java entry point | Rust path and main calls |
 |---|---|---|
 | `config` | `s.describe()` | prints the effective settings and each value's source (`Settings::describe`); no model, no Hub |
-| `download` | `ModelLoader.download` (or `ImageModels.resolve` / `VideoModels.resolveAdapter` when a media model is set) | `ModelLoader::download` for text/GGUF; image and video branches return the named WP D4 / D6 boundary |
+| `download` | `ModelLoader.download` (or `ImageModels.resolve` / `VideoModels.resolveAdapter` when a media model is set) | `ModelLoader::download` for text/GGUF; `jllm_media::diffusion::image_models::resolve` for `image.model`; `video_models::resolve_adapter` plus the base model resolve for `video.model`, printing each resolved folder as Java does |
 | `chat` | `Main.chat(load(...), s)` | interactive REPL over `Engine::render_chat` and `Engine::generate`, `/clear`, `/quit` |
 | `run` | `Main.run(load(...), s)` | one chat-templated (or `--raw`) completion streamed to stdout, stats to stderr; `--image` uses `MediaChat` |
-| `serve` | `Main.serve(load(slots), model, s, hub)` | `ModelLoader::load_slots`, `ModelLoader::extra_engine`, `SlotPool`, `ApiServer::on_slots`, optional `AudioRoutes` |
-| `image` | `Main.image(s, hub)` → `ImageCli.run` | usage check, then the clear WP D4 boundary (the D4 pipeline is not in this tree) |
-| `video` | `Main.video(s, hub)` → `VideoCli.run` | usage check, `video.enabled` check, then the clear WP D6 boundary |
+| `serve` | `Main.serve(load(slots), model, s, hub)` | `ModelLoader::load_slots`, `ModelLoader::extra_engine`, `SlotPool`, optional D4/D6 `ImageHttp`/`VideoHttp` (with `MediaImagePipeline`/`MediaVideoPipeline` + `MediaVideoEncoder`), `ApiServer::on_slots`, optional `AudioRoutes` |
+| `image` | `Main.image(s, hub)` → `ImageCli.run` | usage check, then `jllm_media::diffusion::image_cli::run` (D4 `ImageModels`/`ImagePipeline`/`Imaging`) |
+| `video` | `Main.video(s, hub)` → `VideoCli.run` | usage check, `video.enabled` check, then `jllm_media::diffusion::video_cli::run` (D6 `VideoModels`/`VideoPipeline`/`VideoEncoder`, Wan) |
 | `transcribe` | `AudioCli.transcribe` | `jllm_media::audio::audio_cli::transcribe` (A3/A4/A5) |
 | `speak` | `AudioCli.speak` | `jllm_media::audio::audio_cli::speak` (A4/A5) |
 | `bench` | `Main.bench(load(...), s)` | `bench.prompt-repeat` repeated sentences, warm-up, per-round prefix eviction, printed prefill/decode rates |
@@ -81,12 +81,12 @@ args
  │
  └─ dispatch(cmd, &s, &hub, s.model.repo)
        ├─ "config"    → print!(s.describe())
-       ├─ "download"  → ModelLoader::download / clear D4-D6 boundary
+       ├─ "download"  → ModelLoader::download / ImageModels::resolve / VideoModels::resolve_adapter
        ├─ "chat"      → load(1 slot) → REPL
        ├─ "run"       → load(1 slot) → template or raw → generate → stats
-       ├─ "serve"     → load_slots(n) → extra engines → SlotPool → ApiServer → serve
-       ├─ "image"     → usage / D4 boundary
-       ├─ "video"     → usage / video.enabled / D6 boundary
+       ├─ "serve"     → load_slots(n) → extra engines → SlotPool → ImageHttp/VideoHttp → ApiServer → serve
+       ├─ "image"     → usage → ImageCli::run
+       ├─ "video"     → usage / video.enabled → VideoCli::run
        ├─ "transcribe"→ AudioCli::transcribe
        ├─ "speak"     → AudioCli::speak
        ├─ "bench"     → load(1 slot) → warm-up → rounds
@@ -129,7 +129,7 @@ argument; stray positionals and unknown keys are Java's errors. A few keys are p
 | bad media command usage (`image` without `--image.model`, `video` without `--video-model`, `video.enabled=false`) | message, 2 | message, 2 |
 | `speak` without `--prompt`, `transcribe` without `--audio`, unparsable `--speed` | `IllegalArgumentException` message, exit 2 | same message, exit 2 |
 | missing `--config` file / other I/O or unexpected runtime error | JVM exits 1 (uncaught exception or IOException) | message to stderr, 1 |
-| unsupported unported package (WP D4/D6 boundary, WP C5 paged CPU cache, WP X3 metal, etc.) | Java runs it when present | clear `unsupported: ...` message naming the package, 1 |
+| unported package boundary that remains (e.g. WP X4 Metal families such as Qwen3-Next / hybrid / Mamba Metal) | Java runs it when present | clear `unsupported: ...` message naming the package, 1 |
 
 The launcher's JVM-only knobs are gone: `JLLM_XMX`, `JLLM_DIRECT_MEMORY`, `JAVA_OPTS`, `JLLM_NO_BUILD`, `JLLM_CPU_NATIVE`
 and `scripts/jvm-memory.sh` do not apply to the native binary. The Rust code uses process memory directly and
@@ -157,9 +157,9 @@ stderr: stats line + ", finish=" + finish_reason
 
 The statistics line is `fmt::stats_line`: `prompt tok (cached), prefill N ms, generated in N ms = N tok/s`, plus the
 speculation suffix when `drafted_tokens > 0`; `%.0f`/`%.1f` use `jllm_metal::java::fixed` (Java HALF_UP formatting).
-The image branch prints `N image(s) -> N prompt tokens, 0 ms to encode (0 new)` while the loader still refuses an
-attached projector (see §31.11) and the debug (`JLLM_VISION_DEBUG=true`, Java `-Djllm.vision.debug`) prompt / top-5 /
-token listing uses the same text.
+The image branch prints `N image(s) -> N prompt tokens, X ms to encode (Y new)` from the engine's attached vision
+context (`MediaVision::last_encode_ms` / `last_encoded_images`; `0 ms (0 new)` when no projector is attached) and the
+debug (`JLLM_VISION_DEBUG=true`, Java `-Djllm.vision.debug`) prompt / top-5 / token listing uses the same text.
 
 `chat` reads stdin with Java `readLine` semantics (`\n`, `\r`, `\r\n`), prints `\n> `, handles `/quit`, `/clear`, blank
 lines, keeps `chat.system` as the first system message, renders with `chat.thinking`, streams the answer, prints
@@ -190,16 +190,21 @@ loop. The `Engine` and sampler already guarantee greedy/sampled output equality 
    mixed config when `ModelLoader::mixed_wanted` says so, and `enable_paged_housekeeping(server.kv-idle-release-seconds)`.
    With `slots > 1` the Java startup line is printed:
    `Slots: N engines on the shared weights, context C each, paged KV cache shared through its prefix tree|own KV caches, mixed scheduler (one queue, mixed passes)|decode steps batched across slots|decoding one slot at a time`.
-6. Media models: image and video pipeline loading belong to WP D4 / D6 and are not in this tree; if configured, the
-   command returns a clear `unsupported: ... WP D4/D6` error before accepting connections (nothing is stubbed).
-7. `ApiServer::on_slots` binds `host:port`; image limits are set from `vision.max-image-bytes`,
-   `vision.max-image-pixels`, `vision.allow-private-urls`.
+6. Media models: when `image.model` is set, `ImageModels::load` builds the D4 pipeline and wraps it in
+   `MediaImagePipeline`, prints `Image model <id>: <description>` and attaches `ImageHttp`; when `video.enabled` and
+   `video.model` are set, `VideoModels::load` builds the D6 pipeline and wraps it in `MediaVideoPipeline` +
+   `MediaVideoEncoder` with `VideoConfig { ffmpeg: resolve_ffmpeg(video.ffmpeg), default_format: video.format }`,
+   prints `Video model <id>: <description>` and attaches `VideoHttp`. Both are loaded before the socket is bound.
+7. `ApiServer::on_slots` binds `host:port`; images/videos are attached with `with_images`/`with_video`, and image
+   limits are set from `vision.max-image-bytes`, `vision.max-image-pixels`, `vision.allow-private-urls`.
 8. When `audio.stt-model` / `audio.tts-model` is set, each repository is loaded in order (download via
    `ModelLoader::download` when `config.json` is absent, detect Whisper / OuteTTS, build the server's `WhisperModel` or
    OuteTTS speech adapter, print `Audio model <description>`), and `AudioRoutes` (plus `/api/audio/models`) is attached.
 9. Print
-   `Listening on http://<host>:<port>  (chat UI at /, API at /v1/chat/completions)`, then `server.serve()` blocks until
-   the process is stopped; cleanup closes the server, stops the pool, closes extra engines and the first engine.
+   `Listening on http://<host>:<port>  (chat UI at /, API at /v1/chat/completions)`, appending
+   `, /v1/images/generations` / `, /v1/videos/generations` when those routes are present, then `server.serve()` blocks
+   until the process is stopped; cleanup closes the server, drops the media handlers, stops the pool, closes extra
+   engines and the first engine.
 
 `run`/`chat`/`bench` own the loaded engine; `serve` moves the shared engine out of `Loaded` with `Loaded::into_engine`
 (so dropping the loader handle cannot close a slot the pool still uses). The `ApiServer` handler and media route
@@ -207,22 +212,24 @@ details are in [18 API server](18-api-server.md); `SlotPool`, `Admission`, `Prio
 
 ## 31.6 The media commands
 
-📐 **download.** With `image.model` or `video.model` set, Java calls the image/video model resolvers. Those resolvers
-(`ImageModels`, `DiffusersRepo`, `VideoModels`) are WP D4 / D6 and are not in this tree; the Rust command returns an
-`unsupported` error naming the package. Without a media source it calls `ModelLoader::download(s, hub, model)`, which
-handles a local GGUF, a GGUF repository with file/quant selection, or a safetensors repository (the same function the
-Java command calls).
+📐 **download.** With `image.model` set, Java calls `ImageModels.resolve` and prints the folder; Rust calls
+`jllm_media::diffusion::image_models::resolve(s, hub, source)` and prints it. With `video.model` set, Java calls
+`VideoModels.resolveAdapter` then `ImageModels.resolve(video.base-model)` and prints both; Rust does the same through
+`video_models::resolve_adapter` and `image_models::resolve`. Without a media source it calls
+`ModelLoader::download(s, hub, model)` for local GGUF / GGUF repository selection / safetensors download.
 
-**image.** Missing `image.model` prints the exact Java usage line to stderr and exits 2. Otherwise `ImageCli` /
-`ImageModels` / `ImagePipeline` / `Imaging` (all D4) are not ported, so the command reports
-`unsupported: image generation for '<source>' (... — WP D4) is not available in this build` and exits 1. The lower
-diffusion layers merged here (`CpuOps`, `ClipText`, `ClipTokenizer`, `Umt5Encoder`, `Scheduler`, `UNet`, `Vae`, `Rng`,
-`WavTokenizer`/audio decoder) are not a complete `ImagePipeline`, so pretending with a fake pipeline would be wrong.
+**image.** Missing `image.model` prints the exact Java usage line to stderr and exits 2. Otherwise
+`jllm_media::diffusion::image_cli::run(s, hub, source)` resolves/loads the merged D4 `ImageModels` / `DiffusersRepo` /
+`ImagePipeline` with the `image.*` settings (and `--steps`, `--guidance`, `--seed`, `--width`, `--height`,
+`--scheduler`, `--negative`, `--init`, `--mask`, `--strength`, `--out`), prints `description()`, progress and the Java
+summary line, and writes the PNG file(s) with `Imaging.png`; an incomplete local diffusers folder fails with
+`<source> is not a complete diffusers folder ...` (exit 1).
 
 **video.** Missing `video.model` prints Java's usage and exits 2; `video.enabled=false` prints
-`video generation is switched off (video.enabled=false)` and exits 2. Otherwise the AnimateDiff / Wan pipeline
-(`VideoModels`, `VideoPipeline`, `VideoEncoder`, `VideoCli`) belongs to WP D6 and the command returns the named
-unsupported error.
+`video generation is switched off (video.enabled=false)` and exits 2. Otherwise
+`jllm_media::diffusion::video_cli::run(s, hub, source)` loads the D6 `VideoModels` / AnimateDiff (or Wan 2.1 when the
+source is a Wan folder) pipeline and encodes the clip with `VideoEncoder` (GIF / WebP / MP4), writing the file chosen by
+`--out` / `video.out` / `video.format`.
 
 **transcribe.** `Main` passes `AudioCli.transcribe(s, hub, model, --audio, --language, --translate == "true",
 --format (default "text"), --words == "true")`. The Rust command calls `jllm_media::audio::audio_cli::transcribe` and
@@ -294,9 +301,9 @@ prints the timing line to stderr.
 | `Main.run` / `Main.runWithImages` | `text::run` / `run_with_images` | `MediaChat.render`, `Engine::generate_media`, formatting |
 | `Main.chat` | `text::chat` | Java `readLine` and `trim` semantics |
 | `Main.bench` | `text::bench` | same prompt, warm-up, eviction and printf line |
-| `Main.serve` | `serve::serve` | `ApiServer::on_slots`, `SlotPool::new`, `extra_engine`, audio routes, cleanup |
-| `Main.image` / `Main.video` | `media::image` / `media::video` | exact usage and switch; pipeline boundaries WP D4/D6 |
-| `Main.download` media branches | `media::download` | text/GGUF through `ModelLoader::download`; media branches D4/D6 |
+| `Main.serve` | `serve::serve` | `ApiServer::on_slots`, `SlotPool::new`, `extra_engine`, `ImageHttp`/`VideoHttp` via `Media*` adapters, audio routes, cleanup |
+| `Main.image` / `Main.video` | `media::image` / `media::video` | exact usage and switch, then `ImageCli::run` / `VideoCli::run` |
+| `Main.download` media branches | `media::download` | text/GGUF through `ModelLoader::download`; image/video through `ImageModels::resolve` / `VideoModels::resolve_adapter` and `ImageModels::resolve` |
 | `AudioCli.transcribe` / `speak` | `media::transcribe` / `speak` → `jllm_media::audio::audio_cli` | A5 glue; `AudioCli.load` uses `ModelLoader::download` |
 | `Main.statsLine` | `fmt::stats_line` | same format and speculation suffix |
 | `String.format("%.Nf")` | `fmt::fixed` → `jllm_metal::java::fixed` | HALF_UP of the shortest round-trip decimal, like Java |
@@ -312,9 +319,9 @@ prints the timing line to stderr.
 | `Main` `catch (HuggingFaceHub.GgufSelectionException)` and lets other exceptions escape with a stack trace | `DispatchError` prints the message and maps `Error::exit_code()` (2 for `InvalidArgument`/`Json`, 1 otherwise) | same exit status without Java's stack trace noise; error texts are the crate's Java messages |
 | `Main.image` exits 2 after usage, `Main.video` missing model exits 2; `video.enabled` check | same strings and codes via `DispatchError::usage` | exact compatibility |
 | `System.exit(2)` inside `Main.image`/`video` | returned error goes through the single exit-status path | easier to test and no abrupt process exit inside a helper |
-| `Main.serve` builds `ImageHttp`/`VideoHttp` and loads D4/D6 pipelines | returns a clear `unsupported` error naming WP D4/D6 when `image.model`/`video.model` is set | the D4/D6 packages are not merged; the server/media route code is ready but has no real pipeline to load |
-| `ImageCli.run` / `VideoCli.run` | named WP D4/D6 boundary | D1–D3 operations exist but `ImagePipeline`, `Imaging`, `VideoPipeline`, `VideoEncoder` do not |
-| `Engine.vision().lastEncodeMs()` in `run --image` | prints `0 ms to encode (0 new)` | `MediaVision` trait has no counters until the loader/V3 attachment is wired; the loader currently returns the clear WP V2/V3 boundary when a projector is found (C6b CPU embeddings are not merged) |
+| `Main.serve` builds `ImageHttp`/`VideoHttp` and loads D4/D6 pipelines | builds `MediaImagePipeline` / `MediaVideoPipeline` + `MediaVideoEncoder`, attaches them and prints the same startup lines and media route suffixes | D4/D6 are merged; adapters bridge the server's `Send + Sync` traits |
+| `ImageCli.run` / `VideoCli.run` | calls the merged `jllm_media::diffusion::{image_cli,video_cli}::run` | same files, flags, output lines and errors |
+| `Engine.vision().lastEncodeMs()` in `run --image` | reads `MediaVision::last_encode_ms` / `last_encoded_images` from the engine's attached `VisionContext` | `jllm-media` registers its `VisionOpener` with the loader via `install_loader()` in `main`; no projector prints 0 |
 | Java `-Djllm.vision.debug` property | `JLLM_VISION_DEBUG=true` environment variable | Rust modules use environment variables for JVM properties (see chapters 07, 12, 14, 24) |
 | `OuteTts.load` / `AudioCli.load` used the Java `ModelLoader` | wired to Rust `ModelLoader::load` / `ModelLoader::download`; `OuteTts::load` now really loads the codec and language model | the earlier Rust stub returned "WP L1 not ported"; L1 is merged now |
 | server audio speed | `AudioRoutes` calls `jllm_media::audio::time_stretch::stretch` | A4 is merged; the old WP A4 error is gone |
@@ -325,16 +332,19 @@ prints the timing line to stderr.
 
 * **Unit (`src/fmt.rs`) — 1 test**: Java `BufferedReader.readLine` line endings (`\n`, `\r`, `\r\n`), EOF, and
   `fixed` rounding (2.5 -> 3, 2.675 -> 2.68), `is_java_blank`.
-* **Integration (`tests/cli.rs`) — 9 tests** with the binary `CARGO_BIN_EXE_jllm`:
+* **Integration (`tests/cli.rs`) — 10 tests** with the binary `CARGO_BIN_EXE_jllm`:
   1. `help_unknown_command_and_exit_codes`: empty / `-h` / `--help` produce the exact Java `usage` text on stderr and
      exit 0; an unknown command prints `unknown command: bogus` + usage and exits 2.
   2. `config_prints_defaults_and_sources_like_java`: `config` output is byte-equal to the Java `Settings.describe()`
      golden `fixtures/settings/defaults.txt`; flags show `(command line)`.
   3. `settings_errors_match_java_messages_and_exit_2`: unknown option, stray argument, bad integer and missing
      `--config` file (exit 1, path in the message) match the Java texts.
-  4. `download_and_media_boundaries`: missing local `.gguf` exits 2 with `no such GGUF file: ...`; `download` media
-     branches name D4/D6; `image`/`video` usage exits 2; `video.enabled=false` exits 2; configured image/video models
-     return the named WP D4/D6 `unsupported` error; `serve --model none` without media exits 2.
+  4. `download_and_media_boundaries`: missing local `.gguf` exits 2 with `no such GGUF file: ...`; a local directory
+     that is not a diffusers/image or motion-adapter folder fails with the Java resolver message (wired D4/D6);
+     `image`/`video` usage exits 2; `video.enabled=false` exits 2; `serve --model none` without media exits 2.
+  4b. `image_and_video_commands_run_on_the_tiny_diffusion_fixtures`: `download --image-model <local tiny-sd>` prints
+     the local folder; `image` generates a 64×64 PNG through the merged D4 pipeline; `video` encodes a 1-frame GIF
+     through the merged D6 AnimateDiff pipeline (each part skips with a message if its tiny fixture is absent).
   5. `audio_command_arguments_before_loading`: `speak` missing prompt and bad speed and `transcribe` missing audio give
      Java's messages and exit 2 without a Hub request.
   6. `run_chat_and_bench_on_the_tiny_model`: copies `fixtures/cli/tiny-qwen2` to a temporary `--dir`, runs `run --raw`
@@ -358,35 +368,31 @@ above.
 
 ## 31.11 What is left undone or uncertain
 
-* **Image and video commands.** `jllm image` and `jllm video` (and the image/video branches of `jllm download`) are
-  blocked by WP D4 (`ImageModels`, `DiffusersRepo`, `ImagePipeline`, `Imaging`, `ImageStore`, `ImageApi`) and WP D6
-  (`VideoModels`, `VideoPipeline`, `VideoEncoder`, `VideoCli`, `VideoApi`); D1–D3 operation/text/scheduler/UNet/VAE code
-  is merged but there is no pipeline to drive it. The CLI returns an explicit `unsupported` error naming the package
-  instead of a stub result, after the exact Java usage / switch checks.
-* **`serve --image-model` / `--video-model`.** Same D4/D6 boundary: the server routes (`ImageHttp`, `VideoHttp`) and
-  validation are in `jllm-server`, but no real pipeline can be loaded, so `serve` stops with the named error before
-  binding the socket. `serve --model none --audio.stt-model ...` works (audio-only server) once an audio model is
-  provided; `--model none` with no media/audio is Java's `IllegalArgumentException`.
-* **Vision projectors.** `run --image` has the Java decode/mark/render/debug path wired to `jllm-media::vision`, but
-  `ModelLoader::attach_vision` still returns the clear WP V2/V3 boundary when a projector is found and V3/C6b would be
-  needed for the CPU backend to accept embeddings (`CpuModel::supports_embeds` is false); the encode-milliseconds line
-  therefore prints 0 rather than the Java VisionContext counters. `vision.debug` is `JLLM_VISION_DEBUG=true`.
-* **Paged / multi-slot serving on the CPU.** `ModelLoader::load_slots` with `server.slots >= 2` and
-  `backend.kv-paged=auto|true` returns the clear WP C5 boundary (the paged KV slots are not wired into `CpuModel`); a
-  plain flat cache with `--server.slots N --backend.kv-paged false` creates N engines via `extra_engine`, but the CPU
-  model has no batched/paged pass yet so the `Slots:` line says `own KV caches, decoding one slot at a time` rather
-  than the Java batched line. `engine.scheduler=mixed` returns the WP E3/C5 boundary in the loader.
-* **Metal.** `--backend metal` returns WP X3's clear error; `audio.backend=metal` fails with A6's "Metal backend is not
-  available"; `backend=auto` selects CPU when no Metal library is present.
+* **Metal X4 families.** Dense GQA models run on `--backend metal` (and `auto` on macOS) through the merged X3
+  `MetalBackend`; `Qwen3NextMetalBackend`, `HybridMetalBackend`, `MambaMetalBackend`, MLA/MoE split (WP X4) still fail
+  with their clear `Unsupported(... WP X4)` errors. Real Apple Silicon/X8 performance checks remain.
+* **Metal diffusion / audio on Metal** follow their own chapters: `Devices::open("metal")` succeeds when the Metal
+  diffusion backend is available (`auto` picks it); audio `audio.backend=metal` uses A6's backend selection with its
+  CPU fallback rules.
+* **Vision projector registration for library embedders.** The CLI's `main` (and the console model manager) call
+  `jllm_media::vision::vision_context::install_loader()` so `ModelLoader::attach_vision` can open a `VisionContext`
+  without a crate cycle. A library caller that links `jllm-engine` and `jllm-media` separately must call it before
+  loading a GGUF with an mmproj; `run --image` then reports the real `last_encode_ms` / `last_encoded_images` counters.
+  `vision.debug` is `JLLM_VISION_DEBUG=true`.
+* **Paged / multi-slot serving on the CPU.** `ModelLoader::load_slots` now builds a shared paged `KvPool` (C5) for
+  `server.slots >= 2` / `backend.kv-paged=true` / sparse / tiered / mixed, wraps slots in `BatchGroup` (E3) and prints
+  the Java `Slots: ... paged KV cache ... batched/mixed` line. `ContextBudget::direct_free` still does not reflect
+  slab usage; existing `ServerSlotsTest`-style real-model HTTP checks remain in the engine/server suites.
+* **Console server start-up.** Java `Main` has no console-server command; the console is a separate server (`ConsoleServer`
+  APIs) and was not started by `jllm`; its media controllers/tool registry remain W4–W6 scope.
 * **Speak without large fixtures.** The `speak` integration check skips because the WavTokenizer GGUF and OuteTTS
   checkpoint are not committed (they live in the git-ignored cache / Hub). The Rust `OuteTts::load` path is wired to
   `ModelLoader::load` and `WavTokenizerDecoder`, and `AudioCli.speak` uses A4/A5 code already checked by
   `jllm-media` tests with the fake tone model; a real OuteTTS end-to-end run needs those fixtures.
 * **Server audio Whisper / OuteTTS.** The routes are wired, and `WhisperModel` transcription works on the tiny Whisper
-  fixture; Whisper on Metal (A6) and real OuteTTS synthesis need the unported/absent pieces above. The server-side
-  speech path uses its own `synthesize_long` splitting (the existing SV4 route code) and now stretches speed with A4's
-  `time_stretch`; it was not compared against the Java `AudioTest` tone with speed != 1 because the route tests are in
-  `jllm-server` and were left unchanged.
+  fixture; Whisper on Metal (A6) and real OuteTTS synthesis need the large fixtures/cache. The server-side speech path
+  uses `audio_api::speech` with A4's `Speech::synthesize_long` and `time_stretch`; the `jllm-server` media tests cover
+  the fake tone with speed 2 and optional real OuteTTS.
 * **JVM-only launcher features.** `JAVA_OPTS` `-Djllm.*` switches are not forwarded to Rust; equivalent environment
   variables are as documented in the chapters that own each feature (`JLLM_METAL_AUTO_BATCH`,
   `JLLM_CPU_DETERMINISTIC`, `JLLM_VISION_DEBUG`, `JLLM_ENGINE_*`, ...). `scripts/jvm-memory.sh` is not used.

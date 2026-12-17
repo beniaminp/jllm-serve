@@ -187,21 +187,26 @@ fn download_and_media_boundaries() {
         text(&out.stderr)
     );
 
-    let out = run(cwd.path(), &["download", "--image-model", "stabilityai/sd-turbo"], None);
-    assert_eq!(out.status.code(), Some(1));
-    assert!(text(&out.stderr).contains("WP D4"), "{}", text(&out.stderr));
+    // Media resolvers are wired (D4/D6): a local directory that is not a diffusers/motion-adapter folder fails with the
+    // Java resolver message, without a Hub request; the commands reach these loaders instead of a WP boundary.
+    let not_image = cwd.path().join("not-an-image-model");
+    fs::create_dir_all(&not_image).unwrap();
+    let not_image_s = not_image.to_str().unwrap().to_string();
+    let out = run(cwd.path(), &["download", "--image-model", &not_image_s], None);
+    assert_eq!(out.status.code(), Some(1), "{}", text(&out.stderr));
+    assert!(text(&out.stderr).contains("is not a complete diffusers folder"), "{}", text(&out.stderr));
 
-    let out = run(cwd.path(), &["download", "--video-model", "guoyww/animatediff-motion-adapter-v1-5-2"], None);
-    assert_eq!(out.status.code(), Some(1));
-    assert!(text(&out.stderr).contains("WP D6"), "{}", text(&out.stderr));
+    let out = run(cwd.path(), &["download", "--video-model", &not_image_s], None);
+    assert_eq!(out.status.code(), Some(1), "{}", text(&out.stderr));
+    assert!(text(&out.stderr).contains("is not a motion adapter folder"), "{}", text(&out.stderr));
 
     let out = run(cwd.path(), &["image"], None);
     assert_eq!(out.status.code(), Some(2));
     assert!(text(&out.stderr).starts_with("usage: jllm image"));
 
-    let out = run(cwd.path(), &["image", "--image-model", "x", "--prompt", "hi"], None);
-    assert_eq!(out.status.code(), Some(1));
-    assert!(text(&out.stderr).contains("WP D4"), "{}", text(&out.stderr));
+    let out = run(cwd.path(), &["image", "--image-model", &not_image_s, "--prompt", "hi"], None);
+    assert_eq!(out.status.code(), Some(1), "{}", text(&out.stderr));
+    assert!(text(&out.stderr).contains("is not a complete diffusers folder"), "{}", text(&out.stderr));
 
     let out = run(cwd.path(), &["video"], None);
     assert_eq!(out.status.code(), Some(2));
@@ -211,13 +216,120 @@ fn download_and_media_boundaries() {
     assert_eq!(out.status.code(), Some(2));
     assert_eq!(text(&out.stderr).trim_end(), "video generation is switched off (video.enabled=false)");
 
-    let out = run(cwd.path(), &["video", "--video-model", "x", "--prompt", "hi"], None);
-    assert_eq!(out.status.code(), Some(1));
-    assert!(text(&out.stderr).contains("WP D6"), "{}", text(&out.stderr));
+    let out = run(cwd.path(), &["video", "--video-model", &not_image_s, "--prompt", "hi"], None);
+    assert_eq!(out.status.code(), Some(1), "{}", text(&out.stderr));
+    assert!(text(&out.stderr).contains("is not a motion adapter folder"), "{}", text(&out.stderr));
 
     let out = run(cwd.path(), &["serve", "--model", "none", "--port", "0"], None);
     assert_eq!(out.status.code(), Some(2));
     assert_eq!(text(&out.stderr).trim_end(), "--model none needs --image.model or --video.model");
+}
+
+#[test]
+fn image_and_video_commands_run_on_the_tiny_diffusion_fixtures() {
+    let cwd = TempDir::new("media");
+    let sd = manifest().join("../../fixtures/media/diffusion/repo/tiny-sd");
+    let adapter = manifest().join("../../fixtures/media/diffusion/repo/tiny-motion-adapter");
+    // download of a local image model resolves and prints the folder without the Hub
+    if sd.join("model_index.json").is_file() {
+        let sd_s = sd.to_str().unwrap();
+        let out = run(cwd.path(), &["download", "--image-model", sd_s], None);
+        assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+        assert_eq!(text(&out.stdout).trim(), sd_s);
+    }
+    if !sd.join("unet/diffusion_pytorch_model.safetensors").is_file() {
+        eprintln!("SKIPPED: tiny-sd diffusers fixture is absent at {}", sd.display());
+        return;
+    }
+    let sd_s = sd.to_str().unwrap().to_string();
+    let out_png = cwd.path().join("picture.png");
+    let out_png_s = out_png.to_str().unwrap().to_string();
+    let args: Vec<&str> = vec![
+        "image",
+        "--image-model",
+        &sd_s,
+        "--prompt",
+        "a cat",
+        "--backend",
+        "cpu",
+        "--image.backend",
+        "cpu",
+        "--image.precision",
+        "f32",
+        "--image.vae-tile",
+        "64",
+        "--image.vae-tile-overlap",
+        "8",
+        "--steps",
+        "1",
+        "--guidance",
+        "0",
+        "--seed",
+        "7",
+        "--scheduler",
+        "euler",
+        "--width",
+        "64",
+        "--height",
+        "64",
+        "--out",
+        &out_png_s,
+    ];
+    let out = run(cwd.path(), &args, None);
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+    let img = jllm_media::diffusion::imaging::decode(&fs::read(&out_png).unwrap()).unwrap();
+    assert_eq!((img.width, img.height), (64, 64));
+
+    if !adapter.join("diffusion_pytorch_model.safetensors").is_file() {
+        eprintln!("SKIPPED: tiny-motion-adapter fixture is absent at {}", adapter.display());
+        return;
+    }
+    let adapter_s = adapter.to_str().unwrap().to_string();
+    let out_gif = cwd.path().join("clip.gif");
+    let out_gif_s = out_gif.to_str().unwrap().to_string();
+    let args: Vec<&str> = vec![
+        "video",
+        "--video-model",
+        &adapter_s,
+        "--base-model",
+        &sd_s,
+        "--prompt",
+        "a cat",
+        "--backend",
+        "cpu",
+        "--video.backend",
+        "cpu",
+        "--video.precision",
+        "f32",
+        "--video.ffmpeg",
+        "off",
+        "--frames",
+        "1",
+        "--fps",
+        "8",
+        "--steps",
+        "1",
+        "--guidance",
+        "0",
+        "--seed",
+        "7",
+        "--scheduler",
+        "ddim",
+        "--width",
+        "64",
+        "--height",
+        "64",
+        "--image.vae-tile",
+        "64",
+        "--image.vae-tile-overlap",
+        "8",
+        "--out",
+        &out_gif_s,
+    ];
+    let out = run(cwd.path(), &args, None);
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+    let gif = fs::read(&out_gif).unwrap();
+    assert_eq!(&gif[..6], b"GIF89a");
 }
 
 #[test]
