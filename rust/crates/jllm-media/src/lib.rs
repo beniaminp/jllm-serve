@@ -1,17 +1,22 @@
 //! vision, audio, diffusion and video.
 //!
-//! Work packages A1 (audio front end), A2 (Whisper on the CPU), A3 (the transcriber), V1 (picture front end), V2
-//! (projector, CPU vision encoder) and V3 (vision context, MediaChat) are here; the other models and the Metal paths
-//! (A4 on, D*, V4, A6) come with later packages.
+//! Work packages A1 (audio front end), A2 (Whisper on the CPU), A3 (the transcriber), A4 (OuteText, OuteTts,
+//! WavTokenizerDecoder, TimeStretch, Speech), A5 (AudioApi, AudioCli, AudioModels, AudioSettings, WhisperModel),
+//! V1 (picture front end), V2 (projector, CPU vision encoder), V3 (vision context, MediaChat), D1-D3 (diffusion ops,
+//! text encoders, UNet and VAE) are here; the Metal paths (A6, V4), the image/video pipelines (D4+) come with later
+//! packages.
 //!
 //! * [`audio`]: `audio/Wav`, `Fft`, `LogMel`, `Resampler`, `AudioDecoder`, `AudioEncoder`; `Dense`, `WhisperConfig`,
-//!   `WhisperWeights`, `WhisperNet`, `WhisperCpu`; `WhisperTranscriber`, `WordAligner`, `Transcript`, `Languages`.
+//!   `WhisperWeights`, `WhisperNet`, `WhisperCpu`; `WhisperTranscriber`, `WordAligner`, `Transcript`, `Languages`;
+//!   `OuteText`, `NumberWords`, `OuteTts`, `WavTokenizerDecoder`, `TimeStretch`, `Speech`, `SpeechModel`; `AudioApi`,
+//!   `AudioCli`, `AudioModels`, `AudioSettings`.
 //! * [`vision`]: `vision/ImageDecoder`, `Preprocess`, `Resize`, `ImageParts`, `ImageFetcher`, `Rgb`, `ClipModel`, `Mat`,
 //!   `Mmproj`, `VMath`, `ClipCpu`, `VisionEncoder`, `VisionContext` and `MediaChat`.
 //! * [`diffusion`]: `diffusion/Ops`, `CpuOps`, `Rng`, `Scheduler`, `ClipTokenizer`, `UnigramTokenizer`, `ClipText`,
 //!   `Umt5Encoder`, `UNet`, `Vae` (work packages D1-D3).
 //!
-//! See `rust/docs/12-media-front-ends.md` and `rust/docs/25-diffusion.md`.
+//! See `rust/docs/12-media-front-ends.md`, `rust/docs/15-whisper.md`, `rust/docs/22-audio-transcriber-tts.md`,
+//! `rust/docs/24-vision.md` and `rust/docs/25-diffusion.md`.
 
 pub mod audio;
 pub mod diffusion;
