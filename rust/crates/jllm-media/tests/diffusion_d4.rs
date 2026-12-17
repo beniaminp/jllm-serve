@@ -12,7 +12,7 @@ use std::rc::Rc;
 use common::{dir, f32s, json_file};
 use indexmap::IndexMap;
 use jllm_base::json::{self, Value};
-use jllm_base::{Error, Settings};
+use jllm_base::Settings;
 use jllm_media::diffusion::diffusers_repo;
 use jllm_media::diffusion::image_api::{self, ApiException, Events};
 use jllm_media::diffusion::image_models;
@@ -555,13 +555,13 @@ fn pipeline_validation_and_errors_match_java() {
     let mut c = Cancel { stop: false };
     assert!(matches!(pipe.generate(&r, 1, Some(&mut c)), Err(PipelineError::Cancelled)));
 
-    // Explicit metal either opens the D7 Metal device (macOS GPU / emulator) or gives a clear Unsupported error
+    // D7: the Metal diffusers backend is available when a GPU/emulator exists, otherwise a clear message
     match Devices::open("metal", "f32", false) {
-        Ok(_) => {}
-        Err(e) => assert!(
-            matches!(e, Error::Unsupported(ref m) if m.contains("Metal") || m.contains("metal") || m.contains("D7")),
-            "{e}"
-        ),
+        Ok(mut d) => {
+            assert!(d.description().to_lowercase().contains("metal"), "{}", d.description());
+            d.close();
+        }
+        Err(e) => assert!(e.to_string().contains("the Metal backend is not available on this machine"), "{e}"),
     }
     assert!(Devices::open("cpu", "f32", false).is_ok());
     assert!(Devices::open("auto", "auto", false).is_ok());
