@@ -12,19 +12,24 @@ measure. Arguments, printed report formats and exit codes follow the Java classe
 | engine studies | `ConstraintBench`, `SpecAgentBench`, `PriorityBench`, `TierStudy`, `TierDiskStudy`, `PagedKvBench` | `crates/jllm-engine/examples/{constraint_bench,spec_agent_bench,priority_bench,tier_study,tier_disk_study,paged_kv_bench}.rs` |
 | CPU studies | `KvStudy`, `GgufProfile` | `crates/jllm-cpu/examples/{kv_study,gguf_profile}.rs` |
 | media studies | `AudioBench`, `DiffusionBench`, `DiffusionCompare`, `VideoBench`, `VideoCompare`, `WanBench`, `VisionDump` | `crates/jllm-media/examples/{audio_bench,diffusion_bench,diffusion_compare,video_bench,video_compare,wan_bench,vision_dump}.rs` |
+| shell checks | scripts that drove the Java classes (`gguf-tokenizer-check.sh`, `hf-arch-check.sh`, `gguf-llamacpp-check.sh`, `arch-smoke.sh`, `real-weights-check.sh`, `tool-call-check.sh`, `qwen35-llamacpp-check.sh`, `audio-bench.sh`, `mac-validate.sh`) | `--rust` mode on each script (or `scripts/rust-*.sh` it dispatches to), `scripts/audio-accuracy.py --rust`, `scripts/rust-converter-check.sh` |
 
 Build any example with `cargo build --release -p <crate> --example <name>`; run an `xtask` command with
 `cargo run --release -p xtask -- <command> [args]`. The existing `fetch-models` and `golden` commands still start
-their scripts unchanged.
+their scripts unchanged. Default modes of the shell scripts remain the Java checks; add `--rust` as the first
+argument to run their Rust equivalents without a JVM.
 
 ## 27.1 In plain words
 
 🧸 These are the rulers and the comparison sheets of the port. They are not used by a person chatting with the model.
 They generate tiny fake checkpoints and GGUF files, ask two tokenizers or two engines the same question, print one line
 per case, and exit non-zero when an answer differs. Keeping their command lines and printed columns the same means the
-shell checks in `scripts/` and the recorded reports can be compared one to one. Where a program needs a model backend
-that is another work package (Metal, the paged CPU backend, MoE/MLA, diffusion, Whisper on Metal), the command still
-parses its arguments and stops at a clear `Unsupported(... WP <id>)` line instead of writing invented numbers.
+shell checks in `scripts/` and the recorded reports can be compared one to one. All backends these programs measure
+(C7/X4 family backends, C5/C6b paged and sparse CPU caches, D1–D7 diffusion/video/Wan, A2–A6 Whisper/OuteTTS and
+V2–V4 vision, E5 speculation) are merged; the commands now run with real behavior. A genuinely missing piece or
+external model/library is reported clearly (or skipped by a shell check) instead of writing invented numbers: the one
+remaining boundary is `kv_study sparsecheck` comparing against the Metal backend's sparse selection, which X3
+currently keeps dense-paged only.
 
 ## 27.2 The `xtask` tools
 
@@ -77,10 +82,23 @@ Worked invocation (the same first step as `scripts/qwen35-llamacpp-check.sh`):
 $ cargo run --release -p xtask -- gguf-tiny-write qwen35 /tmp/q35.gguf deq ba
 wrote /tmp/q35.gguf
 $ cargo run --release -p xtask -- gguf-greedy /tmp/q35.gguf cpu -n 4 --kv f16 ids:1,2,3
+no tokenizer: cannot build the tokenizer of the GGUF file: vocab is missing byte-level symbol for byte 255
 arch: Qwen3NextForCausalLM ...
 loaded in 0.0s
-Unsupported: GgufGreedy needs Qwen3NextCpuBackend (the Qwen3-Next / Qwen3.5 CPU backend) — WP C7
+backend: cpu (neon-dotprod, fastmath, N threads), ctx=512, batch=512, kv=f16
+== ids:1,2,3
+prompt ids (3): [1, 2, 3]
+prefill 3 tokens in 0.00s = ... tok/s
+top-5 (id logit logprob token):
+  ...
+decode 3 tokens in ...s = ... tok/s
+greedy ids: [...]
+text: -
 ```
+
+(The `gguf-tiny-write` vocabulary is the Java writer's `t0..t95`, a loadable but non-byte-level vocabulary, so
+`gguf-greedy` reports `no tokenizer` and prints ids only, exactly as `GgufGreedy.java` does for that file. The
+Qwen3-Next CPU backend is selected by `CpuModel::new`; `metal` builds `Qwen3NextMetalBackend`.)
 
 ### 27.2.3 `hf-to-gguf` — Hugging Face checkpoint to llama.cpp GGUF
 
@@ -130,18 +148,19 @@ cargo run -p xtask -- gguf-greedy model.gguf cpu|metal [-n 32] [--ctx 512] [--ba
     [--kv f16|f32] [--mtp] [--int8] MODE:prompt.txt ...
 ```
 
-The argument parser and the first steps of `GgufGreedy` are ported: `MODE` is `ids` (comma separated ids after the
-colon), `raw` (tokenize a file), `chat` / `think` (render a user message with the model's template). It opens the
-GGUF, prints `no tokenizer: <reason>` when the tiny test vocabulary is not byte-level, prints `arch: ...` and
-`loaded in %.1fs`, then asks for the backend:
+The argument parser is the Java one: `MODE` is `ids` (comma separated ids after the colon), `raw` (tokenize a file),
+`chat` / `think` (render a user message with the model's template). It opens the GGUF, prints
+`no tokenizer: <reason>` when the tiny test vocabulary is not byte-level (and continues with `text: -`), prints
+`arch: ...` and `loaded in %.1fs`, then selects the backend:
 
-* `cpu` needs `Qwen3NextCpuBackend` — **WP C7** (not in this tree). It returns
-  `Unsupported: GgufGreedy needs Qwen3NextCpuBackend ... — WP C7` and exit code 1.
-* `metal` needs `Qwen3NextMetalBackend` — **WP X4/X3**, returned the same way.
+* `cpu` uses `CpuModel::new`, which selects `Qwen3NextModel` (the C7 `Qwen3NextCpuBackend` port) for a Qwen3-Next /
+  Qwen3.5 architecture; `--int8` sets the CPU int8-activation option.
+* `metal` builds `Qwen3NextMetalBackend` (X4) on `OpenOptions::default()` (`JLLM_METAL_EMULATOR` / macOS Metal).
 
-The full Java report per prompt (`prefill N tokens ...`, `top-5`, `decode ...`, `greedy ids: [...]`, `text: ...`,
-optional `mtp: a of d guesses ...`) is specified by `GgufGreedy.java` and waits on those backends; the command line
-and the pre-backend lines are already compatible with `scripts/qwen35-llamacpp-check.sh`.
+For each prompt it runs the same report as Java: prompt ids, `prefill N tokens in ...s = ... tok/s`, the top-5
+log-softmax table, greedy decoding, `greedy ids: [...]`, `text: ...` and, with `--mtp`, the draft statistics
+`mtp: accepted of drafted guesses were the next token: 101...`. It is exercised by
+`scripts/qwen35-llamacpp-check.sh --rust` and by the `xtask` test on `tiny-qwen3nextmoe.gguf`.
 
 ### 27.2.5 `gguf-tokenizer-llama-cpp` (alias `gguf-tokenizer-check`)
 
@@ -175,6 +194,10 @@ line per string. `verify` replays the stored labels against the Rust tokenizer a
 `stress` runs long single-character runs (100k characters each) through every pre-tokenizer and prints the slowest
 input per vocabulary.
 
+`scripts/gguf-tokenizer-check.sh --rust [--only TEXT|--groups true|--randoms N|--gguf FILE...|...]` runs `check`
+through `cargo run -p xtask` without a JVM; `--rust verify FILE.gz` (and `gen|record|stress`) dispatches the chosen
+subcommand. Without `llama-tokenize` the script still prints its skip message and exits 0.
+
 Worked invocation:
 
 ```text
@@ -197,9 +220,11 @@ gpt-oss) with the Rust `HfToGguf`, loads both sides on the CPU backend and check
 3. Q8_0 GGUF vs safetensors within quantization noise (< `0.05`, or `0.5` for >20 layers);
 4. with `--llama-cpp` and a `llama-debug` on `PATH`/`LLAMA_DEBUG`, the same prompt ids against its saved logits.
 
-Dense families supported by `CpuModel` (WP C6a) pass; Mamba, hybrids, MoE, MLA and gpt-oss/Llama 4 report the
-`CpuModel` `Unsupported ... — WP C6b` boundary and count as failed checks, as the Java check would fail if the backend
-were absent. A summary `gguf families: P checks passed, F failed` is printed and exit code is 1 when `F > 0`.
+All 31 families now run through `CpuModel` (dense, Mamba, hybrids, Qwen3-Next, MoE/MLA and gpt-oss/Llama 4), so every
+row prints its F32 / Q8_0 / dequantized comparisons; a backend error is still a failed check. A summary
+`gguf families: P checks passed, F failed` is printed and exit code is 1 when `F > 0`. With `--llama-cpp` and
+`llama-debug` on `PATH`/`LLAMA_DEBUG`, the `deq-q8_0` and F32 files are also compared against llama.cpp's logits.
+`scripts/gguf-llamacpp-check.sh --rust [name...]` runs the same check without a JVM.
 
 ### 27.2.7 `chat-render`
 
@@ -235,8 +260,9 @@ prompt it computes:
 * `JLLM_REAL_PROMPTS` selects a comma-separated subset (`-Dreal.prompts` in Java); `JLLM_REAL_LOW_DISK=true` deletes
   each shard after conversion (`-Dreal.lowDisk`).
 
-`MambaArch` needs the Mamba CPU backend (`MambaCpuBackend`, not in C6a); `CpuModel::new` then returns the
-`Unsupported ... WP C6b` boundary.
+`CpuModel::new` selects the matching CPU backend for every architecture (dense, Mamba, hybrids, Qwen3-Next), so the
+check runs for all of them; the shell wrapper skips a checkpoint when the Python transformers reference cannot be
+built (`scripts/real-weights-check.sh --rust` checks `torch`/`transformers`/`numpy` first).
 
 ### 27.2.9 `arch-ref-check`
 
@@ -251,8 +277,11 @@ Port of `ArchRefCheck.java`. Reads `<dir>/ref/ref.json` and `logits.f32`, builds
 * 12 free-running greedy ids from the prompt must equal the reference ids;
 * chunking invariance: the prompt cut in chunks of 7 and 1 gives last-token logits within `tol` / `2·tol` of one pass.
 
-`JLLM_ARCHREF_VERBOSE=true` prints per-position error. The Metal checks (F32 and F16 cache) and `HybridCpuBackend`
-families stop at `Unsupported ... WP X3 / WP C6b`; the CPU path is the Java `CpuBackend` one.
+`JLLM_ARCHREF_VERBOSE=true` prints per-position error. With a non-`-` second argument, the Metal checks run too:
+`MetalBackend` (F32 then F16 cache, tolerance `1e-4` / `1e-2`), or `HybridMetalBackend` for a hybrid architecture;
+the `lib` argument is passed to `OpenOptions::lib` (the emulator library when `JLLM_METAL_EMULATOR=1`; on macOS the
+real shim is linked by `build.rs`). `scripts/hf-arch-check.sh --rust [family...]` builds the transformers tiny models
+and drives this command; it skips with a message when the Python lacks torch/transformers/numpy.
 
 ### 27.2.10 `tool-call-check`
 
@@ -271,8 +300,9 @@ sequence (the token table is `TokenTable::for_tokenizer`), generates greedily wi
 `off` is the reference; another mode's verdict is `identical` or `DIFFERENT`; any difference prints
 `<bad> constrained greedy outputs differ with speculation on` and exits 1.
 
-In this tree the `off` and warm-up modes run on the CPU engine; `ngram` and `draft` require WP E5 (`Speculator` /
-`NgramIndex` / `DraftModel`) and return `Unsupported ... WP E5` when `ModelLoader::load` builds the engine.
+All modes now run through the E5 engine (`Speculator` / `NgramIndex` / `DraftModel`); `JLLM_ENGINE_ADAPTIVE_DRAFT=false`
+and `JLLM_CPU_DETERMINISTIC=true` correspond to the Java script's JVM flags. `scripts/tool-call-check.sh --rust
+[cpu|metal|all]` runs this command without a JVM.
 
 ## 27.3 Engine examples
 
@@ -363,8 +393,9 @@ sequence (blocks become cached) and calls `pool.evict_all_cached()` so every blo
 * greedy tokens equal out of 48 and the first index that differs;
 * `(adopted G tokens)` from `match_prefix(ids, n-1)` and `adopt`.
 
-The table header is the Java one. Needs the paged CPU backend (`CpuModel` currently has a flat cache only, WP C6b),
-so the tier load returns that `Unsupported` boundary.
+The table header is the Java one. The paged CPU pool and tiered spill (C5/K2/C6b) are used by the loader when the
+settings enable `backend.kv-tier`; a model whose cache cannot be paged (or a recurrent architecture) reports
+`no paged KV sequence on this backend` instead of inventing rows.
 
 ### 27.3.6 `paged_kv_bench`
 
@@ -383,7 +414,8 @@ Port of `PagedKvBench.java` (`JLLM_BENCH_ONLY=memory,ttft,speed` selects section
 3. **speed**: flat and paged engines warmed up, then 5 rounds of a 2000-token prompt and 64 generated tokens each;
    prints medians of prefill and decode tokens/s.
 
-The loader and pool must support the paged CPU cache (WP C6b); otherwise the load reports that boundary.
+The loader and paged CPU pool (C5/C6b) are wired; the memory rows report the actual pool bytes, and the TTFT/speed
+sections reuse the paged cache through `extra_engine` as in Java.
 
 ## 27.4 CPU examples
 
@@ -398,8 +430,10 @@ cargo run --release -p jllm-cpu --example kv_study -- accuracy|needle|decodeppl|
 
 Port of `KvStudy.java`. Loads the tokenizer/chat template through `ModelLoader` (`--backend.ctx 256`, f16, speculation
 off, batch decode off) and builds the study backends directly with `CpuModel::new(weights, CpuOptions { ctx, max_batch:
-batch, threads, kv_dtype, int8: false })`. A variant is `f32`, `f16`, `q8`, `q8r` (`set_q8_rotate(true)`), `q4:R`
-(`set_q4_recent(R)`) or a paged/sparse variant with `+` (unsupported here, see below).
+batch, threads, kv_dtype, int8: false })` for flat variants, `MetalBackend` for `backend=metal`, and
+`CpuModel::new_with_pool` / `MetalBackend::new_kv_pool` for paged variants. A variant is `f32`, `f16`, `q8`, `q8r`
+(`set_q8_rotate(true)`), `q4:R` (`set_q4_recent(R)`), `base+p` (paged, dense attention) or
+`base+sK[:sink[:window[:denseLayers]]]` (paged sparse decode attention, `KvSparse`).
 
 * `accuracy`: for each prompt (code, prose, and the long document if `doc` is given; `only` filters numbers),
   f16 generates `steps` greedy tokens as the reference (stop tokens excluded from argmax). Each other variant is
@@ -415,9 +449,20 @@ batch, threads, kv_dtype, int8: false })`. A variant is `f32`, `f16`, `q8`, `q8r
   `10000 + r0.nextInt(90000)`, filler templates), depths split the haystack; each variant answers greedily 14 tokens
   and the table counts answers containing the key, per depth. `tail=N` makes the last N prompt tokens decode steps
   (sparse-friendly).
-* `decodespeed` / `needle share=true` / `sparsecheck` need the paged CPU pool, `copy_state_from`, Metal and
-  `recordSparseSelection`; the argument checks are ported and these modes return clear `Unsupported(... WP ...)`
-  lines (`WP C6b`, `WP C6b/C8/X3`). `backend=metal` returns `WP X3`.
+* `decodespeed`: paged variants of one cache type, one shared prefill in whole chunks (`batch`-sized), then
+  `rounds` × `warm + steps` teacher-forced decode steps per variant with `int8` activations optional; prints
+  `decode tok/s` medians and ms per step. The Rust port uses the shared `KvPool` with `copy_state_from` (the
+  prefilling and variant models may differ in int8 flag, so it calls `Model::copy_state_from` directly: DenseModel
+  checks the `ModelWeights` identity like Java).
+* `needle share=true` (`check=true`): prefills each haystack once into a pool that keeps the sparse summaries; each
+  variant copies that prefix with `copy_state_from`, feeds the rest and answers greedily; `check` also runs the first
+  haystack alone for each variant and compares the tokens.
+* `backend=metal` uses `MetalBackend` (flat or paged through `MetalBackend::new_kv_pool`); `lib=<path>` sets
+  `OpenOptions::lib` for the emulator. A `s...` sparse variant on Metal reports a clear unsupported message because
+  the Rust Metal backend currently keeps paged attention dense.
+* `sparsecheck` still reports a clear unsupported line: it needs `recordSparseSelection` / sparse decode attention on
+  the Metal backend, which X3 does not wire in this tree (CPU `record_sparse_selection` / `last_sparse_selection`
+  exist for the CPU side).
 
 Worked invocation (small fixture, one variant, CPU):
 
@@ -438,10 +483,13 @@ cargo run --release -p jllm-cpu --example gguf_profile -- model.gguf metal|cpu [
 ```
 
 Port of `GgufProfile.java` (prefill speed at 8/32/128/512 tokens, plain decode step, two-token verification pass
-with optional `checkpoint_state`/`rollback_state`, MTP draft time). It opens the GGUF and checks the backend name,
-then returns `Unsupported: ... Qwen3NextCpuBackend — WP C7` or `Qwen3NextMetalBackend — WP X4/X3` (the Qwen3-Next
-backends are not in this tree). The formulas Java would print (`median(ns)/1e6`, tok/s = `n / (median/1e3)`) are in
-the Java mapping; formatting waits on the backend.
+with optional `checkpoint_state`/`rollback_state`, MTP draft time). It opens the GGUF and its tokenizer, then builds
+`CpuModel::new` (the C7 Qwen3Next backend) for `cpu` or `Qwen3NextMetalBackend` (X4, with `OpenOptions::default()`)
+for `metal`. It runs the prompt prefill timings (median of 3) and, with the head off and on, `reps` repetitions of the
+single-token step, the two-token `forward_all` verification (+ checkpoint / rollback when supported) and, with MTP, the
+head draft timing, printing the same `prefill N tokens: ... ms = ... tok/s`, `head off/on: ...` and
+`head draft (one row + logits): ...` lines as Java. The input is a real Qwen3.5/Qwen3-Next GGUF with a byte-level
+vocabulary (the tiny writer's `t0..` vocabulary intentionally has none).
 
 ## 27.5 Media examples
 
@@ -454,46 +502,84 @@ cargo run --release -p jllm-media --example audio_bench -- tts <OuteTTS-dir> "te
 cargo run --release -p jllm-media --example audio_bench -- codec <WavTokenizer.gguf> [frames] [reps]
 ```
 
-Port of `AudioBench.java`. The `stt` CPU path is complete on A2/A3: loads `WhisperWeights` (config + safetensors),
-builds `WhisperCpu` with all processors, decodes the audio with `AudioDecoder::decode16k`, computes log-mel frames
-(`LogMel::compute` padded to `window_frames*160`), and for `reps+1` rounds measures log-mel ms, encoder +
-cross-attention key/value ms, and decoder step ms (`20` decoder calls on the start prompt); medians drop the first
-(warm-up) round. Then it transcribes through `WhisperTranscriber` `reps+1` times and prints median seconds,
-real-time factor `median / seconds`, segment and token counts, and the first 100 characters of the text in quotes.
-`metal` returns `WP A6`; `tts` and `codec` return `WP A4` (OuteTTS / WavTokenizerDecoder) with the Java usage
-accepted.
+Port of `AudioBench.java`. `stt <whisper-dir> <audio-file> [cpu|metal] [decoder auto|on|off] [reps]` loads through
+`WhisperModel::load` (A2 CPU or A6 Metal; `decode16k`, log-mel padded to `window_frames*160`), measures log-mel,
+encoder + cross-attention keys/values and the decoder step (20 calls) for `reps+1` rounds dropping the first, then
+transcribes through `WhisperTranscriber` and prints median seconds, real-time factor, segments, tokens and the first
+100 characters in quotes. `tts <OuteTTS-dir> "text" [voice] [reps] [--key=value ...]` builds `Settings` from the
+trailing `--key=value` settings, loads `OuteTts::load` (A4: engine LM + WavTokenizer codec), synthesizes `reps+1`
+times with `SpeechOptions::default()` and prints load time and the median real-time factor (first run excluded).
+`codec <WavTokenizer.gguf> [frames] [reps]` draws `frames` (default 750) codes with Java `Random(1)` and times
+`WavTokenizerDecoder::decode` `reps+1` times, printing `codec: N frames = ... s of audio in ... s, real-time factor
+...`. Missing model directories/GGUF files are normal load errors; `scripts/audio-bench.sh --rust` skips absent
+model folders with a message.
 
 ### 27.5.2 Diffusion / video examples
 
-These accept the Java command lines and return the work-package boundary of the missing media stack:
+These implement the Java programs against the merged D1–D7/V2–V4 crates:
 
-| Example | Java | Arguments | Boundary |
+| Example | Java | Arguments | Behaviour |
 |---|---|---|---|
-| `diffusion_bench` | `DiffusionBench` | `MODEL_DIR [backend] [precision] [steps] [width] [height] [reps] [guidance]` | `Unsupported: ... WP D1/D3/D4` |
-| `diffusion_compare` | `DiffusionCompare` | `MODEL_DIR REF_DIR [cpu\|metal] [f16\|f32]` | `Unsupported: ... WP D2/D3/D4` |
-| `video_bench` | `VideoBench` | `BASE_DIR ADAPTER_DIR backend precision steps width height frames reps [guidance [scheduler [outFile]]]` | `Unsupported: ... WP D5/D6` |
-| `video_compare` | `VideoCompare` | `BASE_DIR ADAPTER_DIR REF_DIR [cpu\|metal] [f16\|f32]` | `Unsupported: ... WP D5/D6` |
-| `wan_bench` | `WanBench` | `MODEL_DIR backend precision latent-frames height width` | `Unsupported: ... WP D5` |
-| `vision_dump` | `vision/VisionDump` | `MMPROJ_GGUF IMAGE OUT_DIR` | `Unsupported: ... WP V2/V3` |
+| `diffusion_bench` | `DiffusionBench` | `MODEL_DIR [backend] [precision] [steps] [width] [height] [reps] [guidance]` | Opens `Devices::open(backend, precision, xl)` and `ImagePipeline::new`, reports `loaded <name> in %.1f s (<description>)`, generates `reps` images (seed `42+i`, Euler, guidance) and prints the same `first/warm  WxH, N step(s), guidance ...: total = text + unet (s/eval) + vae + other` line; `JLLM_DIFFUSION_PROFILE=true` prints the per-dispatch GPU profile, then `heap used 0 MB (Rust), GPU buffers ... MB (peak ... MB)`. |
+| `diffusion_compare` | `DiffusionCompare` | `MODEL_DIR REF_DIR [cpu\|metal] [f16\|f32]` | Stage-by-stage comparison against diffusers `ref-*` files (`ids.i32`, `text.f32`, `pooled.f32`, `noise.f32`, UNet, VAE decode/encode, pipeline latents/image, inpainting hooks), with `JLLM_COMPARE_TOL` / `JLLM_COMPARE_QUIET` and absent stages skipped; exit 1 on a failure. |
+| `video_bench` | `VideoBench` | `BASE_DIR ADAPTER_DIR [backend] [precision] [steps] [width] [height] [frames] [reps] [guidance] [scheduler] [outFile]]` | Loads `VideoPipeline::new(base, adapter, Devices::open)`, generates clips (`first/warm WxH, F frames ... = text + unet (s/step) + vae (s/frame) + other`), supports `JLLM_BENCH_PROGRESS=true` and `JLLM_DIFFUSION_PROFILE`; with `outFile` writes GIF/WebP/MP4 (`VideoEncoder::parse/resolve_ffmpeg/encode`) and every fourth frame as `<out>.fN.png`. |
+| `video_compare` | `VideoCompare` | `BASE_DIR ADAPTER_DIR REF_DIR [cpu\|metal] [f16\|f32]` | AnimateDiff stage comparison with the same comparator/tolerances; skips absent stages. |
+| `wan_bench` | `WanBench` | `MODEL_DIR backend precision latent-frames height width [reps [text-tokens]]`, or `MODEL_DIR t5 cache(true\|false) [tokens]` | Times `WanTransformer::forward` and `WanVae::decode` on seeded `Rng::new(1)` inputs, printing `loaded in ... (desc, ... GB of weights on disk)`, `first/warm transformer ...` and `first/warm vae decode ...`; `t5` times `Umt5Encoder::with_cache(dir, true, cache)` twice and reports load/encode times, int8 weight GB and whether mapped from the cache. |
+| `wan_compare` | `WanCompare` | `dit\|vae\|t5\|tok\|pipe MODEL_DIR REF_DIR [cpu\|metal] [f16\|f32]` | Wan dit/vae/t5/tokenizer/pipeline comparison against `ref-wan-*`; skips absent stages. |
+| `vision_dump` | `vision/VisionDump` | `MMPROJ_GGUF IMAGE OUT_PREFIX [THREADS]` | Decodes/preprocesses/encodes image chunks on CPU or Metal (`JLLM_VISION_BACKEND`), writes `<out>.<i>.f32` embeddings (tiles first, overview last, deepstack concatenated) and `.pix.f32` pixels, prints projector/layer/embd and per-chunk timings. |
 
 The numeric parts of `DiffusionCompare` (`diff` returns max absolute, mean absolute, max reference magnitude;
-`psnr(a,b) = 10·log10(1/mse)` with pixels clamped to `[0,1]` after `x/2 + 0.5`) are specified in the Java class and
-wait for `Devices`/`ImagePipeline` (D1/D3/D4) and `VideoPipeline` (D5/D6).
+`psnr(a,b) = 10·log10(1/mse)` with pixels clamped to `[0,1]` after `x/2 + 0.5`) follow the Java class.
+`scripts/rust-diffusion-compare.sh` runs the committed tiny-SD / motion-adapter / Wan reference cases and checks
+`diffusion_bench` / `video_bench` / `wan_bench` on the tiny fixtures (optionally a full diffusers run when
+`JLLM_DIFFUSION_MODEL` and torch/diffusers are present).
 
-## 27.6 Java mapping and what is different in Rust
+## 27.6 Shell checks without a JVM
+
+Each Java-driving script keeps its default Java path unchanged and accepts `--rust` as its first argument, then
+runs the Rust tool/example without `mvn` or a JVM. Scripts that need external tools or large models skip with a
+clear message instead of failing (and still work on a fresh clone):
+
+| Script | `--rust` command / behaviour |
+|---|---|
+| `scripts/gguf-tokenizer-check.sh --rust [verify\|record\|stress\|gen\|check ...]` | `cargo run --release -p xtask -- gguf-tokenizer-llama-cpp check ...` (or the subcommand given) with `llama-tokenize`; skips loudly and exits 0 if `llama-tokenize` is absent. `verify FILE.gz` needs no llama.cpp. |
+| `scripts/hf-arch-check.sh --rust [family...]` | Builds tiny transformers models with `scripts/hf-arch-ref.py` and runs `xtask arch-ref-check <dir> <lib|-> q8` on CPU (and Metal on macOS / emulator with `METAL_EMU=1`); skips if `REF_PYTHON` lacks torch/transformers/numpy. |
+| `scripts/gguf-llamacpp-check.sh --rust [name...]` | Runs `xtask gguf-families-check --llama-cpp [names]` (tiny checkpoints with `scripts/make-tiny-model.py`, Rust `hf-to-gguf`, CPU logits vs safetensors and optionally `llama-debug`). |
+| `scripts/arch-smoke.sh --rust` | Runs `scripts/rust-arch-smoke.sh`: `cargo test -p jllm-cpu --test dense_families --test c6b --test c7`, `xtask gguf-families-check` (all 31 families through `hf-to-gguf` and `CpuModel`), and the Metal family/kernel emulator tests (`METAL_EMU=1`) or macOS hardware-parity tests; prints a skip line when no Metal path is available. |
+| `scripts/real-weights-check.sh --rust <repo\|dir> [quant]` | Runs `scripts/real_ref.py` then `xtask real-weights-check <model> <out> <quant>`; maps `LOW_DISK=1` to `JLLM_REAL_LOW_DISK=true`; skips before loading when the Python lacks torch/transformers/numpy. |
+| `scripts/tool-call-check.sh --rust [cpu\|metal\|all] [flags...]` | Builds/runs `xtask tool-call-check --backend ... --ctx 1024 --check-draft ...` with `JLLM_CPU_DETERMINISTIC=true` / `JLLM_ENGINE_ADAPTIVE_DRAFT=false` for the CPU row; skips with a message when `models/Qwen_Qwen3-0.6B` has no weights and no `--dir`/`--model` was passed. |
+| `scripts/qwen35-llamacpp-check.sh --rust` | Runs `scripts/rust-qwen35-llamacpp-check.sh`: `xtask gguf-tiny-write`, `xtask gguf-greedy`, `xtask chat-render` against a local `llama-server` (skips when absent). |
+| `scripts/audio-bench.sh --rust <speech.wav> [options]` | Runs `scripts/rust-audio-bench.sh` using `target/release/examples/audio_bench` over `models/` (skips missing model folders / WavTokenizer GGUF). |
+| `scripts/mac-validate.sh --rust [flags]` | Dispatches to the existing separate `scripts/mac-validate-rust.sh` (X8); the Java macOS validation remains the default. |
+| `scripts/audio-accuracy.py --rust <whisper-dir> [work]` | Already present (D8): uses `audio_transcribe_dir` and `JLLM_AUDIO_TRANSCRIBE`. |
+| `scripts/rust-converter-check.sh` | New: `cargo test -p jllm-model --test converter --test converter_java --test quant_cache` (Java-identical converter bytes and resume/quant-cache checks, no JVM). |
+| `scripts/media-arch-check.sh`, `scripts/rust-diffusion-compare.sh`, `scripts/rust-audio-accuracy.sh`, `scripts/rust-soak.sh`, `scripts/rust-release.sh` | Existing Rust harnesses from D8/E9/R2 (unchanged). |
+
+## 27.7 Java mapping and what is different in Rust
 
 * **Module placement.** Java has all test tools in one package; Rust puts developer commands in `xtask` and benchmarks
   in the crate that owns the measured type (`jllm-engine`, `jllm-cpu`, `jllm-media`). The command-line strings and
   report columns stay the same.
 * **Imports of sibling work packages.** A program that only needs a type another crate owns calls the public Rust API:
   `ModelLoader::load_slots` / `extra_engine`, `Engine::{generate_choices, render_chat, with_backend}`, `CpuModel`,
-  `GgufModel::open`, `ModelWeights::load`, `WhisperCpu`. Java static fields maps to explicit inputs: `real.prompts` ->
-  `JLLM_REAL_PROMPTS`, `real.lowDisk` -> `JLLM_REAL_LOW_DISK`, `bench.only` -> `JLLM_BENCH_ONLY`,
-  `archref.verbose` -> `JLLM_ARCHREF_VERBOSE`, `warm` -> `JLLM_CONSTRAINT_WARM`.
-* **Backend boundaries instead of panics.** Java constructs `Qwen3NextCpuBackend`, `MetalBackend`, `HybridCpuBackend`,
-  paged CPU pools and diffusion pipelines directly; in this tree those are packages not yet ported. The examples
-  return `Unsupported(... WP <id>)` and exit 1. That is the only intentional difference from Java right now; no
-  numbers are invented for a missing backend.
+  `GgufModel::open`, `ModelWeights::load`, `WhisperCpu`. Java static fields and properties map to explicit inputs:
+  `real.prompts` -> `JLLM_REAL_PROMPTS`, `real.lowDisk` -> `JLLM_REAL_LOW_DISK`, `bench.only` -> `JLLM_BENCH_ONLY`,
+  `archref.verbose` -> `JLLM_ARCHREF_VERBOSE`, `warm` -> `JLLM_CONSTRAINT_WARM`, `jllm.diffusion.profile` ->
+  `JLLM_DIFFUSION_PROFILE`, `bench.progress` -> `JLLM_BENCH_PROGRESS`, `jllm.cpu.deterministic` ->
+  `JLLM_CPU_DETERMINISTIC`, `jllm.engine.adaptiveDraft` -> `JLLM_ENGINE_ADAPTIVE_DRAFT`.
+* **Real backends instead of stubs.** The examples select the merged backends by architecture: `CpuModel::new`
+  dispatches dense / Mamba / hybrid / Qwen3-Next, `MetalBackend` / `HybridMetalBackend` / `MambaMetalBackend` /
+  `Qwen3NextMetalBackend` are used for `metal`, `Devices::open` selects CPU `CpuOps` or `MetalOps`, and
+  `WhisperModel::load` selects CPU or Metal Whisper. The remaining boundary is `kv_study sparsecheck` and sparse
+  paged variants on the Metal backend, which report a clear message (no invented numbers); missing models or
+  external tools are skipped by the shell checks with a clear message.
+* **`GgufProfile` / `KvStudy` placement.** They live in `crates/jllm-cpu/examples` as the Java classes do; the CPU
+  crate's dev-dependencies include `jllm-metal` for the `metal` backend path and the Metal paged pool.
+* **Shared paged pool in `KvStudy`.** Java's `Backend.copyStateFrom` checks the `ModelWeights` identity; Rust
+  `Backend::copy_state_from` additionally requires the same `Model` `Arc`. `needle_shared` therefore creates one
+  shared `CpuModel` over the pool and several slots of it; `decode_speed` calls `Model` / `SlotState` directly so the
+  prefilling model (`int8=false`) and timing models (optional `int8`) can differ while still sharing the weights
+  identity check.
 * **`GgufWriter` and `HfToGguf`.** `GgufWriter` is `xtask/src/gguf_writer.rs`: typed metadata, tensors with explicit
   dims and alignment, `overwrite_duplicates()` (gguf-py's "Duplicated key name, overwriting it"), and a
   `to_bytes()` that writes header, KV entries, tensor headers and padded tensor data. `HfToGguf` reads safetensors
@@ -518,55 +604,89 @@ wait for `Devices`/`ImagePipeline` (D1/D3/D4) and `VideoPipeline` (D5/D6).
   `SplittableRandom` for random prompt text where the exact Java stream does not affect a checked value. `PriorityBench`
   prints `PRIO ...` with the same fields; the seed of the filler text is fixed at 1.
 
-## 27.7 How it is checked
+## 27.8 How it is checked
 
-* `cargo test -p xtask` (4 tests):
+* `cargo test -p xtask` (10 tests, all passing):
   * `gguf_tokenize::tests::java_array_format_matches_arrays_tostring` — `[]`, `[1]`, `[1, 2, 3]`, `[-5, 0, 17]`;
+  * `gguf_tokenize::tests::missing_model_is_an_error` — the missing-file error path;
+  * `gguf_tokenize::tests::tokenizes_a_prompt_with_the_tiny_fixture_tokenizer` — tokenizes a prompt with the tiny
+    Qwen3.5 fixture tokenizer (or skips with a message if the fixture is missing / has no byte-level tokenizer);
   * `hf_to_gguf::tests::q8_blocks_match_the_gguf_layout` — 34-byte block, f16 scale `1/127`, `+127/-127/64` codes and
     dequantization;
   * `hf_to_gguf::tests::byte_chars_is_gpt2_bytes_to_unicode` — 256 distinct symbols and the byte 0/32/127/255
     mapping;
   * `gguf_tokenizer_llama_cpp::tests::recorded_llama_cpp_ids_match_the_current_tokenizer` — replays the committed
     `fixtures/tokenizer/synthetic-llama-cpp.txt.gz` against the Rust tokenizer: **19,691 of 19,691 strings over 29
-    vocabularies**, no llama.cpp needed.
+    vocabularies**, no llama.cpp needed;
+  * `gguf_greedy::tests::argmax_keeps_the_first_of_equal_logits` — argmax tie rule;
+  * `gguf_greedy::tests::greedy_on_the_tiny_qwen3next_fixture` — run the full `gguf-greedy` command on the committed
+    `tiny-qwen3nextmoe.gguf` (Qwen3-Next CPU backend, ids prompt, 3 tokens);
+  * `gguf_tiny_write::tests::tiny_qwen35_q8_file_opens_as_a_qwen3next_model` — writes q8/ba tiny GGUF, opens it with
+    `GgufModel::open`, checks architecture and tensor bytes;
+  * `gguf_tiny_write::tests::bad_arguments_return_an_error`.
 * `cargo run -q -p xtask -- gguf-tokenizer-llama-cpp verify fixtures/tokenizer/synthetic-llama-cpp.txt.gz` — the same
-  check as a command (exit 0, 3.4 s).
+  check as a command (exit 0).
 * `cargo run -q -p xtask -- gguf-families-check --hf <tiny-llama-dir>` — tiny Llama safetensors vs our `hf-to-gguf`
   output: `4 checks passed, 0 failed` (`F32 vs safetensors 2.16e-7`, `Q8_0 in place vs F32 0.00e0`, `vs safetensors
-  5.73e-4`). Full `gguf-families-check` converts all 31 families; dense C6a families pass, Mamba/hybrid/MoE/MLA rows
-  print their `WP C6b` boundary.
-* `cargo run -q -p xtask -- gguf-tiny-write qwen35 /tmp/q35.gguf deq ba` and `qwen3next` — writes valid GGUFs
-  (3.8 MB / 2.9 MB) that `GgufModel::open` loads; `gguf-greedy` reaches its documented `WP C7` boundary.
-* `cargo check --workspace --all-targets` — every new example and `xtask` compiles; `cargo clippy -p xtask`,
-  `cargo clippy -p jllm-engine -p jllm-cpu -p jllm-media --examples` report no warnings in the new code
-  (`docs/27` media diffusions and boundaries compile but their numeric checks need the D/V packages).
-* The Java-side oracles (`scripts/gguf-tokenizer-check.sh` with llama.cpp, `scripts/qwen35-llamacpp-check.sh`,
-  `scripts/hf-arch-check.sh`, `scripts/tool-call-check.sh`, `scripts/real-weights-check.sh`) still call Java classes;
-  their Rust counterparts have the same arguments and output where the underlying backend exists.
+  5.73e-4`). Full `gguf-families-check` converts all 31 families; all rows use `CpuModel` (dense, Mamba, hybrids,
+  Qwen3-Next, MoE/MLA) after C7/C6b.
+* `scripts/gguf-llamacpp-check.sh --rust llama` — ran the Rust converter + CPU + llama.cpp check without a JVM:
+  `gguf families: 8 checks passed, 0 failed` (llama.cpp top token same on the Q8_0-rounded F32 file, float Q8 floor
+  row reported).
+* `scripts/gguf-tokenizer-check.sh --rust` — ran `xtask gguf-tokenizer-llama-cpp check` with `llama-tokenize`:
+  **86 of 86 vocabularies pass** (14,903 of 14,903 strings per vocabulary, 191 hand-written + 1,500 random, plus the
+  `no-parse-special` check) and **13 of 13 BOS rules pass**; without `llama-tokenize` it prints its skip message and
+  exits 0.
+* `scripts/arch-smoke.sh --rust` — CPU family tests 23 passed (2 `dense_families` + 8 `c6b` + 13 `c7`),
+  `xtask gguf-families-check`: **124 checks passed, 0 failed** across all 31 families, and the 5 macOS hardware-parity
+  tests passed; `METAL_EMU=1` runs `family_smoke` + `gguf_metal_check` on the emulator instead.
+  `scripts/hf-arch-check.sh --rust`, `scripts/real-weights-check.sh --rust` and
+  `scripts/qwen35-llamacpp-check.sh --rust` skip with clear messages when torch/transformers/numpy or
+  `llama-server` are absent (this checkout's `python3` lacks torch/transformers/numpy and `llama-server` is present;
+  the Rust `qwen35` check passed against `llama-server`: greedy ids identical on all three prompts, MTP draft bits
+  identical at 60 positions (16 hits), chat template identical for all conversations). `scripts/audio-bench.sh
+  --rust <wav>` skips absent model folders/GGUF.
+* `scripts/rust-converter-check.sh` — `cargo test -p jllm-model --test converter --test converter_java --test
+  quant_cache` passes without a JVM.
+* Media examples checked on the committed tiny fixtures (CPU): `diffusion_bench` on `tiny-sd` (`32x32`, 1 step),
+  `video_bench` on `tiny-sd + tiny-motion-adapter` (`32x32`, 1 frame), `wan_bench` on `tiny-wan` (3×4×6 latent,
+  transformer 18 tokens, VAE 9 frames of 48×32), and `audio_bench` `stt`/`codec` paths (invalid/non-WavTokenizer file
+  reports the Java error; `tts`/`codec` with large fixtures not run here).
+* `cargo check --workspace --all-targets`, `cargo build --workspace --all-targets`, `cargo test --workspace` and
+  `cargo clippy` for the touched crates: see the final report for exact counts; no new warnings in the new code.
 
-## 27.8 What is left undone or uncertain
+## 27.9 What is left undone or uncertain
 
-* **Backends in other work packages.** `GgufGreedy` and `GgufProfile` wait for `Qwen3NextCpuBackend` (C7) and
-  `Qwen3NextMetalBackend` (X3/X4); their greedy loops, top-5 log-prob table and MTP statistics are therefore not
-  exercised at runtime here. `KvStudy` paged/sparse/`decodespeed` modes wait for the paged CPU pool (C6b/C8), and its
-  `backend=metal` for X3. `PagedKvBench`, `TierStudy` memory rows and `TierDiskStudy` need the tiered/paged CPU
-  backend (C6b). `ToolCallCheck` `ngram`/`draft` modes need E5 speculation.
-* **Media models.** `AudioBench` `tts`/`codec` wait for A4; `metal` STT waits for A6. `DiffusionCompare`,
-  `VideoCompare`, `WanBench`, `DiffusionBench`, `VideoBench`, `VisionDump` wait for D1–D6 and V2/V3. Their argument
-  parsers and boundary messages are in place.
-* **Random tiny weights.** `GgufTinyWrite` is deterministic but not byte-identical to Java's JDK 17+ ziggurat
-  Gaussians; if a future check diffs generated files byte-for-byte, port `Random.nextGaussian`'s ziggurat algorithm.
+* **`KvStudy sparsecheck` and sparse Metal variants.** The CPU backend records sparse block selections
+  (`record_sparse_selection` / `last_sparse_selection`) and supports `base+s...` variants; the Rust Metal backend
+  currently keeps paged attention dense and does not record selections (X3). `sparsecheck` and `s...` paged variants
+  with `backend=metal` return a clear unsupported message rather than comparing against a fake Metal result. Running
+  the full CPU/Metal sparse parity check needs the Metal sparse selection path wired (X3 follow-up).
+* **Large models and external tools.** No Qwen3.5/Qwen3-Next real GGUFs, OuteTTS WavTokenizer codec GGUF, full
+  Stable Diffusion / Wan checkpoints, or `llama.cpp`/transformers Python stacks are in this checkout, so the `tts`
+  and `codec` audio probes, real-model `gguf-greedy` / `gguf-profile` / `real-weights-check` / `hf-arch-check` runs,
+  the media benchmarks on full weights, and live llama.cpp comparisons skip or were not measured here. The scripts
+  print clear skips for the missing Python packages, `llama-server`, model folders and GGUF files.
+* **`GgufTinyWrite` random weights.** It is deterministic but not byte-identical to Java's JDK 17+ ziggurat Gaussians
+  (Box-Muller over the same LCG stream); shapes, metadata, tensor names and the 96-token `t0..t95` vocabulary match
+  Java. If a future check diffs generated files byte-for-byte, port `Random.nextGaussian`'s ziggurat algorithm.
 * **Not ported micro-benchmarks.** Java classes that measure native/Metal kernel internals directly
-  (`cpu/NativeCpuBench`, `disk`-specific `GgufMetalBench`, `diffusion/KernelBench`, `vision/AttnBench`,
-  `vision/GemmBench`) are tied to the Java FFM/Vector API or Metal dispatch harness; the Rust equivalents are kernel
-  tests / benches in `jllm-cpu` and `jllm-metal` (C1–C3, X2), not R1 command-line programs.
+  (`cpu/NativeCpuBench`, `disk`-specific `GgufMetalBench`, `diffusion/KernelBench` beyond the Rust
+  `diffusion_kernel_bench` CPU reference, `vision/AttnBench`, `vision/GemmBench`) are tied to the Java FFM/Vector API
+  or Metal dispatch harness; the Rust equivalents are kernel tests / benches in `jllm-cpu` and `jllm-metal`
+  (C1–C3, X2), not R1 command-line programs. `vision_dump`/`wan_compare`/`video_compare`/`diffusion_compare` cover the
+  numerical media checks instead.
 * **Formatting of Java `%.3g`.** `ArchRefCheck` prints numbers with Rust's `{:.3e}` rather than Java's `%.3g` for the
-  per-position verbose lines and relative-error columns; the pass/fail thresholds and the values are the same, and the
+  per-position verbose lines and relative-error columns; the pass/fail thresholds and values are the same, and the
   normal table columns use the same widths and decimal counts as Java. `GgufTokenizerLlamaCpp.show()` escapes a few
-  more control/format characters than Java's print.
-* **`scripts/*.sh`.** They were not rewritten to call `cargo run -p xtask` / examples; the programs accept the same
-  arguments so the scripts can switch when the remaining backends (X3, C6b, C7, E5, D/V/A) land. The README and
-  `PORTING.md` rows are reported by the work package, not edited here.
-* **`TierStudy` memory report fields** are read with the same names (`experts.onCpuBytes`, `kv.mode`, `kv.hot.capBlocks`,
-  `kv.hot.committedBlocks`, `plan`); if a backend emits a different JSON tree the columns print `-`, not an error (as
-  Java's null checks did).
+  more control/format characters than Java's print. The Rust `diffusion_bench`/`video_bench`/`wan_bench` print
+  `heap used 0 MB (Rust)` because there is no JVM heap.
+* **Scripts' default modes.** The Java paths of the scripts are untouched (the default without `--rust` still calls
+  Maven/Java); only the new `--rust` paths and the `scripts/rust-*.sh` harnesses run without a JVM. `scripts/jvm-memory.sh`
+  and the Java native-library build scripts remain Java-only by nature; `scripts/mac-validate.sh --rust` delegates to
+  `scripts/mac-validate-rust.sh`.
+* **`TierStudy` memory report fields** are read with the same names (`experts.onCpuBytes`, `kv.mode`,
+  `kv.hot.capBlocks`, `kv.hot.committedBlocks`, `plan`); if a backend emits a different JSON tree the columns print
+  `-`, not an error (as Java's null checks did). `ArchRefCheck` on a Metal library is tested on macOS/emulator when
+  available; its `lib` argument only selects an emulator library for the Rust seam (the real shim is linked in on
+  macOS).

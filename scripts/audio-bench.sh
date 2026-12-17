@@ -10,6 +10,10 @@
 # x.aiff x.wav` makes one). The ggml models are ggml-<size>.bin of https://huggingface.co/ggerganov/whisper.cpp.
 set -euo pipefail
 cd "$(dirname "$0")/.."
+if [ "${1:-}" = "--rust" ]; then
+  shift
+  exec ./scripts/rust-audio-bench.sh "$@"
+fi
 [ -n "${JAVA_HOME:-}" ] || export JAVA_HOME=/opt/homebrew/opt/openjdk@26
 AUDIO="${1:?usage: audio-bench.sh <speech.wav> [options]}"
 shift

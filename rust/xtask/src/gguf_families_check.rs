@@ -1,8 +1,8 @@
 //! Port of `GgufFamiliesCheck.java`: GGUF files of every model family jllm runs from safetensors, written with
 //! [`crate::hf_to_gguf`] from the tiny random checkpoints of `scripts/make-tiny-model.py`, loaded, and compared.
 //!
-//! `gguf-families-check [--llama-cpp] [--keep DIR] [name...] [--hf DIR...]`. Models whose CPU backend is a later
-//! work package (Mamba, hybrids, MoE, MLA: WP C6b/C7) report `Unsupported(... WP ...)` and count as failed checks.
+//! `gguf-families-check [--llama-cpp] [--keep DIR] [name...] [--hf DIR...]`. All 31 tiny families use `CpuModel`
+//! (dense, Mamba, hybrids and Qwen3-Next, C6a/C6b/C7); a backend error is reported as a failed check.
 #![allow(clippy::explicit_counter_loop, clippy::collapsible_if, clippy::needless_range_loop)]
 #![forbid(unsafe_code)]
 

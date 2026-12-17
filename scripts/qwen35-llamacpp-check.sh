@@ -11,6 +11,10 @@
 # Prints both sides; exits 1 on a difference of the greedy ids or of the draft bits.
 set -euo pipefail
 cd "$(dirname "$0")/.."
+if [ "${1:-}" = "--rust" ]; then
+  shift
+  exec ./scripts/rust-qwen35-llamacpp-check.sh "$@"
+fi
 [ -x /opt/homebrew/opt/openjdk@26/bin/java ] && export JAVA_HOME=/opt/homebrew/opt/openjdk@26
 JAVA="${JAVA_HOME:?set JAVA_HOME to a JDK 26}/bin/java"
 LLAMA_SERVER="${LLAMA_SERVER:-$(command -v llama-server)}"

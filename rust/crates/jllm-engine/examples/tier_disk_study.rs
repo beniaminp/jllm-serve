@@ -160,7 +160,7 @@ fn run() -> Result<(), String> {
                     pos += c;
                 }
                 let (per_block, got) = b.paged(|ps| -> Result<(u64, usize), String> {
-                    let seq = ps.ok_or("no paged KV sequence on this backend (WP C6b/C7)")?;
+                    let seq = ps.ok_or("no paged KV sequence on this backend (the model uses a flat or recurrent cache)")?;
                     seq.publish(&ids, n);
                     seq.clear();
                     let pool = seq.pool().clone();

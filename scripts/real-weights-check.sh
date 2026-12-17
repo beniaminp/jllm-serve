@@ -30,12 +30,20 @@
 #   MVN         the Maven command (default mvn)
 set -euo pipefail
 cd "$(dirname "$0")/.."
-[ -x /opt/homebrew/opt/openjdk@26/bin/java ] && [ -z "${JAVA_HOME:-}" ] && export JAVA_HOME=/opt/homebrew/opt/openjdk@26
-export JAVA_HOME="${JAVA_HOME:?set JAVA_HOME to a JDK 26}"
+RUST=0
+if [ "${1:-}" = "--rust" ]; then RUST=1; shift; fi
+if [ "$RUST" = 0 ]; then
+  [ -x /opt/homebrew/opt/openjdk@26/bin/java ] && [ -z "${JAVA_HOME:-}" ] && export JAVA_HOME=/opt/homebrew/opt/openjdk@26
+  export JAVA_HOME="${JAVA_HOME:?set JAVA_HOME to a JDK 26}"
+fi
 SRC="${1:?usage: real-weights-check.sh <hf-repo | model-dir> [quant]}"
 QUANT="${2:-q8}"
 WORK="${REAL_WORK:-/tmp/jllm-real}"
 PY="${REAL_PYTHON:-python3}"
+if [ "$RUST" = 1 ] && ! "$PY" -I -c 'import torch, transformers, numpy' >/dev/null 2>&1; then
+  echo "real-weights-check: $PY lacks torch/transformers/numpy (set REAL_PYTHON): skipped"
+  exit 0
+fi
 
 if [ -d "$SRC" ]; then
   NAME="$(basename "$SRC")"
@@ -57,10 +65,18 @@ OUT="$WORK/out/$NAME"
 mkdir -p "$OUT"
 
 "$PY" -I scripts/real_ref.py "$MODEL" "$OUT"
-${MVN:-mvn} -q compile test-compile
-"$JAVA_HOME/bin/java" --add-modules jdk.incubator.vector --enable-native-access=ALL-UNNAMED -Xmx3g \
-  -Djllm.cpu.fastmath=false ${LOW_DISK:+-Dreal.lowDisk=true} ${JAVA_OPTS:-} -cp target/classes:target/test-classes \
-  org.robomiri.jllm.RealWeightsCheck "$MODEL" "$OUT" "$QUANT" 2>&1 | grep --line-buffered -v '^WARNING' | tee "$OUT/report-$QUANT.txt"
+if [ "$RUST" = 1 ]; then
+  export PATH="$HOME/.cargo/bin:$PATH"
+  export JLLM_CONFIG="${JLLM_CONFIG:-/dev/null}"
+  [ -n "${LOW_DISK:-}" ] && export JLLM_REAL_LOW_DISK=true
+  cargo run --manifest-path rust/Cargo.toml --release -q -p xtask -- real-weights-check "$MODEL" "$OUT" "$QUANT" 2>&1 \
+    | grep --line-buffered -v '^WARNING' | tee "$OUT/report-$QUANT.txt"
+else
+  ${MVN:-mvn} -q compile test-compile
+  "$JAVA_HOME/bin/java" --add-modules jdk.incubator.vector --enable-native-access=ALL-UNNAMED -Xmx3g \
+    -Djllm.cpu.fastmath=false ${LOW_DISK:+-Dreal.lowDisk=true} ${JAVA_OPTS:-} -cp target/classes:target/test-classes \
+    org.robomiri.jllm.RealWeightsCheck "$MODEL" "$OUT" "$QUANT" 2>&1 | grep --line-buffered -v '^WARNING' | tee "$OUT/report-$QUANT.txt"
+fi
 
 rm -f "$OUT"/*.f32
 if [ -z "${KEEP:-}" ]; then
