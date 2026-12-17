@@ -1,0 +1,211 @@
+[
+ {
+  "name": "gif_120x100_noisy_2f_12fps.gif",
+  "format": "gif",
+  "w": 120,
+  "h": 100,
+  "frames": 2,
+  "noisy": true,
+  "fps": 12.0,
+  "bytes": 19541,
+  "sha256": "74951c0536972a43fdd438849bcd4e686652d203e642b40d72b2f34e7c44afd3"
+ },
+ {
+  "name": "gif_1x1_smooth_4f_8fps.gif",
+  "format": "gif",
+  "w": 1,
+  "h": 1,
+  "frames": 4,
+  "noisy": false,
+  "fps": 8.0,
+  "bytes": 901,
+  "sha256": "0daf800f4719cac139046b81b7840246eaed4e9c855b1dfd12d9d7027e1502ad"
+ },
+ {
+  "name": "gif_32x24_smooth_12f_60fps.gif",
+  "format": "gif",
+  "w": 32,
+  "h": 24,
+  "frames": 12,
+  "noisy": false,
+  "fps": 60.0,
+  "bytes": 6357,
+  "sha256": "de738e4f153b3e132ebb848a7a794b047c0b904b970f877a6711f027672cad9f"
+ },
+ {
+  "name": "gif_37x29_noisy_4f_8fps.gif",
+  "format": "gif",
+  "w": 37,
+  "h": 29,
+  "frames": 4,
+  "noisy": true,
+  "fps": 8.0,
+  "bytes": 5185,
+  "sha256": "c0913dc2bf727cf727013ae91cdfe6e5621818f5251ea3d0a4ab0a3d8f4b2a98"
+ },
+ {
+  "name": "gif_37x29_smooth_4f_8fps.gif",
+  "format": "gif",
+  "w": 37,
+  "h": 29,
+  "frames": 4,
+  "noisy": false,
+  "fps": 8.0,
+  "bytes": 4536,
+  "sha256": "3c440f6d49dcbe0ce69430a4314a2bb7bdc7c3dfba05f8772a90fb1e0dfa6891"
+ },
+ {
+  "name": "gif_3x200_noisy_4f_8fps.gif",
+  "format": "gif",
+  "w": 3,
+  "h": 200,
+  "frames": 4,
+  "noisy": true,
+  "fps": 8.0,
+  "bytes": 3095,
+  "sha256": "f7f91a43677f437f33ba29bdb0f182cdf052d57eef7daca1b4d8fca2a6e8699a"
+ },
+ {
+  "name": "gif_64x48_smooth_1f_8fps.gif",
+  "format": "gif",
+  "w": 64,
+  "h": 48,
+  "frames": 1,
+  "noisy": false,
+  "fps": 8.0,
+  "bytes": 3072,
+  "sha256": "f305dee2f755a63e101df6ce57838aab324c61155103cb68fa8605dbf6ad686e"
+ },
+ {
+  "name": "gif_64x48_smooth_5f_8fps.gif",
+  "format": "gif",
+  "w": 64,
+  "h": 48,
+  "frames": 5,
+  "noisy": false,
+  "fps": 8.0,
+  "bytes": 12311,
+  "sha256": "04611c3dd1a137a89f2efc074b3575ff5c6fcd685ae258062e0e7a55607e87df"
+ },
+ {
+  "name": "webp_1x1_noisy_4f_8fps.webp",
+  "format": "webp",
+  "w": 1,
+  "h": 1,
+  "frames": 4,
+  "noisy": true,
+  "fps": 8.0,
+  "bytes": 236,
+  "sha256": "cb9b4d32bb854339c0c74819e1a497a884e65aa5b89d374e47c3124105b641d4"
+ },
+ {
+  "name": "webp_1x1_smooth_4f_8fps.webp",
+  "format": "webp",
+  "w": 1,
+  "h": 1,
+  "frames": 4,
+  "noisy": false,
+  "fps": 8.0,
+  "bytes": 236,
+  "sha256": "692a42ecb2bf1788851f317f2f3071b450d9c57d55745b96faf56b8a765afe5d"
+ },
+ {
+  "name": "webp_256x192_smooth_2f_8fps.webp",
+  "format": "webp",
+  "w": 256,
+  "h": 192,
+  "frames": 2,
+  "noisy": false,
+  "fps": 8.0,
+  "bytes": 45328,
+  "sha256": "94aa6925a67eebd90714075362d2221eb6d2a587952332dbd99bd598060bf8d3"
+ },
+ {
+  "name": "webp_32x24_smooth_5f_7_5fps.webp",
+  "format": "webp",
+  "w": 32,
+  "h": 24,
+  "frames": 5,
+  "noisy": false,
+  "fps": 7.5,
+  "bytes": 3680,
+  "sha256": "8e85c7dc89b3b69b7653900e35ab999d64168502fd3e1c2e39b04e98602af42a"
+ },
+ {
+  "name": "webp_37x29_noisy_4f_8fps.webp",
+  "format": "webp",
+  "w": 37,
+  "h": 29,
+  "frames": 4,
+  "noisy": true,
+  "fps": 8.0,
+  "bytes": 8602,
+  "sha256": "1476921d183fff3f5f8bddaedf87bd31f4b4e3b0d4b1f8aaa5354a97602a5381"
+ },
+ {
+  "name": "webp_37x29_smooth_4f_8fps.webp",
+  "format": "webp",
+  "w": 37,
+  "h": 29,
+  "frames": 4,
+  "noisy": false,
+  "fps": 8.0,
+  "bytes": 3352,
+  "sha256": "3a6aa7d015c962db0909afdd32a772d496b96f90b894cf1c5298e82d80911c62"
+ },
+ {
+  "name": "webp_3x200_noisy_4f_8fps.webp",
+  "format": "webp",
+  "w": 3,
+  "h": 200,
+  "frames": 4,
+  "noisy": true,
+  "fps": 8.0,
+  "bytes": 4318,
+  "sha256": "6920cf32460ee8b48bb8ccedc441655dbd1cd934bc7866755f7547bc9ecc49b9"
+ },
+ {
+  "name": "webp_3x200_smooth_4f_8fps.webp",
+  "format": "webp",
+  "w": 3,
+  "h": 200,
+  "frames": 4,
+  "noisy": false,
+  "fps": 8.0,
+  "bytes": 1658,
+  "sha256": "1531f95bc8ca73ecbe99dbfd2d615e078390ced67840bdfae8b0696cce95c705"
+ },
+ {
+  "name": "webp_40x30_noisy_1f_8fps.webp",
+  "format": "webp",
+  "w": 40,
+  "h": 30,
+  "frames": 1,
+  "noisy": true,
+  "fps": 8.0,
+  "bytes": 2292,
+  "sha256": "bc82dc316d4192a1402fd00da4ce242fadff5d0cf65203c09f0c7173dcf1c581"
+ },
+ {
+  "name": "webp_64x48_noisy_4f_8fps.webp",
+  "format": "webp",
+  "w": 64,
+  "h": 48,
+  "frames": 4,
+  "noisy": true,
+  "fps": 8.0,
+  "bytes": 22726,
+  "sha256": "42ed4d5f4ad4be60416e6ea53014561799a93552154e7c3d6e56f7ed2412e7bc"
+ },
+ {
+  "name": "webp_64x48_smooth_4f_8fps.webp",
+  "format": "webp",
+  "w": 64,
+  "h": 48,
+  "frames": 4,
+  "noisy": false,
+  "fps": 8.0,
+  "bytes": 8080,
+  "sha256": "2ac3ae669f5e1425b762252fdf1c347e900ef260a7850cdf947e22a427748611"
+ }
+]

@@ -206,6 +206,190 @@ impl VideoEncoder for UnavailableVideoEncoder {
     }
 }
 
+fn media_format(format: VideoFormat) -> jllm_media::diffusion::video_encoder::Format {
+    match format {
+        VideoFormat::Mp4 => jllm_media::diffusion::video_encoder::Format::Mp4,
+        VideoFormat::Webp => jllm_media::diffusion::video_encoder::Format::Webp,
+        VideoFormat::Gif => jllm_media::diffusion::video_encoder::Format::Gif,
+    }
+}
+
+/// The real D6 video encoder adapter: `VideoHttp::with_encoder(..., Arc::new(MediaVideoEncoder), ...)` calls
+/// `jllm_media::diffusion::video_encoder::encode` (GIF, WebP, MP4) for the clip files and `/v1/videos/encode`.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct MediaVideoEncoder;
+
+impl VideoEncoder for MediaVideoEncoder {
+    fn encode(
+        &self,
+        frames: &[ImageFrame],
+        fps: f64,
+        format: VideoFormat,
+        ffmpeg: Option<&str>,
+    ) -> Result<Vec<u8>, crate::image_http::PipelineError> {
+        let images: Vec<jllm_media::diffusion::imaging::Image> = frames
+            .iter()
+            .map(|f| jllm_media::diffusion::imaging::Image {
+                width: f.width as usize,
+                height: f.height as usize,
+                rgb: f.rgb.clone(),
+            })
+            .collect();
+        match jllm_media::diffusion::video_encoder::encode(&images, fps, media_format(format), ffmpeg) {
+            Ok(bytes) => Ok(bytes),
+            Err(jllm_base::Error::InvalidArgument(m)) => {
+                Err(crate::image_http::PipelineError::Invalid(m))
+            }
+            Err(e) => Err(crate::image_http::PipelineError::Failed(e.to_string())),
+        }
+    }
+}
+
+/// The real D6 video pipeline adapter: wraps `jllm_media::diffusion::VideoPipeline` behind the server's
+/// `Send + Sync` [`VideoPipeline`] seam (`Mutex` serializes generation like Java's `synchronized generate`).
+/// `VideoHttp::with_encoder(Arc::new(MediaVideoPipeline::new(pipe)), Arc::new(MediaVideoEncoder), id, cfg)`
+/// replaces the WP D6 unavailable boundary with the real pipeline and encoders.
+pub struct MediaVideoPipeline {
+    inner: std::sync::Mutex<jllm_media::diffusion::VideoPipeline>,
+}
+
+impl MediaVideoPipeline {
+    pub fn new(pipeline: jllm_media::diffusion::VideoPipeline) -> MediaVideoPipeline {
+        MediaVideoPipeline { inner: std::sync::Mutex::new(pipeline) }
+    }
+
+    /// Resolves and loads an AnimateDiff model from the `video.*` settings (`VideoModels::load`).
+    pub fn from_settings(
+        s: &jllm_base::Settings,
+        hub: &jllm_model::hub::HuggingFaceHub,
+        adapter_source: &str,
+    ) -> jllm_base::Result<MediaVideoPipeline> {
+        Ok(MediaVideoPipeline::new(
+            jllm_media::diffusion::video_models::load(s, hub, adapter_source)?,
+        ))
+    }
+
+    fn lock(
+        &self,
+    ) -> std::sync::MutexGuard<'_, jllm_media::diffusion::VideoPipeline> {
+        self.inner.lock().unwrap_or_else(|e| e.into_inner())
+    }
+}
+
+struct MediaListener<'a> {
+    inner: &'a mut dyn VideoProgress,
+}
+
+impl jllm_media::diffusion::video_pipeline::Listener for MediaListener<'_> {
+    fn progress(
+        &mut self,
+        step: usize,
+        steps: usize,
+        preview: Option<&jllm_media::diffusion::imaging::Image>,
+    ) {
+        let frame = preview.map(|p| ImageFrame {
+            width: p.width as u32,
+            height: p.height as u32,
+            rgb: p.rgb.clone(),
+            png: Some(jllm_media::diffusion::imaging::png(p)),
+            jpeg: None,
+        });
+        self.inner.progress(step as i32, steps as i32, frame.as_ref());
+    }
+
+    fn decoded(&mut self, frame: usize, frames: usize) {
+        self.inner.decoded(frame as i32, frames as i32);
+    }
+
+    fn wants_preview(&self) -> bool {
+        self.inner.wants_preview()
+    }
+
+    fn cancelled(&self) -> bool {
+        self.inner.cancelled()
+    }
+}
+
+impl VideoPipeline for MediaVideoPipeline {
+    fn description(&self) -> String {
+        self.lock().description()
+    }
+
+    fn defaults(&self) -> VideoDefaults {
+        let d = self.lock().defaults.clone();
+        VideoDefaults {
+            frames: d.frames,
+            fps: f64::from(d.fps),
+            steps: d.steps,
+            guidance: d.guidance,
+            size: d.size,
+            scheduler: d.scheduler,
+        }
+    }
+
+    fn max_frames(&self) -> i32 {
+        self.lock().max_frames()
+    }
+
+    fn size_multiple(&self) -> i32 {
+        self.lock().size_multiple()
+    }
+
+    fn generate(
+        &self,
+        req: &VideoRequest,
+        listener: &mut dyn VideoProgress,
+    ) -> Result<GeneratedClip, crate::image_http::PipelineError> {
+        let mut pipe = self.lock();
+        let media_req = jllm_media::diffusion::video_pipeline::Request {
+            prompt: req.prompt.clone(),
+            negative_prompt: req.negative_prompt.clone(),
+            width: req.width,
+            height: req.height,
+            frames: req.frames,
+            steps: req.steps,
+            guidance: req.guidance,
+            seed: req.seed,
+            scheduler: req.scheduler.clone(),
+            clip_skip: req.clip_skip,
+        };
+        let result = {
+            let mut adapter = MediaListener { inner: listener };
+            pipe.generate(&media_req, Some(&mut adapter))
+        };
+        let frames = match result {
+            Ok(f) => f,
+            Err(jllm_media::diffusion::PipelineError::Invalid(m)) => {
+                return Err(crate::image_http::PipelineError::Invalid(m));
+            }
+            Err(jllm_media::diffusion::PipelineError::Cancelled) => {
+                return Err(crate::image_http::PipelineError::Cancelled);
+            }
+            Err(jllm_media::diffusion::PipelineError::Image(e)) => {
+                return Err(crate::image_http::PipelineError::Failed(e.to_string()));
+            }
+        };
+        let mut out_frames = Vec::with_capacity(frames.len());
+        for f in frames {
+            let jpeg = jllm_media::diffusion::imaging::jpeg(&f, 0.92)
+                .map_err(|e| crate::image_http::PipelineError::Failed(e.to_string()))?;
+            out_frames.push(ImageFrame {
+                width: f.width as u32,
+                height: f.height as u32,
+                png: Some(jllm_media::diffusion::imaging::png(&f)),
+                rgb: f.rgb,
+                jpeg: Some(jpeg),
+            });
+        }
+        let timings = VideoTimings {
+            text_s: pipe.text_ns as f64 / 1e9,
+            unet_s: pipe.unet_ns as f64 / 1e9,
+            vae_s: pipe.vae_ns as f64 / 1e9,
+        };
+        Ok(GeneratedClip { frames: out_frames, timings })
+    }
+}
+
 struct NullEvents {
     cancel: crate::CancelFlag,
 }
@@ -311,8 +495,9 @@ pub struct VideoHttp {
 }
 
 impl VideoHttp {
-    /// Java's constructor shape; encoding uses [`UnavailableVideoEncoder`] until an encoder (D6) is plugged in with
-    /// [`VideoHttp::with_encoder`].
+    /// Java's constructor shape; encoding uses [`UnavailableVideoEncoder`] in this constructor (kept for the SV4
+    /// protocol tests). Wire the real D6 pipeline and encoders with
+    /// `VideoHttp::with_encoder(Arc::new(MediaVideoPipeline::new(pipe)), Arc::new(MediaVideoEncoder), id, cfg)`.
     pub fn new(pipeline: Arc<dyn VideoPipeline>, model_id: &str, config: VideoConfig) -> VideoHttp {
         VideoHttp::with_encoder(pipeline, Arc::new(UnavailableVideoEncoder), model_id, config)
     }

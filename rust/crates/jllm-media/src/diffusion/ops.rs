@@ -138,7 +138,7 @@ impl<'a> std::ops::Deref for OpsRef<'a> {
 /// Rust errors replace the Java exceptions; `InputStream`-free signatures keep the same order of arguments. Ops never
 /// modify their inputs.
 #[allow(clippy::too_many_arguments)]
-pub trait Ops: Sync {
+pub trait Ops: Sync + Send {
     fn name(&self) -> &str;
 
     /// True when activations and weights are float16 in memory (arithmetic is float32 inside the kernels).

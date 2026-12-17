@@ -3,9 +3,10 @@
 //! Work packages A1 (audio front end), A2 (Whisper on the CPU), A3 (the transcriber), A4 (OuteText, OuteTts,
 //! WavTokenizerDecoder, TimeStretch, Speech), A5 (AudioApi, AudioCli, AudioModels, AudioSettings, WhisperModel),
 //! V1 (picture front end), V2 (projector, CPU vision encoder), V3 (vision context, MediaChat), D1-D3 (diffusion ops,
-//! text encoders, UNet and VAE) and D5 (Wan 2.1 transformer, causal 3-D VAE, flow scheduler and pipeline) are here;
-//! D4 (image pipeline, imaging, API, store, VP8L) and V4 (`ClipMetal`) are here; the Metal paths (A6, V4) are here; the video
-//! pipelines/encoders (D6, D7) come with later packages.
+//! text encoders, UNet and VAE), D4 (image pipeline, imaging, API, store, VP8L), D5 (Wan 2.1 transformer, causal
+//! 3-D VAE, flow scheduler and pipeline) and D6 (AnimateDiff video pipeline, GIF/WebP/MP4 encoders, video API, store,
+//! models and CLI) are here; V4 (`ClipMetal`) and the Metal paths (A6, V4) are here; the Metal diffusion kernels
+//! (`MetalOps`, D7) come with a later package.
 //!
 //! * [`audio`]: `audio/Wav`, `Fft`, `LogMel`, `Resampler`, `AudioDecoder`, `AudioEncoder`; `Dense`, `WhisperConfig`,
 //!   `WhisperWeights`, `WhisperNet`, `WhisperCpu`; `WhisperTranscriber`, `WordAligner`, `Transcript`, `Languages`;

@@ -166,9 +166,9 @@ struct Embeds {
 }
 
 /// Debug hook for a 9-channel inpainting run: `(latent mask, masked image latents)`.
-pub type InpaintHook = Box<dyn FnMut(&[f32], &[f32])>;
+pub type InpaintHook = Box<dyn FnMut(&[f32], &[f32]) + Send>;
 /// Debug hook after every sampler step: `(step index relative to start, latents)`.
-pub type StepHook = Box<dyn FnMut(usize, &[f32])>;
+pub type StepHook = Box<dyn FnMut(usize, &[f32]) + Send>;
 
 /// The Stable Diffusion pipeline (Java `ImagePipeline`).
 pub struct ImagePipeline {
