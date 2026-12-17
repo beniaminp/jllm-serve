@@ -10,6 +10,7 @@
 
 pub mod api;
 pub mod audio_routes;
+pub mod console;
 pub mod handler;
 pub mod image_http;
 mod media_common;
@@ -24,6 +25,7 @@ pub mod video_http;
 pub mod web_ui;
 
 pub use api::ApiServer;
+pub use console::{ConsoleError, ConsoleServer, LogBuffer, ModelManager, SettingsService, WebProperties};
 pub use audio_routes::AudioRoutes;
 pub use handler::{Handler, HandlerError, Reply, RouteHandler, Routes, StreamBody};
 pub use image_http::ImageHttp;

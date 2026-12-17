@@ -336,11 +336,13 @@ impl ModelLoader {
             eprintln!("Backend: {}, ctx={}, batch={}, kv={}{}{}", backend.name(), ctx, batch_size, kv, q4, q8);
             let eos = Self::eos_ids(p.dir.as_deref(), &p.tok, &p.arch)?;
             let fmt = Self::chat_format(&p, &p.arch, &p.tok)?;
-            let engine = Engine::builder(backend, p.tok.clone(), p.arch.core(), &eos)
-                .queue_timeout_ms(s.get_long("server.queue-timeout-ms")? as u64)
-                .template(fmt)
-                .build()
-                .map_err(engine_error)?;
+            let engine = Arc::new(
+                Engine::builder(backend, p.tok.clone(), p.arch.core(), &eos)
+                    .queue_timeout_ms(s.get_long("server.queue-timeout-ms")? as u64)
+                    .template(fmt)
+                    .build()
+                    .map_err(engine_error)?,
+            );
             Self::constraints(s, &engine)?;
             if spec.mode != SpeculationMode::Off {
                 let has_draft = spec.mode == SpeculationMode::Draft;
@@ -372,7 +374,7 @@ impl ModelLoader {
             // Java attaches a PromptCache to the engine; in Rust render_chat takes a `PromptCache` argument from the
             // caller (see Engine::render_chat), so the loader does not own one.
             Self::attach_vision(s, hub, model, &p, &engine)?;
-            Ok(Loaded { weights: p.weights.clone(), engine: Some(Arc::new(engine)) })
+            Ok(Loaded { weights: p.weights.clone(), engine: Some(engine) })
         })();
         if loaded.is_err() {
             forget_paged(&p.weights);

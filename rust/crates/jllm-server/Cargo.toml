@@ -12,6 +12,9 @@ jllm-base.workspace = true
 # SV2: ApiServer drives the engine, its slots and the tokenizer/chat template.
 jllm-engine.workspace = true
 jllm-tokenizer.workspace = true
+# W2: the console's model manager reads QTypes, the KV store and the paged KV tier API.
+jllm-formats.workspace = true
+jllm-kv.workspace = true
 # SV4: picture parts of chat requests and the audio front end / Whisper transcriber.
 jllm-media.workspace = true
 # SV2 tests build a fake Model on the Backend seam; the server itself does not name the model crate.
@@ -20,3 +23,10 @@ jllm-model.workspace = true
 base64 = "0.22"
 # Ordered JSON objects (jllm_base::json::parse_object returns IndexMap).
 indexmap = "2.15.0"
+# W1: gzip for the console's static files (docs/29 section 29.4); C zlib matches Java's Deflater/GZIPOutputStream.
+flate2 = { version = "1.1", default-features = false, features = ["zlib"] }
+# W2: the saved-cache directory name is the first 12 bytes of SHA-256 (KvStore.hash).
+sha2 = "0.10"
+
+[dev-dependencies]
+tempfile = "3"

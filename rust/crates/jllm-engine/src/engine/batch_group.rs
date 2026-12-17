@@ -433,6 +433,7 @@ impl SlotBackend {
         matches!(self, SlotBackend::Member(_))
     }
 
+
     /// The pause protocol of a member, if this backend is one.
     pub fn pause_control(&self) -> Option<Arc<dyn PauseControl>> {
         match self {
