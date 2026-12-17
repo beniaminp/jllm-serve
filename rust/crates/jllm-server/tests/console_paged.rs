@@ -259,8 +259,8 @@ fn request(model: &Arc<LoadedModel>, prompt: &[i32]) -> (Stats, Arc<Engine>) {
 fn rows_of(engine: &Engine, storage: &IntStorage, n: usize) -> Vec<i32> {
     engine
         .with_backend(|b| {
-            b.with_slot(|slot| {
-                let seq = slot.kv_sequence().unwrap().as_paged().unwrap();
+            b.paged_ref(|ps| {
+                let seq = ps.unwrap();
                 (0..n).map(|p| storage.get(seq.block(p / BLOCK), p % BLOCK)).collect::<Vec<i32>>()
             })
         })

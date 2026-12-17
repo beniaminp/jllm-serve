@@ -527,10 +527,28 @@ fn tiny_local_gguf_load_list_memory_unload() {
     check(mem.as_array().unwrap().len() == 1 && mem.as_array().unwrap()[0].get("model").and_then(jllm_base::Value::as_str) == Some("tiny"), "GET /api/memory reports the loaded model");
     let dup = c.post_json("/api/models/load", &body);
     check(dup.status == 409 && dup.text().contains("already loaded"), "loading the same id again -> 409");
-    let chat = c.post_json("/v1/chat/completions", "{\"model\":\"tiny\",\"messages\":[{\"role\":\"user\",\"content\":\"hi\"}]}");
-    check(chat.status == 501 && chat.text().contains("WP W3"), "chat completions on a loaded model -> explicit 501 WP W3 stub");
-    let cchat = c.post_json("/api/chat", "{\"model\":\"tiny\",\"messages\":[{\"role\":\"user\",\"content\":\"hi\"}]}");
-    check(cchat.status == 501 && cchat.text().contains("WP W3"), "console chat on a loaded model -> explicit 501 WP W3 stub");
+    let comp = c.post_json(
+        "/v1/completions",
+        "{\"model\":\"tiny\",\"prompt\":\"hi\",\"max_tokens\":1,\"temperature\":0}",
+    );
+    check(
+        comp.status == 200 && !comp.text().contains("WP W3") && comp.text().contains("\"choices\""),
+        &format!("completions on a loaded model is served by the W3 OpenAI controller: {} {}", comp.status, comp.text()),
+    );
+    // the tiny llama fixture renders a ~218-token chat prompt, more than its 64-token test context: the real chat
+    // path reports context_length_exceeded instead of the old W3 stub
+    let cchat = c.post_json(
+        "/api/chat",
+        "{\"model\":\"tiny\",\"messages\":[{\"role\":\"user\",\"content\":\"hi\"}],\"max_tokens\":1,\"temperature\":0}",
+    );
+    check(
+        cchat.status == 200
+            && !cchat.text().contains("WP W3")
+            && cchat.text().contains("\"type\":\"error\"")
+            && cchat.text().contains("prompt has 218 tokens, context is 64")
+            && cchat.text().contains("\"type\":\"done\""),
+        &format!("console chat on a loaded model streams the W3 start/error/done events: {} {}", cchat.status, cchat.text()),
+    );
     let del = c.delete("/api/models/loaded?id=tiny");
     check(del.status == 200 && del.text() == "{\"unloaded\":\"tiny\"}", "DELETE /api/models/loaded?id=tiny -> unloaded");
     let after = jllm_base::json::parse(&c.get("/api/models/loaded").text()).unwrap();

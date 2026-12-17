@@ -1,0 +1,240 @@
+[
+ {
+  "name": "plain_stop",
+  "request": "{\"model\":\"fake\",\"messages\":[{\"role\":\"user\",\"content\":\"hi\"}],\"temperature\":0,\"max_tokens\":64}",
+  "script": "Hello world.",
+  "events": [
+   {
+    "type": "start",
+    "model": "fake",
+    "tools": []
+   },
+   {
+    "type": "delta",
+    "content": "H"
+   },
+   {
+    "type": "delta",
+    "content": "e"
+   },
+   {
+    "type": "delta",
+    "content": "l"
+   },
+   {
+    "type": "delta",
+    "content": "l"
+   },
+   {
+    "type": "delta",
+    "content": "o"
+   },
+   {
+    "type": "delta",
+    "content": " world"
+   },
+   {
+    "type": "delta",
+    "content": "."
+   },
+   {
+    "type": "usage",
+    "usage": {
+     "prompt_tokens": 40,
+     "completion_tokens": 7,
+     "total_tokens": 47,
+     "cached_tokens": 0,
+     "prompt_tokens_details": {
+      "cached_tokens": 0
+     },
+     "prefill_ms": 0,
+     "decode_ms": 0,
+     "drafted_tokens": 0,
+     "accepted_draft_tokens": 0,
+     "forced_tokens": 0,
+     "tokens_per_second": 0.0
+    }
+   },
+   {
+    "type": "message",
+    "message": {
+     "role": "assistant",
+     "content": "Hello world."
+    }
+   },
+   {
+    "type": "done",
+    "finish_reason": "stop"
+   }
+  ]
+ },
+ {
+  "name": "think_inline",
+  "request": "{\"model\":\"fake\",\"messages\":[{\"role\":\"user\",\"content\":\"hi\"}],\"temperature\":0,\"max_tokens\":64}",
+  "script": "<think>step one</think>\n\nAnswer.",
+  "events": [
+   {
+    "type": "start",
+    "model": "fake",
+    "tools": []
+   },
+   {
+    "type": "delta",
+    "content": "<"
+   },
+   {
+    "type": "delta",
+    "content": "t"
+   },
+   {
+    "type": "delta",
+    "content": "h"
+   },
+   {
+    "type": "delta",
+    "content": "i"
+   },
+   {
+    "type": "delta",
+    "content": "n"
+   },
+   {
+    "type": "delta",
+    "content": "k"
+   },
+   {
+    "type": "delta",
+    "content": ">"
+   },
+   {
+    "type": "delta",
+    "content": "s"
+   },
+   {
+    "type": "delta",
+    "content": "t"
+   },
+   {
+    "type": "delta",
+    "content": "e"
+   },
+   {
+    "type": "delta",
+    "content": "p"
+   },
+   {
+    "type": "delta",
+    "content": " "
+   },
+   {
+    "type": "delta",
+    "content": "o"
+   },
+   {
+    "type": "delta",
+    "content": "n"
+   },
+   {
+    "type": "delta",
+    "content": "e"
+   },
+   {
+    "type": "delta",
+    "content": "<"
+   },
+   {
+    "type": "delta",
+    "content": "/"
+   },
+   {
+    "type": "delta",
+    "content": "t"
+   },
+   {
+    "type": "delta",
+    "content": "h"
+   },
+   {
+    "type": "delta",
+    "content": "i"
+   },
+   {
+    "type": "delta",
+    "content": "n"
+   },
+   {
+    "type": "delta",
+    "content": "k"
+   },
+   {
+    "type": "delta",
+    "content": ">"
+   },
+   {
+    "type": "delta",
+    "content": "\n"
+   },
+   {
+    "type": "delta",
+    "content": "\n"
+   },
+   {
+    "type": "delta",
+    "content": "A"
+   },
+   {
+    "type": "delta",
+    "content": "n"
+   },
+   {
+    "type": "delta",
+    "content": "s"
+   },
+   {
+    "type": "delta",
+    "content": "w"
+   },
+   {
+    "type": "delta",
+    "content": "e"
+   },
+   {
+    "type": "delta",
+    "content": "r"
+   },
+   {
+    "type": "delta",
+    "content": "."
+   },
+   {
+    "type": "usage",
+    "usage": {
+     "prompt_tokens": 40,
+     "completion_tokens": 32,
+     "total_tokens": 72,
+     "cached_tokens": 0,
+     "prompt_tokens_details": {
+      "cached_tokens": 0
+     },
+     "prefill_ms": 0,
+     "decode_ms": 0,
+     "drafted_tokens": 0,
+     "accepted_draft_tokens": 0,
+     "forced_tokens": 0,
+     "tokens_per_second": 0.0
+    }
+   },
+   {
+    "type": "message",
+    "message": {
+     "role": "assistant",
+     "content": "<think>step one</think>\n\nAnswer."
+    }
+   },
+   {
+    "type": "done",
+    "finish_reason": "stop"
+   }
+  ]
+ }
+]
