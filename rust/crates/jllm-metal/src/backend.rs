@@ -20,12 +20,21 @@
 //! attention); these are WP X4 / X6 follow-ups and report an [`Error::Unsupported`] at construction.
 
 #![allow(clippy::too_many_arguments)]
+#![forbid(unsafe_code)]
 
 use crate::kernels::{
-    AttnExtra, KernelConfig, KvDtype as MetalKvDtype, MetalKernels, Q4Ring, Q4_GROUP, decode_attention_fits,
+    AttnExtra, KernelConfig, KvDtype as MetalKvDtype, MetalKernels, MoeMath, Q4Ring, Q4_GROUP, decode_attention_fits,
 };
 use crate::kv_storage::MetalKvStorage;
 use crate::metal::{Buffer, Metal, OpenOptions};
+use crate::expert_placement as ep;
+use crate::mla::{MlaMetal, MlaShared};
+use crate::moe_split::MoeSplit;
+use jllm_cpu::matmul::CpuMatmul;
+use jllm_cpu::moe::{MoeScratch, batched as cpu_moe_batched, token as cpu_moe_token};
+use jllm_cpu::pool::ThreadPool;
+use jllm_model::mlp::{Moe, Router, TopK};
+use jllm_model::weights::MoeWeights;
 use crate::streamed_kv::StreamedKv;
 use crate::tuner::{GqaDims, Tuner, TunerConfig};
 use jllm_base::{Error, Result, Value};
@@ -74,6 +83,8 @@ pub struct MetalOptions {
     pub pool: Option<Arc<KvPool>>,
     /// Query heads per attention threadgroup (`-Djllm.metal.attnGroup`), 0 = automatic (1).
     pub attn_group: i32,
+    /// Which MoE layers run their routed experts on the CPU (`backend.metal.cpu-moe`).
+    pub split: MoeSplit,
 }
 
 impl MetalOptions {
@@ -89,6 +100,7 @@ impl MetalOptions {
             tier: None,
             pool: None,
             attn_group: 0,
+            split: MoeSplit::OFF,
         }
     }
 }
@@ -201,13 +213,39 @@ struct DensePlan {
 }
 
 #[derive(Clone)]
+#[allow(clippy::large_enum_variant)]
 enum AttnPlan {
     Gqa(GqaPlan),
+    Mla { rope_table: usize },
 }
 
 #[derive(Clone)]
+struct MoePlan {
+    spec: Moe,
+    weights: MoeWeights,
+    ffn_norm: Buffer,
+    router: Buffer,
+    router_bias: Option<Buffer>,
+    map: Option<Buffer>,
+    gassign: Option<Buffer>,
+    counts: Option<Buffer>,
+    gate_up: QTensor,
+    down: QTensor,
+    b_gate_up: Option<Buffer>,
+    b_down: Option<Buffer>,
+    gpu_experts: usize,
+    cold: Option<Vec<bool>>,
+    all_cold: bool,
+    math: MoeMath,
+    shared_gate_up: Option<Buffer>,
+    shared_down: Option<Buffer>,
+}
+
+#[derive(Clone)]
+#[allow(clippy::large_enum_variant)]
 enum FfnPlan {
     Dense(DensePlan),
+    Moe(MoePlan),
 }
 
 #[derive(Clone)]
@@ -221,6 +259,35 @@ struct LayerPlan {
     ffn: FfnPlan,
     layer_scalar: f32,
 }
+
+struct CpuState {
+    mm: CpuMatmul,
+    scratch: MoeScratch,
+    xb: Vec<f32>,
+    y: Vec<f32>,
+    assign: Vec<i32>,
+    weight: Vec<f32>,
+}
+
+struct MoeState {
+    cpu: Option<CpuState>,
+    host_counts: Vec<Option<Vec<i64>>>,
+}
+
+/// The MoE CPU-expert placement and the mutable state of one model's MoE passes (Java `MetalBackend`'s CPU-expert
+/// fields, shared by every slot of this model).
+struct MoeRuntime {
+    cold: Vec<Option<Vec<bool>>>,
+    cpu_layers: usize,
+    stats_on: bool,
+    model_key: String,
+    stats_file: Option<PathBuf>,
+    steps: AtomicU64,
+    count_step: AtomicBool,
+    state: Mutex<MoeState>,
+}
+
+const COUNT_EVERY: u64 = 8;
 
 /// Everything the passes read that never changes after construction (the wrapped weights, the plans, the activation
 /// buffers, the table of the model's shape). `MetalKernels` lives apart, behind the backend's mutex.
@@ -261,6 +328,14 @@ struct ModelBuffers {
     flash_decode: bool,
     decode_attn: bool,
     rope_tables: Vec<(jllm_model::rope::RopeTable, Buffer, Buffer)>,
+    mla: Option<MlaMetal>,
+    moe: MoeRuntime,
+    assign: Option<Buffer>,
+    route_weight: Option<Buffer>,
+    moe_hidden: Option<Buffer>,
+    moe_order: Option<Buffer>,
+    moe_tiles: Option<Buffer>,
+    moe_out: Option<Buffer>,
 }
 
 // ------------------------------------------------------------------ KV slot state
@@ -288,6 +363,7 @@ static NEXT_SLOT: AtomicU64 = AtomicU64::new(1);
 
 pub struct MetalSlot {
     kv: SlotKv,
+    mla_cache: Vec<Buffer>,
     rope_custom_from: usize,
     state_row_bytes: usize,
     id: u64,
@@ -376,6 +452,10 @@ impl SlotState for MetalSlot {
 
     fn state_reader(&self) -> Option<Arc<dyn StateReader>> {
         match &self.kv {
+            _ if !self.mla_cache.is_empty() => Some(Arc::new(MlaReader {
+                cache: self.mla_cache.clone(),
+                row_bytes: self.state_row_bytes,
+            })),
             SlotKv::Flat { keys, vals, .. } => Some(Arc::new(FlatReader {
                 keys: keys.clone(),
                 vals: vals.clone(),
@@ -403,6 +483,25 @@ struct FlatReader {
     vals: Vec<Buffer>,
     row_bytes: usize,
     layers: usize,
+}
+
+/// A latent cache's rows read from another thread (MLA `state_reader`), layer after layer like `saveRows`.
+struct MlaReader {
+    cache: Vec<Buffer>,
+    row_bytes: usize,
+}
+
+impl StateReader for MlaReader {
+    fn write(&self, n: usize, out: &mut dyn Write) -> Result<()> {
+        let mut buf = vec![0u8; self.row_bytes];
+        for layer in &self.cache {
+            for s in 0..n {
+                layer.read_bytes(s * self.row_bytes, &mut buf);
+                out.write_all(&buf)?;
+            }
+        }
+        Ok(())
+    }
 }
 
 impl StateReader for FlatReader {
@@ -472,10 +571,10 @@ impl MetalBackend {
         }
         let mut kv_dtype = opts.kv_dtype;
         let g0 = match &dec.attention() {
-            Attention::Gqa(g) => g.clone(),
-            Attention::Mla(_) => return Err(unsup("MetalBackend: DeepSeek latent attention (MLA) is WP X4")),
+            Attention::Gqa(g) => Some(g.clone()),
+            Attention::Mla(_) => None,
         };
-        if kv_dtype == KvDtype::Q4 && (!dec.uniform_shape() || !kv_q4::supports(g0.head_dim)) {
+        if kv_dtype == KvDtype::Q4 && (!dec.uniform_shape() || g0.as_ref().is_none_or(|g| !kv_q4::supports(g.head_dim))) {
             eprintln!("note: backend.kv-dtype=q4 needs grouped-query attention with one head shape whose size is a multiple of {Q4_GROUP} (not DeepSeek's latent cache or Gemma 4's per-layer heads), using q8");
             kv_dtype = KvDtype::Q8;
         }
@@ -487,7 +586,7 @@ impl MetalBackend {
         let q8_rot = kv_dtype == KvDtype::Q8
             && kv_dtype::q8_rotate()
             && dec.uniform_shape()
-            && kv_q4::supports(g0.head_dim);
+            && g0.as_ref().is_some_and(|g| kv_q4::supports(g.head_dim));
         let kv_half = kv_dtype == KvDtype::F16;
         if opts.kernel.q4_rotate != kv_q4::rotate_enabled() {
             opts.kernel.q4_rotate = kv_q4::rotate_enabled();
@@ -503,16 +602,27 @@ impl MetalBackend {
         }
 
         // max shape for scratch buffers
-        let mut max_head_dim = g0.head_dim as i32;
-        let mut max_heads = g0.heads as i32;
-        let mut max_q_dim = g0.q_dim() as i32;
-        let mut max_kv_dim = g0.kv_dim() as i32;
+        let mut max_head_dim = 1i32;
+        let mut max_heads = 1i32;
+        let mut max_q_dim = 1i32;
+        let mut max_kv_dim = 1i32;
+        let mut max_att_dim = 1i32;
         for s in &dec.layers {
-            if let Attention::Gqa(g) = &s.attn {
-                max_head_dim = max_head_dim.max(g.head_dim as i32);
-                max_heads = max_heads.max(g.heads as i32);
-                max_q_dim = max_q_dim.max(g.q_dim() as i32);
-                max_kv_dim = max_kv_dim.max(g.kv_dim() as i32);
+            match &s.attn {
+                Attention::Gqa(g) => {
+                    max_head_dim = max_head_dim.max(g.head_dim as i32);
+                    max_heads = max_heads.max(g.heads as i32);
+                    max_q_dim = max_q_dim.max(g.q_dim() as i32);
+                    max_kv_dim = max_kv_dim.max(g.kv_dim() as i32);
+                    max_att_dim = max_att_dim.max(g.out_dim() as i32).max(g.q_dim() as i32);
+                }
+                Attention::Mla(m) => {
+                    max_heads = max_heads.max(m.heads as i32);
+                    max_q_dim = max_q_dim.max((m.heads * m.qk_dim()) as i32);
+                    max_att_dim = max_att_dim.max((m.heads * m.v_dim) as i32);
+                    max_head_dim = max_head_dim.max((m.nope + m.rope) as i32);
+                    max_kv_dim = max_kv_dim.max(m.latent_dim() as i32);
+                }
             }
         }
 
@@ -591,7 +701,7 @@ impl MetalBackend {
         let x = k.scratch((opts.max_batch * c.dim * 4) as u64).map_err(merr)?;
         let xb = k.scratch((opts.max_batch * c.dim * 4) as u64).map_err(merr)?;
         let q = k.scratch((opts.max_batch * max_q_dim as usize * 4) as u64).map_err(merr)?;
-        let att = k.scratch((opts.max_batch * (max_q_dim as usize).max(g0.out_dim()) * 4) as u64).map_err(merr)?;
+        let att = k.scratch((opts.max_batch * max_att_dim as usize * 4) as u64).map_err(merr)?;
         let hidden = k.scratch((opts.max_batch * dec.max_mlp_dim() * 4) as u64).map_err(merr)?;
         let scores = k
             .scratch((crate::constants::ATT_TILE.min(opts.max_batch as i32) as usize * max_heads as usize * opts.ctx * 4) as u64)
@@ -608,15 +718,43 @@ impl MetalBackend {
             .map_err(merr)?;
 
         // staging rows
-        let paged_enabled = opts.pool.is_some() && dec.uniform_shape() && kv_dtype != KvDtype::Q4;
+        let is_mla = matches!(dec.attention(), Attention::Mla(_));
+        let paged_enabled = opts.pool.is_some() && dec.uniform_shape() && kv_dtype != KvDtype::Q4 && !is_mla;
         let streaming_enabled = opts
             .tier
             .as_ref()
             .is_some_and(|t| t.stream == KvStream::Force)
             && !paged_enabled
             && dec.uniform_shape()
-            && kv_dtype != KvDtype::Q4;
+            && kv_dtype != KvDtype::Q4
+            && !is_mla;
         let any_v_norm = dec.layers.iter().any(|s| matches!(&s.attn, Attention::Gqa(g) if g.v_norm));
+        let mla = match &dec.attention() {
+            Attention::Mla(m) => Some(MlaMetal::new(&weights, m, opts.ctx, opts.max_batch, kv_dtype, &mut k)?),
+            Attention::Gqa(_) => None,
+        };
+        let mut assign = None;
+        let mut route_weight = None;
+        let mut moe_hidden = None;
+        let mut moe_order = None;
+        let mut moe_tiles = None;
+        let mut moe_out = None;
+        if dec.any_moe() {
+            let slots = opts.max_batch * dec.max_top_k();
+            assign = Some(k.scratch((slots * 4) as u64).map_err(merr)?);
+            route_weight = Some(k.scratch((slots * 4) as u64).map_err(merr)?);
+            moe_hidden = Some(k.scratch((slots * dec.max_moe_dim() * 4) as u64).map_err(merr)?);
+            moe_order = Some(k.scratch((slots * 4) as u64).map_err(merr)?);
+            moe_tiles = Some(
+                k.scratch(((1 + 3 * crate::kernels::moe_max_tiles(slots as i32, dec.max_experts() as i32)) * 4) as u64)
+                    .map_err(merr)?,
+            );
+            moe_out = Some(k.scratch((slots * c.dim * 4) as u64).map_err(merr)?);
+        }
+        let split = opts.split.clone();
+        let moe = build_moe_runtime(&weights, &dec, &split, &mut k, opts.max_batch, opts.tier.as_ref())?;
+        let cold = moe.cold.clone();
+        let stats_on = moe.stats_on;
         let k_stage = if kv_dtype != KvDtype::F32 || paged_enabled {
             Some(k.scratch((opts.max_batch * max_kv_dim as usize * 4) as u64).map_err(merr)?)
         } else {
@@ -646,81 +784,85 @@ impl MetalBackend {
                 Some(v) => Some(k.upload(v).map_err(merr)?),
                 None => None,
             };
-            let Attention::Gqa(g) = &spec.attn else { unreachable!() };
-            let AttnWeights::Gqa(gw) = &lw.attn else { unreachable!() };
-            let choice = choices.get(&shape_key(g)).expect("attention choice").clone();
-            let eg = g.for_context(opts.ctx);
-            let special = eg.special();
-            let extra = if special {
-                Some(k.upload(&AttnExtra::words(eg.chunk, gw.sinks.as_deref(), eg.temp_floor, eg.temp_scale)).map_err(merr)?)
-            } else {
-                None
+            let attn = match &spec.attn {
+                Attention::Mla(_) => AttnPlan::Mla { rope_table: spec.attn.rope_table() },
+                Attention::Gqa(g) => {
+                    let AttnWeights::Gqa(gw) = &lw.attn else { unreachable!() };
+                    let choice = choices.get(&shape_key(g)).expect("attention choice").clone();
+                    let eg = g.for_context(opts.ctx);
+                    let special = eg.special();
+                    let extra = if special {
+                        Some(k.upload(&AttnExtra::words(eg.chunk, gw.sinks.as_deref(), eg.temp_floor, eg.temp_scale)).map_err(merr)?)
+                    } else {
+                        None
+                    };
+                    let (table, cos, sin) = &rope_tables[g.rope_table];
+                    let partial = table.pairing == Pairing::Interleaved || table.rotary_dim != g.head_dim;
+                    let full_rotation = table.rotary_dim == g.head_dim;
+                    if !full_rotation && (g.qk_norm || g.l2_norm) {
+                        return Err(Error::invalid("partial rotary embedding combined with q/k norm is not implemented"));
+                    }
+                    let bwq = k.wrap(gw.wq.data()).map_err(merr)?;
+                    let bwk = k.wrap(gw.wk.data()).map_err(merr)?;
+                    let bwv = match &gw.wv {
+                        Some(wv) => Some(k.wrap(wv.data()).map_err(merr)?),
+                        None => None,
+                    };
+                    let bq = match &gw.bq {
+                        Some(v) => Some(k.upload(v).map_err(merr)?),
+                        None => None,
+                    };
+                    let bk = match &gw.bk {
+                        Some(v) => Some(k.upload(v).map_err(merr)?),
+                        None => None,
+                    };
+                    let bv = match &gw.bv {
+                        Some(v) => Some(k.upload(v).map_err(merr)?),
+                        None => None,
+                    };
+                    let q_norm = match &gw.q_norm {
+                        Some(v) => Some(k.upload(v).map_err(merr)?),
+                        None => None,
+                    };
+                    let k_norm = match &gw.k_norm {
+                        Some(v) => Some(k.upload(v).map_err(merr)?),
+                        None => None,
+                    };
+                    if g.v_norm && !v_norm_ones.contains_key(&g.head_dim) {
+                        let n = g.head_dim;
+                        let ones = k.upload(&vec![1f32; n]).map_err(merr)?;
+                        v_norm_ones.insert(n, ones);
+                    }
+                    AttnPlan::Gqa(GqaPlan {
+                        g: g.clone(),
+                        wq: gw.wq.clone(),
+                        wk: gw.wk.clone(),
+                        wv: gw.wv.clone(),
+                        bwq,
+                        bwk,
+                        bwv,
+                        bq,
+                        bk,
+                        bv,
+                        q_norm,
+                        k_norm,
+                        cos: *cos,
+                        sin: *sin,
+                        partial,
+                        full_rotation,
+                        rotary_dim: table.rotary_dim as i32,
+                        adjacent: table.pairing == Pairing::Interleaved,
+                        special,
+                        extra,
+                        attn_kernel: choice.kernel,
+                        attn_group: choice.group,
+                        flash_prefill: choice.flash_prefill,
+                        flash_decode: choice.flash_decode,
+                        decode_attn: choice.decode_attn,
+                        prefill_kernel: choice.prefill_kernel,
+                    })
+                }
             };
-            let (table, cos, sin) = &rope_tables[g.rope_table];
-            let partial = table.pairing == Pairing::Interleaved || table.rotary_dim != g.head_dim;
-            let full_rotation = table.rotary_dim == g.head_dim;
-            if !full_rotation && (g.qk_norm || g.l2_norm) {
-                return Err(Error::invalid("partial rotary embedding combined with q/k norm is not implemented"));
-            }
-            let bwq = k.wrap(gw.wq.data()).map_err(merr)?;
-            let bwk = k.wrap(gw.wk.data()).map_err(merr)?;
-            let bwv = match &gw.wv {
-                Some(wv) => Some(k.wrap(wv.data()).map_err(merr)?),
-                None => None,
-            };
-            let bq = match &gw.bq {
-                Some(v) => Some(k.upload(v).map_err(merr)?),
-                None => None,
-            };
-            let bk = match &gw.bk {
-                Some(v) => Some(k.upload(v).map_err(merr)?),
-                None => None,
-            };
-            let bv = match &gw.bv {
-                Some(v) => Some(k.upload(v).map_err(merr)?),
-                None => None,
-            };
-            let q_norm = match &gw.q_norm {
-                Some(v) => Some(k.upload(v).map_err(merr)?),
-                None => None,
-            };
-            let k_norm = match &gw.k_norm {
-                Some(v) => Some(k.upload(v).map_err(merr)?),
-                None => None,
-            };
-            if g.v_norm && !v_norm_ones.contains_key(&g.head_dim) {
-                let n = g.head_dim;
-                let ones = k.upload(&vec![1f32; n]).map_err(merr)?;
-                v_norm_ones.insert(n, ones);
-            }
-            let attn = AttnPlan::Gqa(GqaPlan {
-                g: g.clone(),
-                wq: gw.wq.clone(),
-                wk: gw.wk.clone(),
-                wv: gw.wv.clone(),
-                bwq,
-                bwk,
-                bwv,
-                bq,
-                bk,
-                bv,
-                q_norm,
-                k_norm,
-                cos: *cos,
-                sin: *sin,
-                partial,
-                full_rotation,
-                rotary_dim: table.rotary_dim as i32,
-                adjacent: table.pairing == Pairing::Interleaved,
-                special,
-                extra,
-                attn_kernel: choice.kernel,
-                attn_group: choice.group,
-                flash_prefill: choice.flash_prefill,
-                flash_decode: choice.flash_decode,
-                decode_attn: choice.decode_attn,
-                prefill_kernel: choice.prefill_kernel,
-            });
             let ffn = match (&spec.mlp, &lw.mlp) {
                 (Mlp::Dense(d), MlpWeights::Dense(dw)) => FfnPlan::Dense(DensePlan {
                     b_gate_up: k.wrap(dw.gate_up.data()).map_err(merr)?,
@@ -731,7 +873,112 @@ impl MetalBackend {
                     post_mlp_norm,
                     gelu: d.act == MlpActivation::GeluTanh,
                 }),
-                _ => return Err(unsup("MetalBackend: mixture-of-experts layers are not ported yet — WP X3/X4")),
+                (Mlp::Moe(ms), MlpWeights::Moe(mw)) => {
+                    let e = ms.experts;
+                    let row = cold.get(l).and_then(|r| r.as_ref()).cloned();
+                    let n_cold = row.as_ref().map_or(0, |r| r.iter().filter(|&&b| b).count());
+                    let all_cold = n_cold == e;
+                    let normalized_cold = if n_cold > 0 { row } else { None };
+                    let hot: Vec<usize> = (0..e)
+                        .filter(|&i| !normalized_cold.as_ref().is_some_and(|r| r[i]))
+                        .collect();
+                    let map_vec: Vec<i32> = (0..e)
+                        .map(|i| {
+                            if normalized_cold.as_ref().is_some_and(|r| r[i]) {
+                                -1
+                            } else {
+                                hot.iter().position(|&h| h == i).unwrap() as i32
+                            }
+                        })
+                        .collect();
+                    let gpu_experts = hot.len();
+                    let (gate_up, down) = if normalized_cold.is_some() && !all_cold {
+                        (
+                            mw.exp_gate_up.gather_experts(&hot, 2 * ms.moe_dim)?,
+                            mw.exp_down.gather_experts(&hot, c.dim)?,
+                        )
+                    } else {
+                        (mw.exp_gate_up.clone(), mw.exp_down.clone())
+                    };
+                    let (b_gate_up, b_down) = if all_cold {
+                        (None, None)
+                    } else {
+                        (Some(k.wrap(gate_up.data()).map_err(merr)?), Some(k.wrap(down.data()).map_err(merr)?))
+                    };
+                    let router = k.upload(&mw.router).map_err(merr)?;
+                    let router_bias = match &mw.router_bias {
+                        Some(v) => Some(k.upload(v).map_err(merr)?),
+                        None => None,
+                    };
+                    let stats_layer = stats_on && cold.get(l).is_some_and(|r| r.is_some());
+                    let map = if stats_layer {
+                        let b = k.scratch((e * 4) as u64).map_err(merr)?;
+                        b.write_i32(0, &map_vec);
+                        Some(b)
+                    } else {
+                        None
+                    };
+                    let slots = opts.max_batch * ms.top_k;
+                    let gassign = if stats_layer {
+                        Some(k.scratch((slots * 4) as u64).map_err(merr)?)
+                    } else {
+                        None
+                    };
+                    let counts = if stats_layer {
+                        Some(k.metal.new_buffer((e * 4) as u64).map_err(merr)?)
+                    } else {
+                        None
+                    };
+                    let math = if ms.spec.special() {
+                        let mut gub = None;
+                        let mut dnb = None;
+                        if ms.spec.bias && !all_cold {
+                            let gv = mw.gate_up_bias.as_ref().expect("gate_up_bias");
+                            let dv = mw.down_bias.as_ref().expect("down_bias");
+                            let (gv, dv) = if let Some(cr) = &normalized_cold {
+                                (
+                                    hot_rows(gv, 2 * ms.moe_dim, cr),
+                                    hot_rows(dv, c.dim, cr),
+                                )
+                            } else {
+                                (gv.clone(), dv.clone())
+                            };
+                            gub = Some(k.upload(&gv).map_err(merr)?);
+                            dnb = Some(k.upload(&dv).map_err(merr)?);
+                        }
+                        MoeMath::of(ms.spec.clamped(), ms.spec.bias, ms.spec.weight_input, ms.spec.clamp_limit, ms.spec.alpha, gub, dnb)
+                    } else {
+                        MoeMath::NONE
+                    };
+                    let (shared_gate_up, shared_down) = match &mw.shared {
+                        Some(sh) => (
+                            Some(k.wrap(sh.gate_up.data()).map_err(merr)?),
+                            Some(k.wrap(sh.down.data()).map_err(merr)?),
+                        ),
+                        None => (None, None),
+                    };
+                    FfnPlan::Moe(MoePlan {
+                        spec: ms.clone(),
+                        weights: mw.clone(),
+                        ffn_norm,
+                        router,
+                        router_bias,
+                        map,
+                        gassign,
+                        counts,
+                        gate_up,
+                        down,
+                        b_gate_up,
+                        b_down,
+                        gpu_experts,
+                        cold: normalized_cold,
+                        all_cold,
+                        math,
+                        shared_gate_up,
+                        shared_down,
+                    })
+                }
+                _ => return Err(Error::invalid("MLP weights do not match config")),
             };
             let wo_buf = k.wrap(lw.wo.data()).map_err(merr)?;
             let wo_bias = match &lw.bo {
@@ -769,9 +1016,12 @@ impl MetalBackend {
         let windows: Vec<i32> = win_set.into_iter().collect();
         let replay = k.cfg.replay && k.metal.can_run() && windows.len() <= 8;
 
-        let state_format = if !dec.uniform_shape() {
+        let state_format = if let Some(mla) = &mla {
+            if kv_dtype != KvDtype::Q8 { Some(format!("mla {}", mla.format())) } else { None }
+        } else if !dec.uniform_shape() {
             None
         } else {
+            let g0 = g0.as_ref().expect("grouped-query attention");
             let mut s = format!("kv {}", kv_dtype);
             if q8_rot {
                 s.push_str(" rot");
@@ -824,6 +1074,14 @@ impl MetalBackend {
             flash_decode,
             decode_attn,
             rope_tables,
+            mla,
+            moe,
+            assign,
+            route_weight,
+            moe_hidden,
+            moe_order,
+            moe_tiles,
+            moe_out,
         };
         let pool = opts.pool.clone();
         Ok(MetalBackend {
@@ -920,8 +1178,8 @@ impl MetalBackend {
     }
 
     fn is_replayable(&self) -> bool {
-        // flat caches only; paged / streamed steps change the block table or windows between layers
-        self.pool.is_none() && !self.streaming_enabled
+        // flat caches only; paged / streamed steps change the block table or windows between layers; a CPU expert waits
+        self.pool.is_none() && !self.streaming_enabled && self.b.moe.cpu_layers == 0
     }
 
     fn step_key(&self, k: &MetalKernels, slot_id: u64, pipelined: bool, pos: i32) -> u64 {
@@ -943,10 +1201,22 @@ impl MetalBackend {
     fn new_slot_impl(&self) -> Result<MetalSlot> {
         let mut k = self.k.lock().unwrap_or_else(|e| e.into_inner());
         let g0 = match dec_attention(&self.weights)? {
-            Attention::Gqa(g) => g.clone(),
-            Attention::Mla(_) => return Err(unsup("MetalBackend: MLA is WP X4")),
+            Attention::Gqa(g) => Some(g.clone()),
+            Attention::Mla(_) => None,
         };
         let kv_dtype = self.b.kv_dtype;
+        if let Some(mla) = &self.b.mla {
+            let mla_cache = mla.new_slot_caches(self.b.ctx, &mut k)?;
+            let row_bytes = mla.row_bytes();
+            return Ok(MetalSlot {
+                kv: SlotKv::Flat { keys: Vec::new(), vals: Vec::new(), rings: None },
+                mla_cache,
+                rope_custom_from: usize::MAX,
+                state_row_bytes: row_bytes,
+                id: NEXT_SLOT.fetch_add(1, Ordering::Relaxed),
+            });
+        }
+        let g0 = g0.expect("grouped-query attention");
         let row_bytes = row_bytes(kv_dtype, g0.kv_dim(), g0.kv_heads);
         if self.paged_enabled {
             let pool = self.pool.as_ref().expect("paged model has a pool");
@@ -963,6 +1233,7 @@ impl MetalBackend {
             // initialise the table entries already there through the sink (set_sink replays them)
             return Ok(MetalSlot {
                 kv: SlotKv::Paged { seq, page_tbl, page_shift },
+                mla_cache: Vec::new(),
                 rope_custom_from: usize::MAX,
                 state_row_bytes: row_bytes,
                 id: NEXT_SLOT.fetch_add(1, Ordering::Relaxed),
@@ -979,6 +1250,7 @@ impl MetalBackend {
                 .map_err(Error::from)?;
             return Ok(MetalSlot {
                 kv: SlotKv::Streamed { streamed, win_k: wk, win_v: wv },
+                mla_cache: Vec::new(),
                 rope_custom_from: usize::MAX,
                 state_row_bytes: row_bytes as usize,
                 id: NEXT_SLOT.fetch_add(1, Ordering::Relaxed),
@@ -1010,7 +1282,7 @@ impl MetalBackend {
         } else {
             None
         };
-        Ok(MetalSlot { kv: SlotKv::Flat { keys, vals, rings }, rope_custom_from: usize::MAX, state_row_bytes: row_bytes, id: NEXT_SLOT.fetch_add(1, Ordering::Relaxed) })
+        Ok(MetalSlot { kv: SlotKv::Flat { keys, vals, rings }, mla_cache: Vec::new(), rope_custom_from: usize::MAX, state_row_bytes: row_bytes, id: NEXT_SLOT.fetch_add(1, Ordering::Relaxed) })
     }
 
 
@@ -1114,6 +1386,8 @@ impl MetalBackend {
         }
         let mut k = self.k.lock().unwrap_or_else(|e| e.into_inner());
         slot.begin_write(pos, n)?;
+        let steps = self.b.moe.steps.fetch_add(1, Ordering::Relaxed);
+        self.b.moe.count_step.store(self.b.moe.stats_on && steps.is_multiple_of(COUNT_EVERY), Ordering::Relaxed);
         // embeddings are gathered on the CPU and copied into the shared x buffer
         let dim = b.dim as usize;
         let mut row = vec![0f32; dim];
@@ -1236,6 +1510,9 @@ impl MetalBackend {
     }
 
     fn state_row_bytes(&self) -> usize {
+        if let Some(mla) = &self.b.mla {
+            return mla.row_bytes();
+        }
         let Ok(dec) = self.weights.decoder() else { return 0 };
         let Attention::Gqa(g) = dec.attention() else { return 0 };
         row_bytes(self.b.kv_dtype, g.kv_dim(), g.kv_heads)
@@ -1250,6 +1527,15 @@ impl MetalBackend {
         }
         let row = self.state_row_bytes();
         let mut buf = vec![0u8; row];
+        if self.b.mla.is_some() {
+            for l in 0..self.b.layers {
+                for s in 0..n {
+                    slot.mla_cache[l].read_bytes(s * row, &mut buf);
+                    out.write_all(&buf)?;
+                }
+            }
+            return Ok(());
+        }
         match &slot.kv {
             SlotKv::Flat { keys, vals, rings } => {
                 for l in 0..self.b.layers {
@@ -1314,6 +1600,15 @@ impl MetalBackend {
         slot.begin_write(0, n)?;
         let row = self.state_row_bytes();
         let mut buf = vec![0u8; row];
+        if self.b.mla.is_some() {
+            for l in 0..self.b.layers {
+                for s in 0..n {
+                    read_exact(input, &mut buf)?;
+                    slot.mla_cache[l].write_bytes(s * row, &buf);
+                }
+            }
+            return Ok(());
+        }
         match &mut slot.kv {
             SlotKv::Flat { keys, vals, rings } => {
                 for l in 0..self.b.layers {
@@ -1434,14 +1729,6 @@ fn check_supported(dec: &Decoder) -> Result<()> {
     if !dec.uniform_shape() {
         return Err(unsup("MetalBackend: per-layer head shapes (Gemma 4) are not ported yet — WP X3/X4"));
     }
-    for spec in &dec.layers {
-        let Attention::Gqa(_) = &spec.attn else {
-            return Err(unsup("MetalBackend: DeepSeek latent attention (MLA) is WP X4"));
-        };
-        if matches!(&spec.mlp, Mlp::Moe(_)) {
-            return Err(unsup("MetalBackend: mixture-of-experts layers are not ported yet — WP X3/X4"));
-        }
-    }
     Ok(())
 }
 
@@ -1500,6 +1787,18 @@ fn encode_layer(
     k.page(page_tbl, page_shift);
     match &plan.attention {
         AttnPlan::Gqa(gp) => gqa_run(k, b, slot, &plan, gp, l, n, pos, fuse_norm, bidirectional)?,
+        AttnPlan::Mla { rope_table } => {
+            let mla = b.mla.as_ref().expect("MLA model");
+            let shared = MlaShared { q: b.q, att: b.att, scores: b.scores, xb: b.xb };
+            let (_, cos, sin) = &b.rope_tables[*rope_table];
+            let cache = &slot.mla_cache;
+            if fuse_norm && n == 1 {
+                mla.run(k, l, n, pos, cache, &shared, b.x, Some(&plan.attn_norm), cos, sin).map_err(|e| crate::device::MetalError::Usage(e.to_string()))?;
+            } else {
+                k.rmsnorm(&b.x, 0, &plan.attn_norm, &b.xb, n as i32, dim)?;
+                mla.run(k, l, n, pos, cache, &shared, b.xb, None, cos, sin).map_err(|e| crate::device::MetalError::Usage(e.to_string()))?;
+            }
+        }
     }
     if let Some(post) = plan.post_attn_norm {
         k.matmul(&plan.wo, &plan.wo_buf, &b.att, 0, &b.xb, 0, n as i32, false, None, 0.0, plan.wo_bias.as_ref())?;
@@ -1521,6 +1820,9 @@ fn encode_layer(
             } else {
                 k.matmul(&dp.down, &dp.b_down, &b.hidden, 0, &b.x, 0, n as i32, true, None, 0.0, None)?;
             }
+        }
+        FfnPlan::Moe(mp) => {
+            moe_step(k, b, mp, l, n)?;
         }
     }
     if plan.layer_scalar != 1.0 {
@@ -1919,6 +2221,18 @@ impl Model for MetalBackend {
         }
         let row = self.state_row_bytes();
         let mut buf = vec![0u8; row];
+        if self.b.mla.is_some() {
+            if s.mla_cache.len() != d.mla_cache.len() {
+                return Err(unsup("Metal MLA cannot copy its cache"));
+            }
+            for l in 0..self.b.layers {
+                for pos in 0..n {
+                    s.mla_cache[l].read_bytes(pos * row, &mut buf);
+                    d.mla_cache[l].write_bytes(pos * row, &buf);
+                }
+            }
+            return Ok(());
+        }
         match (&s.kv, &mut d.kv) {
             (SlotKv::Flat { keys: sk, vals: sv, rings: sr }, SlotKv::Flat { keys: dk, vals: dv, rings: dr }) => {
                 for l in 0..self.b.layers {
@@ -2022,7 +2336,7 @@ impl Model for MetalBackend {
     }
 
     fn forward_batch(&self, rows: &mut [BatchRow<'_>]) -> Result<bool> {
-        if self.pool.is_none() || self.b.kv_dtype == KvDtype::Q4 || rows.is_empty() || rows.len() > self.b.max_batch {
+        if self.b.kv_dtype == KvDtype::Q4 || rows.is_empty() || rows.len() > self.b.max_batch {
             return Ok(false);
         }
         let n = rows.len();
@@ -2030,17 +2344,13 @@ impl Model for MetalBackend {
         let mut seen: Vec<*const MetalSlot> = Vec::new();
         for r in rows.iter() {
             let Some(s) = r.slot.as_any().downcast_ref::<MetalSlot>() else { return Ok(false) };
-            if s.rope_positions_custom() || s.is_streamed() || seen.contains(&(s as *const MetalSlot)) {
+            if s.rope_positions_custom() || s.is_streamed() || r.pos >= self.b.ctx || seen.contains(&(s as *const MetalSlot)) {
                 return Ok(false);
             }
             if s.is_paged() != rows[0].slot.as_any().downcast_ref::<MetalSlot>().is_some_and(MetalSlot::is_paged) {
                 return Ok(false);
             }
             seen.push(s as *const MetalSlot);
-        }
-        // paged batched decode only (the flat path is supported by run_segment one by one in Rust)
-        if !rows[0].slot.as_any().downcast_ref::<MetalSlot>().is_some_and(MetalSlot::is_paged) {
-            return Ok(false);
         }
         for r in rows.iter_mut() {
             if let Some(s) = r.slot.as_any_mut().downcast_mut::<MetalSlot>() {
@@ -2049,6 +2359,8 @@ impl Model for MetalBackend {
         }
         let b = &self.b;
         let mut k = self.k.lock().unwrap_or_else(|e| e.into_inner());
+        let steps = b.moe.steps.fetch_add(1, Ordering::Relaxed);
+        b.moe.count_step.store(b.moe.stats_on && steps.is_multiple_of(COUNT_EVERY), Ordering::Relaxed);
         // gather tokens into x
         let dim = b.dim as usize;
         let mut row = vec![0f32; dim];
@@ -2084,16 +2396,18 @@ impl Model for MetalBackend {
                 } else {
                     k.matmul(&plan.wo, &plan.wo_buf, &b.att, 0, &b.x, 0, n as i32, true, None, 0.0, plan.wo_bias.as_ref()).map_err(merr)?;
                 }
-                {
-                    let FfnPlan::Dense(dp) = &plan.ffn;
-                    k.rmsnorm(&b.x, 0, &dp.ffn_norm, &b.xb, n as i32, b.dim).map_err(merr)?;
-                    k.swiglu(&dp.gate_up, &dp.b_gate_up, &b.xb, None, &b.hidden, dp.gelu, n as i32).map_err(merr)?;
-                    if let Some(post) = dp.post_mlp_norm {
-                        k.matmul(&dp.down, &dp.b_down, &b.hidden, 0, &b.xb, 0, n as i32, false, None, 0.0, None).map_err(merr)?;
-                        k.rmsnorm_add(&b.xb, &post, &b.x, n as i32, b.dim).map_err(merr)?;
-                    } else {
-                        k.matmul(&dp.down, &dp.b_down, &b.hidden, 0, &b.x, 0, n as i32, true, None, 0.0, None).map_err(merr)?;
+                match &plan.ffn {
+                    FfnPlan::Dense(dp) => {
+                        k.rmsnorm(&b.x, 0, &dp.ffn_norm, &b.xb, n as i32, b.dim).map_err(merr)?;
+                        k.swiglu(&dp.gate_up, &dp.b_gate_up, &b.xb, None, &b.hidden, dp.gelu, n as i32).map_err(merr)?;
+                        if let Some(post) = dp.post_mlp_norm {
+                            k.matmul(&dp.down, &dp.b_down, &b.hidden, 0, &b.xb, 0, n as i32, false, None, 0.0, None).map_err(merr)?;
+                            k.rmsnorm_add(&b.xb, &post, &b.x, n as i32, b.dim).map_err(merr)?;
+                        } else {
+                            k.matmul(&dp.down, &dp.b_down, &b.hidden, 0, &b.x, 0, n as i32, true, None, 0.0, None).map_err(merr)?;
+                        }
                     }
+                    FfnPlan::Moe(mp) => moe_step(&mut k, b, mp, l, n).map_err(merr)?,
                 }
                 if plan.layer_scalar != 1.0 {
                     k.vec_scale(&b.x, n as i32 * b.dim, plan.layer_scalar).map_err(merr)?;
@@ -2146,6 +2460,8 @@ impl Model for MetalBackend {
         }
         let b = &self.b;
         let mut k = self.k.lock().unwrap_or_else(|e| e.into_inner());
+        let steps = b.moe.steps.fetch_add(1, Ordering::Relaxed);
+        b.moe.count_step.store(b.moe.stats_on && steps.is_multiple_of(COUNT_EVERY), Ordering::Relaxed);
         let dim = b.dim as usize;
         let mut row = vec![0f32; dim];
         let mut row_start = Vec::with_capacity(segments.len());
@@ -2179,16 +2495,18 @@ impl Model for MetalBackend {
                 } else {
                     k.matmul(&plan.wo, &plan.wo_buf, &b.att, 0, &b.x, 0, rows as i32, true, None, 0.0, plan.wo_bias.as_ref()).map_err(merr)?;
                 }
-                {
-                    let FfnPlan::Dense(dp) = &plan.ffn;
-                    k.rmsnorm(&b.x, 0, &dp.ffn_norm, &b.xb, rows as i32, b.dim).map_err(merr)?;
-                    k.swiglu(&dp.gate_up, &dp.b_gate_up, &b.xb, None, &b.hidden, dp.gelu, rows as i32).map_err(merr)?;
-                    if let Some(post) = dp.post_mlp_norm {
-                        k.matmul(&dp.down, &dp.b_down, &b.hidden, 0, &b.xb, 0, rows as i32, false, None, 0.0, None).map_err(merr)?;
-                        k.rmsnorm_add(&b.xb, &post, &b.x, rows as i32, b.dim).map_err(merr)?;
-                    } else {
-                        k.matmul(&dp.down, &dp.b_down, &b.hidden, 0, &b.x, 0, rows as i32, true, None, 0.0, None).map_err(merr)?;
+                match &plan.ffn {
+                    FfnPlan::Dense(dp) => {
+                        k.rmsnorm(&b.x, 0, &dp.ffn_norm, &b.xb, rows as i32, b.dim).map_err(merr)?;
+                        k.swiglu(&dp.gate_up, &dp.b_gate_up, &b.xb, None, &b.hidden, dp.gelu, rows as i32).map_err(merr)?;
+                        if let Some(post) = dp.post_mlp_norm {
+                            k.matmul(&dp.down, &dp.b_down, &b.hidden, 0, &b.xb, 0, rows as i32, false, None, 0.0, None).map_err(merr)?;
+                            k.rmsnorm_add(&b.xb, &post, &b.x, rows as i32, b.dim).map_err(merr)?;
+                        } else {
+                            k.matmul(&dp.down, &dp.b_down, &b.hidden, 0, &b.x, 0, rows as i32, true, None, 0.0, None).map_err(merr)?;
+                        }
                     }
+                    FfnPlan::Moe(mp) => moe_step(&mut k, b, mp, l, rows).map_err(merr)?,
                 }
                 if plan.layer_scalar != 1.0 {
                     k.vec_scale(&b.x, rows as i32 * b.dim, plan.layer_scalar).map_err(merr)?;
@@ -2266,7 +2584,22 @@ fn slot_ref(slot: &dyn SlotState) -> Result<&MetalSlot> {
 fn run_rows_attn(k: &mut MetalKernels, b: &ModelBuffers, rows: &mut [BatchRow<'_>], layer: usize) -> Result<()> {
     let n = rows.len();
     let plan = b.plans[layer].clone();
-    let AttnPlan::Gqa(gp) = &plan.attention;
+    let AttnPlan::Gqa(gp) = &plan.attention else {
+        let AttnPlan::Mla { rope_table } = &plan.attention else { unreachable!() };
+        let mla = b.mla.as_ref().expect("MLA model");
+        k.rmsnorm(&b.x, 0, &plan.attn_norm, &b.xb, n as i32, b.dim).map_err(merr)?;
+        let mut caches = Vec::with_capacity(n);
+        let mut positions = Vec::with_capacity(n);
+        for r in rows.iter() {
+            let s = r.slot.as_any().downcast_ref::<MetalSlot>().ok_or_else(|| Error::invalid("not a Metal slot"))?;
+            caches.push(s.mla_cache[layer]);
+            positions.push(r.pos);
+        }
+        let shared = MlaShared { q: b.q, att: b.att, scores: b.scores, xb: b.xb };
+        let (_, cos, sin) = &b.rope_tables[*rope_table];
+        mla.run_rows(k, layer, n, &caches, &positions, &shared, cos, sin)?;
+        return Ok(());
+    };
     let g = &gp.g;
     let dim = b.dim;
     let kv_dim = g.kv_dim() as i32;
@@ -2344,7 +2677,9 @@ fn run_mixed_attn(k: &mut MetalKernels, b: &ModelBuffers, segments: &mut [Segmen
     let m = segments.len();
     let rows: usize = segments.iter().map(|s| s.tokens.len()).sum();
     let plan = b.plans[layer].clone();
-    let AttnPlan::Gqa(gp) = &plan.attention;
+    let AttnPlan::Gqa(gp) = &plan.attention else {
+        return Err(Error::invalid("batched decode is not implemented for latent attention"));
+    };
     let g = &gp.g;
     let dim = b.dim;
     let kv_dim = g.kv_dim() as i32;
@@ -2603,3 +2938,511 @@ impl StateSnapshot for PagedSnapshot {
     }
 }
 
+
+// ------------------------------------------------------------------ MoE placement and CPU experts
+
+fn qbytes(t: &QTensor) -> i64 {
+    let mut n = t.data().len() as i64;
+    if let Some(second) = t.second() {
+        n += second.data().len() as i64;
+    }
+    n
+}
+
+fn java_float_array_hash(v: &[f32]) -> i32 {
+    let mut h = 1i32;
+    for x in v {
+        h = h.wrapping_mul(31).wrapping_add(x.to_bits() as i32);
+    }
+    h
+}
+
+fn moe_model_key(weights: &ModelWeights, dec: &Decoder) -> String {
+    let mut router: i32 = 0;
+    for l in 0..dec.core.layers {
+        if let Mlp::Moe(_) = &dec.layers[l].mlp {
+            let lw = weights.decoder_layer(l);
+            if let MlpWeights::Moe(mw) = &lw.mlp {
+                router = java_float_array_hash(&mw.router);
+            }
+            break;
+        }
+    }
+    format!("{} | {} bytes | router {:x}", weights.arch, weights.byte_size(), router as u32)
+}
+
+fn later_uploads(dec: &Decoder) -> i64 {
+    let c = &dec.core;
+    let mut b: i64 = 0;
+    for l in 0..c.layers {
+        b += 7 * c.dim as i64 * 4;
+        if let Mlp::Moe(m) = &dec.layers[l].mlp {
+            b += m.experts as i64 * (c.dim as i64 + 1) * 4;
+        }
+    }
+    b
+}
+
+fn working_set(k: &MetalKernels) -> i64 {
+    if let Ok(s) = std::env::var("JLLM_METAL_WORKING_SET_GB")
+        && let Ok(gb) = s.trim().parse::<f64>()
+        && gb > 0.0
+    {
+        return (gb * 1e9) as i64;
+    }
+    k.metal.recommended_working_set() as i64
+}
+
+fn build_moe_runtime(
+    weights: &ModelWeights,
+    dec: &Decoder,
+    split: &MoeSplit,
+    k: &mut MetalKernels,
+    max_batch: usize,
+    tier: Option<&KvTierConfig>,
+) -> Result<MoeRuntime> {
+    if split.layers < crate::moe_split::AUTO || split.threads < 1 || split.backends < 1 {
+        return Err(Error::invalid(format!(
+            "bad MoE split {} layers, {} threads, {} backends",
+            split.layers, split.threads, split.backends
+        )));
+    }
+    let layers = dec.core.layers;
+    let dim = dec.core.dim;
+    let mut per_expert = vec![0i64; layers];
+    let mut experts = vec![0i32; layers];
+    let mut top_k = vec![0i32; layers];
+    for l in 0..layers {
+        if let Mlp::Moe(m) = &dec.layers[l].mlp {
+            let mw = match &weights.decoder_layer(l).mlp {
+                MlpWeights::Moe(mw) => mw,
+                _ => continue,
+            };
+            let total = qbytes(&mw.exp_gate_up) + qbytes(&mw.exp_down);
+            per_expert[l] = total / m.experts.max(1) as i64;
+            experts[l] = m.experts as i32;
+            top_k[l] = m.top_k as i32;
+        }
+    }
+    let model_key = moe_model_key(weights, dec);
+    let dir = std::env::var_os("JLLM_METAL_EXPERT_STATS_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(ep::default_stats_dir);
+    let stats_file = ep::stats_file(&dir, &model_key);
+    let hot_experts = std::env::var("JLLM_METAL_HOT_EXPERTS").map_or(true, |v| v != "false");
+    let costs = ep::Costs::default();
+    let planner_experts = tier.is_some_and(|t| t.plan)
+        && dec.any_moe()
+        && split.layers == crate::moe_split::AUTO
+        && split.cold.is_none();
+    let cold = if let Some(explicit) = &split.cold {
+        let mut cold = vec![None; layers];
+        for l in 0..layers {
+            if per_expert[l] > 0 {
+                let row = match explicit.get(l).and_then(|r| r.as_ref()) {
+                    Some(r) => r.clone(),
+                    None => vec![false; experts[l] as usize],
+                };
+                cold[l] = Some(row);
+            }
+        }
+        cold
+    } else if split.layers == crate::moe_split::AUTO {
+        let need = weights.byte_size() as i64
+            + split.backends as i64 * (k.metal.allocated_bytes() as i64 + later_uploads(dec))
+            - working_set(k);
+        let usage = if need > 0 && hot_experts {
+            ep::load(&stats_file, layers, &model_key)
+        } else {
+            None
+        };
+        ep::plan(&costs, need, &per_expert, &experts, &top_k, usage.as_deref())
+    } else {
+        ep::last_layers(split.layers, &per_expert, &experts)
+    };
+    let mut cpu_layers = 0usize;
+    let mut any_cold = false;
+    for l in 0..layers {
+        let mut n = 0usize;
+        if let Some(row) = &cold[l] {
+            for e in 0..experts[l] as usize {
+                if row.get(e).copied().unwrap_or(false) {
+                    n += 1;
+                }
+            }
+        }
+        cpu_layers += usize::from(n > 0);
+        any_cold |= n > 0;
+    }
+    let stats_on = any_cold || planner_experts;
+    let mut host_counts: Vec<Option<Vec<i64>>> = vec![None; layers];
+    if stats_on {
+        for l in 0..layers {
+            if cold[l].is_some() && per_expert[l] > 0 {
+                host_counts[l] = Some(vec![0; experts[l] as usize]);
+            }
+        }
+    }
+    let cpu = if stats_on {
+        let pool = Arc::new(ThreadPool::new(split.threads));
+        let mm = CpuMatmul::new(pool, split.int8_activations, false);
+        let scratch = MoeScratch::new(
+            max_batch,
+            dec.max_top_k().max(1),
+            dec.max_experts().max(1),
+            dec.max_moe_dim().max(1),
+            dim,
+        );
+        Some(CpuState {
+            mm,
+            scratch,
+            xb: vec![0.0; max_batch * dim],
+            y: vec![0.0; max_batch * dim],
+            assign: vec![-1; max_batch * dec.max_top_k().max(1)],
+            weight: vec![0.0; max_batch * dec.max_top_k().max(1)],
+        })
+    } else {
+        None
+    };
+    Ok(MoeRuntime {
+        cold,
+        cpu_layers,
+        stats_on,
+        model_key,
+        stats_file: Some(stats_file),
+        steps: AtomicU64::new(0),
+        count_step: AtomicBool::new(false),
+        state: Mutex::new(MoeState { cpu, host_counts }),
+    })
+}
+
+fn hot_rows(all: &[f32], per: usize, cold: &[bool]) -> Vec<f32> {
+    let hot = cold.iter().filter(|&&b| !b).count();
+    let mut out = Vec::with_capacity(hot * per);
+    for (e, &is_cold) in cold.iter().enumerate() {
+        if !is_cold {
+            out.extend_from_slice(&all[e * per..(e + 1) * per]);
+        }
+    }
+    out
+}
+
+#[allow(clippy::too_many_arguments)]
+fn moe_route(
+    k: &mut MetalKernels,
+    b: &ModelBuffers,
+    mp: &MoePlan,
+    l: usize,
+    n: usize,
+    counted: bool,
+) -> crate::device::Result<()> {
+    let dim = b.dim;
+    let e = mp.spec.experts as i32;
+    let top_k = mp.spec.top_k as i32;
+    let assign = b.assign.expect("assign");
+    let rw = b.route_weight.expect("route_weight");
+    let (map, gassign, counts) = if counted {
+        (mp.map.as_ref(), mp.gassign.as_ref(), mp.counts.as_ref())
+    } else {
+        (None, None, None)
+    };
+    let x = b.x;
+    let xb = b.xb;
+    if k.cfg.fuse {
+        match &mp.spec.router {
+            Router::Softmax => {
+                k.router_norm(&x, &mp.ffn_norm, &xb, &mp.router, &assign, &rw, e, dim, top_k, mp.spec.norm_top_k, map, gassign, counts, n as i32)?;
+            }
+            Router::TopLogits { sigmoid, .. } => {
+                let method = if mp.router_bias.is_some() { 3 } else { 0 };
+                k.router_ds_norm(&x, &mp.ffn_norm, &xb, &mp.router, &assign, &rw, mp.router_bias.as_ref(), e, dim, top_k, !sigmoid, 1, 1, *sigmoid, method, false, 1.0, map, gassign, counts, n as i32)?;
+            }
+            Router::DeepSeek(r) => {
+                let method = match r.top_k {
+                    TopK::Greedy => 0,
+                    TopK::GroupLimitedGreedy => 1,
+                    TopK::NoauxTc => 2,
+                };
+                k.router_ds_norm(&x, &mp.ffn_norm, &xb, &mp.router, &assign, &rw, mp.router_bias.as_ref(), e, dim, top_k, mp.spec.norm_top_k, r.n_group, r.topk_group, r.sigmoid, method, r.scale_always, r.routed_scale as f32, map, gassign, counts, n as i32)?;
+            }
+        }
+    } else {
+        k.rmsnorm(&x, 0, &mp.ffn_norm, &xb, n as i32, dim)?;
+        match &mp.spec.router {
+            Router::Softmax => {
+                k.router(&xb, &mp.router, &assign, &rw, e, dim, top_k, mp.spec.norm_top_k, map, gassign, counts, n as i32)?;
+            }
+            Router::TopLogits { sigmoid, .. } => {
+                let method = if mp.router_bias.is_some() { 3 } else { 0 };
+                k.router_ds(&xb, &mp.router, &assign, &rw, mp.router_bias.as_ref(), e, dim, top_k, !sigmoid, 1, 1, *sigmoid, method, false, 1.0, map, gassign, counts, n as i32)?;
+            }
+            Router::DeepSeek(r) => {
+                let method = match r.top_k {
+                    TopK::Greedy => 0,
+                    TopK::GroupLimitedGreedy => 1,
+                    TopK::NoauxTc => 2,
+                };
+                k.router_ds(&xb, &mp.router, &assign, &rw, mp.router_bias.as_ref(), e, dim, top_k, mp.spec.norm_top_k, r.n_group, r.topk_group, r.sigmoid, method, r.scale_always, r.routed_scale as f32, map, gassign, counts, n as i32)?;
+            }
+        }
+    }
+    let _ = l;
+    Ok(())
+}
+
+fn moe_gpu_routed(k: &mut MetalKernels, b: &ModelBuffers, mp: &MoePlan, slot_experts: Buffer, n: usize) -> crate::device::Result<()> {
+    let dim = b.dim;
+    let top_k = mp.spec.top_k;
+    let moe_dim = mp.spec.moe_dim;
+    let xb = b.xb;
+    let x = b.x;
+    let rw = b.route_weight.expect("route_weight");
+    let hidden = b.moe_hidden.expect("moe_hidden");
+    if k.moe_grouped_fits(n as i32) {
+        let order = b.moe_order.expect("moe_order");
+        let tiles = b.moe_tiles.expect("moe_tiles");
+        let out = b.moe_out.expect("moe_out");
+        k.moe_grouped(
+            &mp.gate_up,
+            mp.b_gate_up.as_ref().expect("gpu experts"),
+            &mp.down,
+            mp.b_down.as_ref().expect("gpu experts"),
+            &xb,
+            &slot_experts,
+            &rw,
+            &order,
+            &tiles,
+            &hidden,
+            &out,
+            &x,
+            mp.gpu_experts as i32,
+            moe_dim as i32,
+            dim,
+            top_k as i32,
+            n as i32,
+            &mp.math,
+        )
+    } else {
+        k.moe_up(
+            &mp.gate_up,
+            mp.b_gate_up.as_ref().expect("gpu experts"),
+            &xb,
+            &slot_experts,
+            &hidden,
+            moe_dim as i32,
+            top_k as i32,
+            n as i32,
+            &mp.math,
+            Some(&rw),
+        )?;
+        k.moe_down(
+            &mp.down,
+            mp.b_down.as_ref().expect("gpu experts"),
+            &hidden,
+            &slot_experts,
+            &rw,
+            &x,
+            dim,
+            top_k as i32,
+            n as i32,
+            &mp.math,
+        )
+    }
+}
+
+fn moe_shared(k: &mut MetalKernels, b: &ModelBuffers, mp: &MoePlan, n: usize) -> crate::device::Result<()> {
+    if let Some(sh) = &mp.weights.shared {
+        let hidden = b.hidden;
+        let xb = b.xb;
+        let x = b.x;
+        k.swiglu(&sh.gate_up, mp.shared_gate_up.as_ref().expect("shared gate_up"), &xb, None, &hidden, false, n as i32)?;
+        k.matmul(&sh.down, mp.shared_down.as_ref().expect("shared down"), &hidden, 0, &x, 0, n as i32, true, None, 0.0, None)?;
+    }
+    Ok(())
+}
+
+fn moe_cpu_routed(
+    b: &ModelBuffers,
+    mp: &MoePlan,
+    l: usize,
+    n: usize,
+    cold: Option<&[bool]>,
+    host_count: bool,
+) -> Result<Option<Vec<f32>>> {
+    let dim = b.dim as usize;
+    let top_k = mp.spec.top_k;
+    let slots = n * top_k;
+    let assign_buf = b.assign.expect("assign");
+    let rw_buf = b.route_weight.expect("route_weight");
+    let mut a = assign_buf.read_i32(0, slots);
+    let w = rw_buf.read_f32(0, slots);
+    let xb = b.xb.read_f32(0, n * dim);
+    let rt = &b.moe;
+    let mut state = rt.state.lock().unwrap_or_else(|e| e.into_inner());
+    if host_count && let Some(Some(hc)) = state.host_counts.get_mut(l) {
+        for &e in &a {
+            if e >= 0 {
+                hc[e as usize] += 1;
+            }
+        }
+    }
+    let mut any = cold.is_none();
+    if let Some(cold) = cold {
+        for v in &mut a {
+            let e = *v;
+            if e >= 0 && cold.get(e as usize).copied().unwrap_or(false) {
+                any = true;
+            } else {
+                *v = -1;
+            }
+        }
+    }
+    if !any {
+        return Ok(None);
+    }
+    let cpu = state.cpu.as_mut().expect("CPU expert state");
+    cpu.assign[..slots].copy_from_slice(&a);
+    cpu.weight[..slots].copy_from_slice(&w);
+    cpu.xb[..n * dim].copy_from_slice(&xb);
+    cpu.y[..n * dim].fill(0.0);
+    let CpuState { mm, scratch, xb: sxb, y, assign, weight, .. } = cpu;
+    scratch.assign[..slots].copy_from_slice(assign);
+    scratch.route_weight[..slots].copy_from_slice(weight);
+    if n > 1 {
+        cpu_moe_batched(mm, scratch, &mp.weights, &mp.spec.spec, mp.spec.experts, top_k, mp.spec.moe_dim, n, dim, &sxb[..n * dim], &mut y[..n * dim]);
+    } else {
+        cpu_moe_token(mm, scratch, &mp.weights, &mp.spec.spec, top_k, mp.spec.moe_dim, 0, dim, &sxb[..dim], &mut y[..dim]);
+    }
+    Ok(Some(y[..n * dim].to_vec()))
+}
+
+fn moe_add_to_x(b: &ModelBuffers, n: usize, y: &[f32]) {
+    let dim = b.dim as usize;
+    let mut x = b.x.read_f32(0, n * dim);
+    for i in 0..n * dim {
+        x[i] += y[i];
+    }
+    b.x.write_f32(0, &x);
+}
+
+fn moe_step(k: &mut MetalKernels, b: &ModelBuffers, mp: &MoePlan, l: usize, n: usize) -> crate::device::Result<()> {
+    let rt = &b.moe;
+    let counted = mp.counts.is_some()
+        && if mp.cold.is_some() {
+            !mp.all_cold
+        } else {
+            rt.count_step.load(Ordering::Relaxed)
+        };
+    moe_route(k, b, mp, l, n, counted)?;
+    if mp.all_cold {
+        let has_shared = mp.weights.shared.is_some();
+        if has_shared && k.metal.can_wait_pending() {
+            k.commit()?;
+            moe_shared(k, b, mp, n)?;
+            k.commit()?;
+            k.metal.wait_pending(1)?;
+            let y = moe_cpu_routed(b, mp, l, n, None, true).map_err(metal_usage)?;
+            k.commit_and_wait()?;
+            if let Some(y) = y {
+                moe_add_to_x(b, n, &y);
+            }
+            k.begin()?;
+        } else {
+            k.commit_and_wait()?;
+            let y = moe_cpu_routed(b, mp, l, n, None, true).map_err(metal_usage)?;
+            if let Some(y) = y {
+                moe_add_to_x(b, n, &y);
+            }
+            k.begin()?;
+            moe_shared(k, b, mp, n)?;
+        }
+        return Ok(());
+    }
+    if let Some(cold) = mp.cold.clone() {
+        let gassign = mp.gassign.expect("gassign for a split layer");
+        if k.metal.can_wait_pending() {
+            k.commit()?;
+            moe_gpu_routed(k, b, mp, gassign, n)?;
+            moe_shared(k, b, mp, n)?;
+            k.commit()?;
+            k.metal.wait_pending(1)?;
+            let y = moe_cpu_routed(b, mp, l, n, Some(&cold), false).map_err(metal_usage)?;
+            if let Some(y) = y {
+                k.commit_and_wait()?;
+                moe_add_to_x(b, n, &y);
+                k.begin()?;
+            }
+        } else {
+            k.commit_and_wait()?;
+            let y = moe_cpu_routed(b, mp, l, n, Some(&cold), false).map_err(metal_usage)?;
+            if let Some(y) = y {
+                moe_add_to_x(b, n, &y);
+            }
+            k.begin()?;
+            moe_gpu_routed(k, b, mp, gassign, n)?;
+            moe_shared(k, b, mp, n)?;
+        }
+        return Ok(());
+    }
+    let assign = b.assign.expect("assign");
+    moe_gpu_routed(k, b, mp, assign, n)?;
+    moe_shared(k, b, mp, n)?;
+    Ok(())
+}
+
+fn metal_usage(e: Error) -> crate::device::MetalError {
+    crate::device::MetalError::Usage(e.to_string())
+}
+
+impl MetalBackend {
+    /// Adds the expert picks counted since the last save to the statistics file and resets the counters (Java
+    /// `saveExpertStats`). Called at close (Drop).
+    pub fn save_expert_stats(&self, background: bool) {
+        let rt = &self.b.moe;
+        if !rt.stats_on {
+            return;
+        }
+        let mut delta: Vec<Option<Vec<i64>>> = vec![None; self.b.layers];
+        let mut any = false;
+        {
+            let mut state = rt.state.lock().unwrap_or_else(|e| e.into_inner());
+            for (l, (plan, host_slot)) in self.b.plans.iter().zip(state.host_counts.iter_mut()).enumerate() {
+                if let FfnPlan::Moe(mp) = &plan.ffn
+                    && let Some(c) = mp.counts
+                {
+                    let e = mp.spec.experts;
+                    let cs = c.read_i32(0, e);
+                    let mut d = match host_slot.as_mut() {
+                        Some(hc) => {
+                            let d = hc.clone();
+                            hc.fill(0);
+                            d
+                        }
+                        None => vec![0; e],
+                    };
+                    for i in 0..e {
+                        d[i] += cs[i] as u32 as i64;
+                    }
+                    c.write_i32(0, &vec![0; e]);
+                    for v in &d {
+                        any |= *v != 0;
+                    }
+                    delta[l] = Some(d);
+                }
+            }
+        }
+        if any && let Some(file) = &rt.stats_file {
+            if background {
+                ep::add_later(file.clone(), rt.model_key.clone(), delta);
+            } else {
+                ep::add(file, &rt.model_key, &delta);
+            }
+        }
+    }
+}
+
+impl Drop for MetalBackend {
+    fn drop(&mut self) {
+        self.save_expert_stats(false);
+    }
+}

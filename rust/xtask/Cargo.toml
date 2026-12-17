@@ -10,6 +10,7 @@ jllm-base.workspace = true
 jllm-formats.workspace = true
 jllm-tokenizer.workspace = true
 jllm-model.workspace = true
+jllm-metal.workspace = true
 jllm-cpu.workspace = true
 jllm-kv.workspace = true
 jllm-engine.workspace = true

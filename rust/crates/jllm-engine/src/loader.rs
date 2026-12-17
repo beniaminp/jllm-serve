@@ -774,75 +774,91 @@ impl ModelLoader {
         if mamba && kv_dtype != KvDtype::F32 {
             eprintln!("note: backend.kv-dtype={kv_dtype} is ignored for a Mamba model (it has no KV cache)");
         }
-        if qwen_next || hybrid || mamba {
-            if backend_name == "metal" {
-                let what = if qwen_next {
-                    "Qwen3-Next / Qwen3.5 Metal backend (Qwen3NextMetalBackend)"
-                } else if hybrid {
-                    "attention / state-space hybrid Metal backend (HybridMetalBackend)"
-                } else {
-                    "Mamba Metal backend (MambaMetalBackend)"
-                };
-                return Err(Error::Unsupported(format!("{what} — WP X4/X3")));
-            }
-            if backend_name != "cpu" {
-                return Err(Error::invalid(format!("unknown backend '{backend_name}' (cpu|metal|auto)")));
-            }
-            let int8 = Self::int8_activations(s.get("backend.cpu.int8-activations")?)?;
-            let deterministic = std::env::var("JLLM_CPU_DETERMINISTIC")
-                .is_ok_and(|v| v.eq_ignore_ascii_case("true"));
-            let opts = CpuOptions {
-                ctx: usize::try_from(ctx).map_err(|_| Error::invalid(format!("bad context length {ctx}")))?,
-                max_batch: usize::try_from(batch_size).map_err(|_| Error::invalid(format!("bad batch size {batch_size}")))?,
-                threads,
-                kv_dtype,
-                int8,
-                deterministic,
-            };
-            let model = CpuModel::new(weights.clone(), opts)?;
-            return Ok(Arc::new(model));
-        }
-        let tier = if member && matches!(arch, Architecture::Decoder(_)) {
+        let open = metal_open_options(s)?;
+        let ctx_u = usize::try_from(ctx).map_err(|_| Error::invalid(format!("bad context length {ctx}")))?;
+        let batch_u = usize::try_from(batch_size).map_err(|_| Error::invalid(format!("bad batch size {batch_size}")))?;
+        let tier = if matches!(arch, Architecture::Decoder(_)) && (member || backend_name == "metal") {
             Self::tier_config(s)?
         } else {
             None
         };
         if backend_name == "metal" {
-            // the Metal pool / planner arithmetic needs MetalBackend / MetalMemory, WP X3
-            return Err(Error::Unsupported(
-                "the Metal backend (MetalBackend, MetalKvStorage) — WP X3".into(),
-            ));
+            if qwen_next {
+                let model = jllm_metal::Qwen3NextMetalBackend::new(weights.clone(), ctx_u, batch_u, &open, kv_dtype)?;
+                return Ok(Arc::new(model));
+            }
+            if hybrid {
+                let model = jllm_metal::HybridMetalBackend::new(weights.clone(), ctx_u, batch_u, &open, kv_dtype)?;
+                return Ok(Arc::new(model));
+            }
+            if mamba {
+                let model = jllm_metal::MambaMetalBackend::new(weights.clone(), ctx_u, batch_u, &open)?;
+                return Ok(Arc::new(model));
+            }
+            let Architecture::Decoder(dec) = arch else {
+                return Err(Error::Unsupported(format!(
+                    "this architecture ({}) is not supported by the Metal backends yet",
+                    arch.core().architecture
+                )));
+            };
+            let split_layers = jllm_metal::MoeSplit::parse_layers(s.get("backend.metal.cpu-moe")?)
+                .map_err(|e| Error::invalid(format!("backend.metal.cpu-moe {e}")))?;
+            let int8 = Self::int8_activations(s.get("backend.cpu.int8-activations")?)?;
+            let split = jllm_metal::MoeSplit::with(split_layers, threads, int8, None, slots.max(1) as usize);
+            let mut opts = jllm_metal::MetalOptions::new(ctx_u, batch_u, kv_dtype);
+            opts.open = open.clone();
+            opts.split = split;
+            opts.tier = tier.clone();
+            let paged = member && Self::paged(s, Some(weights), slots)?;
+            if paged {
+                let block = s.get_int("backend.kv-block")?;
+                let pool_tokens = s.get_long("backend.kv-pool-tokens")?;
+                if let Some(pool) = jllm_metal::MetalBackend::new_kv_pool(
+                    weights,
+                    ctx_u,
+                    slots.max(1) as usize,
+                    kv_dtype,
+                    block as usize,
+                    pool_tokens.max(0) as u64,
+                    &open,
+                    tier.as_ref(),
+                )? {
+                    opts.pool = Some(pool);
+                }
+            }
+            let _ = &dec;
+            let model = jllm_metal::MetalBackend::new(weights.clone(), opts)?;
+            return Ok(Arc::new(model));
         }
         if backend_name != "cpu" {
             return Err(Error::invalid(format!("unknown backend '{backend_name}' (cpu|metal|auto)")));
         }
-        let Architecture::Decoder(dec) = arch else {
-            return Err(Error::Unsupported(format!("this architecture ({}) is not supported by CpuModel — WP C6b", arch.core().architecture)));
-        };
-        if member {
-            let paged = Self::paged(s, Some(weights), slots)?;
-            let sparse_on = s.get_bool("backend.kv-sparse")?;
-            let wanted = paged || sparse_on || tier.is_some();
-            if wanted {
-                if !dec.uniform_shape() {
-                    eprintln!(
-                        "note: backend.kv-paged does not apply to Gemma 4's per-layer attention head shapes: the flat KV cache is used"
-                    );
-                } else if any_special(dec, ctx) {
-                    eprintln!(
-                        "note: backend.kv-paged does not apply to attention sinks, chunked attention or attention temperature (gpt-oss, Llama 4): their attention kernels read the flat cache, so it is used"
-                    );
-                } else if kv_dtype == KvDtype::Q4 || dec.attention().as_gqa().is_none() {
-                    eprintln!(
-                        "note: {} is not available for this model on the CPU ({}), using the flat KV cache",
-                        if tier.is_some() { "backend.kv-tier" } else { "backend.kv-paged" },
-                        if kv_dtype == KvDtype::Q4 { "q4 cache" } else { "latent attention" }
-                    );
-                } else {
-                    return Err(Error::Unsupported(
-                        "the paged KV cache on the CPU backend (CpuBackend.newKvPool / CpuKvStorage slots, backend.kv-paged / backend.kv-sparse / backend.kv-tier) — WP C5"
-                            .into(),
-                    ));
+        if let Architecture::Decoder(dec) = arch {
+            if member {
+                let paged = Self::paged(s, Some(weights), slots)?;
+                let sparse_on = s.get_bool("backend.kv-sparse")?;
+                let wanted = paged || sparse_on || tier.is_some();
+                if wanted {
+                    if !dec.uniform_shape() {
+                        eprintln!(
+                            "note: backend.kv-paged does not apply to Gemma 4's per-layer attention head shapes: the flat KV cache is used"
+                        );
+                    } else if any_special(dec, ctx) {
+                        eprintln!(
+                            "note: backend.kv-paged does not apply to attention sinks, chunked attention or attention temperature (gpt-oss, Llama 4): their attention kernels read the flat cache, so it is used"
+                        );
+                    } else if kv_dtype == KvDtype::Q4 || dec.attention().as_gqa().is_none() {
+                        eprintln!(
+                            "note: {} is not available for this model on the CPU ({}), using the flat KV cache",
+                            if tier.is_some() { "backend.kv-tier" } else { "backend.kv-paged" },
+                            if kv_dtype == KvDtype::Q4 { "q4 cache" } else { "latent attention" }
+                        );
+                    } else {
+                        return Err(Error::Unsupported(
+                            "the paged KV cache on the CPU backend (CpuBackend.newKvPool / CpuKvStorage slots, backend.kv-paged / backend.kv-sparse / backend.kv-tier) — WP C5"
+                                .into(),
+                        ));
+                    }
                 }
             }
         }
@@ -850,8 +866,8 @@ impl ModelLoader {
         let deterministic = std::env::var("JLLM_CPU_DETERMINISTIC")
             .is_ok_and(|v| v.eq_ignore_ascii_case("true"));
         let opts = CpuOptions {
-            ctx: usize::try_from(ctx).map_err(|_| Error::invalid(format!("bad context length {ctx}")))?,
-            max_batch: usize::try_from(batch_size).map_err(|_| Error::invalid(format!("bad batch size {batch_size}")))?,
+            ctx: ctx_u,
+            max_batch: batch_u,
             threads,
             kv_dtype,
             int8,

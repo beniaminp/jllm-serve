@@ -26,10 +26,15 @@ pub mod java;
 pub mod kernels;
 pub mod kv_storage;
 pub mod ledger;
+pub mod mamba;
+pub mod moe_split;
+pub mod qwen3next;
+pub mod hybrid;
 #[cfg(target_os = "macos")]
 pub mod macos;
 pub mod memory;
 pub mod metal;
+pub mod mla;
 pub mod params;
 pub mod planner;
 pub mod program;
@@ -38,6 +43,10 @@ pub mod streamed_kv;
 pub mod tuner;
 
 pub use backend::{MetalBackend, MetalOptions, MetalSlot};
+pub use hybrid::{HybridMetalBackend, HybridSlot};
+pub use mamba::{MambaMetalBackend, MambaSlot};
+pub use moe_split::MoeSplit;
+pub use qwen3next::{Qwen3NextMetalBackend, Qwen3NextSlot};
 pub use device::{BufHandle, GpuDevice, JMCmd, MetalError, Result};
 pub use emu::{EmuDevice, emu_lock, find_emulator_library};
 pub use kernels::{KernelConfig, KvDtype, MetalKernels};
