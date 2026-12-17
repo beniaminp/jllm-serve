@@ -8,11 +8,12 @@
 #![forbid(unsafe_code)]
 
 use std::path::Path;
+use std::sync::Arc;
 
 use jllm_base::{Error, Result};
 
 use super::checkpoint::{Checkpoint, Loader};
-use super::ops::{Act, Ops, Tensor};
+use super::ops::{Act, Ops, OpsRef, Tensor};
 
 /// The output of [`ClipText::encode`].
 pub struct Output {
@@ -43,7 +44,7 @@ struct Layer {
 
 /// The CLIP text transformer (Java `ClipText`).
 pub struct ClipText<'a> {
-    ops: &'a dyn Ops,
+    ops: OpsRef<'a>,
     ckpt: Checkpoint,
     pub hidden: usize,
     pub heads: usize,
@@ -63,8 +64,17 @@ pub struct ClipText<'a> {
 
 impl<'a> ClipText<'a> {
     pub fn new(ops: &'a dyn Ops, dir: &Path) -> Result<ClipText<'a>> {
+        ClipText::open(OpsRef::Borrowed(ops), dir)
+    }
+
+    /// As [`ClipText::new`], owning the device handle so a pipeline can own the network.
+    pub fn new_owned(ops: Arc<dyn Ops>, dir: &Path) -> Result<ClipText<'static>> {
+        ClipText::open(OpsRef::Owned(ops), dir)
+    }
+
+    fn open(ops: OpsRef<'a>, dir: &Path) -> Result<ClipText<'a>> {
         let ckpt = Checkpoint::open(dir, "model")?;
-        let ld = Loader::new(ops, &ckpt);
+        let ld = Loader::new(ops.as_ops(), &ckpt);
         let hidden = ckpt.get_int("hidden_size", 768) as usize;
         let heads = ckpt.get_int("num_attention_heads", 12) as usize;
         let layer_count = ckpt.get_int("num_hidden_layers", 12) as usize;

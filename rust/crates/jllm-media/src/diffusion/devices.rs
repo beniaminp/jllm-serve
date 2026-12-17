@@ -5,6 +5,9 @@
 //! Only the CPU float32 device exists in this build. The Metal backend (`MetalOps`) is work package D7; an explicit
 //! `metal` request returns [`Error::Unsupported`] naming that package instead of silently pretending to use the GPU.
 //! `auto` falls back to the CPU, as Java does when Metal is not available.
+//!
+//! Rust owns the device through an `Arc<dyn Ops>` and the networks hold that handle (instead of Java's
+//! `AutoCloseable` owner), so a pipeline owns its devices and drops them with its fields.
 
 #![forbid(unsafe_code)]
 
@@ -16,6 +19,7 @@ use super::cpu_ops::CpuOps;
 use super::ops::Ops;
 
 /// The devices of one pipeline (Java `Devices`). Rust owns the `Arc`s; dropping the last handle replaces `close`.
+#[derive(Clone)]
 pub struct Devices {
     main: Arc<dyn Ops>,
     vae: Arc<dyn Ops>,
@@ -31,11 +35,13 @@ impl Devices {
     /// CPU in float32 (`Devices.cpu`).
     pub fn cpu() -> Devices {
         let ops: Arc<dyn Ops> = Arc::new(CpuOps::new());
-        Devices {
-            main: Arc::clone(&ops),
-            vae: ops,
-            description: "cpu float32".to_string(),
-        }
+        Devices::new(Arc::clone(&ops), ops, "cpu float32")
+    }
+
+    /// CPU in float32 with a given thread-pool size.
+    pub fn cpu_with_threads(threads: usize) -> Devices {
+        let ops: Arc<dyn Ops> = Arc::new(CpuOps::with_threads(threads));
+        Devices::new(ops.clone(), ops, "cpu float32")
     }
 
     /// `Devices.open(backend, precision, xl)`:
@@ -60,8 +66,16 @@ impl Devices {
         self.main.as_ref()
     }
 
+    pub fn main_arc(&self) -> Arc<dyn Ops> {
+        self.main.clone()
+    }
+
     pub fn vae(&self) -> &dyn Ops {
         self.vae.as_ref()
+    }
+
+    pub fn vae_arc(&self) -> Arc<dyn Ops> {
+        self.vae.clone()
     }
 
     pub fn description(&self) -> &str {

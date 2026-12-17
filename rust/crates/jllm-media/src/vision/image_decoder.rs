@@ -182,7 +182,7 @@ pub fn data_url_bytes(url: &str) -> Result<Vec<u8>> {
 }
 
 /// `java.util.Base64.getMimeDecoder().decode(String)`.
-fn mime_base64(s: &str) -> std::result::Result<Vec<u8>, String> {
+pub(crate) fn mime_base64(s: &str) -> std::result::Result<Vec<u8>, String> {
     // String.getBytes(ISO_8859_1): characters above U+00FF become '?', which the MIME decoder skips
     let src: Vec<u8> = s.chars().map(|c| if (c as u32) < 256 { c as u32 as u8 } else { b'?' }).collect();
     let val = |b: u8| -> i32 {

@@ -7,11 +7,12 @@
 #![forbid(unsafe_code)]
 
 use std::path::Path;
+use std::sync::Arc;
 
 use jllm_base::{Error, Result};
 
 use super::checkpoint::{Checkpoint, Loader};
-use super::ops::{Act, Ops, Tensor};
+use super::ops::{Act, Ops, OpsRef, Tensor};
 use crate::javamath::{io_err, max_f32, min_f32};
 
 struct Res {
@@ -62,7 +63,7 @@ pub struct Posterior {
 
 /// The VAE (Java `Vae`).
 pub struct Vae<'a> {
-    ops: &'a dyn Ops,
+    ops: OpsRef<'a>,
     ckpt: Checkpoint,
     pub latent_channels: usize,
     /// Pixels per latent pixel.
@@ -143,8 +144,17 @@ fn load_mid(ld: &Loader, p: &str) -> Result<Mid> {
 
 impl<'a> Vae<'a> {
     pub fn new(ops: &'a dyn Ops, dir: &Path) -> Result<Vae<'a>> {
+        Vae::open(OpsRef::Borrowed(ops), dir)
+    }
+
+    /// As [`Vae::new`], owning the device handle so a pipeline can own the network.
+    pub fn new_owned(ops: Arc<dyn Ops>, dir: &Path) -> Result<Vae<'static>> {
+        Vae::open(OpsRef::Owned(ops), dir)
+    }
+
+    fn open(ops: OpsRef<'a>, dir: &Path) -> Result<Vae<'a>> {
         let ckpt = Checkpoint::open(dir, "diffusion_pytorch_model")?;
-        let ld = Loader::new(ops, &ckpt);
+        let ld = Loader::new(ops.as_ops(), &ckpt);
         let block_out = ckpt.get_int_array("block_out_channels", &[128, 256, 512, 512]);
         let blocks = block_out.len();
         if blocks == 0 {

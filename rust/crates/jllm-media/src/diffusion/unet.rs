@@ -9,11 +9,12 @@
 #![forbid(unsafe_code)]
 
 use std::path::Path;
+use std::sync::Arc;
 
 use jllm_base::{Error, Result};
 
 use super::checkpoint::{Checkpoint, Loader};
-use super::ops::{Act, Ops, Tensor};
+use super::ops::{Act, Ops, OpsRef, Tensor};
 use crate::javamath::io_err;
 
 /// What the network is conditioned on besides the timestep (Java `UNet.Cond`).
@@ -197,7 +198,7 @@ fn load_trans(ld: &Loader, p: &str, heads: usize, depth: usize) -> Result<Trans>
 
 /// `UNet2DConditionModel` (Java `UNet`).
 pub struct UNet<'a> {
-    ops: &'a dyn Ops,
+    ops: OpsRef<'a>,
     ckpt: Checkpoint,
     motion: Option<MotionSet>,
     frames: usize,
@@ -233,8 +234,17 @@ pub struct UNet<'a> {
 
 impl<'a> UNet<'a> {
     pub fn new(ops: &'a dyn Ops, dir: &Path) -> Result<UNet<'a>> {
+        UNet::open(OpsRef::Borrowed(ops), dir)
+    }
+
+    /// As [`UNet::new`], owning the device handle so a pipeline can own the network.
+    pub fn new_owned(ops: Arc<dyn Ops>, dir: &Path) -> Result<UNet<'static>> {
+        UNet::open(OpsRef::Owned(ops), dir)
+    }
+
+    fn open(ops: OpsRef<'a>, dir: &Path) -> Result<UNet<'a>> {
         let ckpt = Checkpoint::open(dir, "diffusion_pytorch_model")?;
-        let ld = Loader::new(ops, &ckpt);
+        let ld = Loader::new(ops.as_ops(), &ckpt);
         let block_out = ckpt.get_int_array("block_out_channels", &[320, 640, 1280, 1280]);
         let block_count = block_out.len();
         if block_count == 0 {
@@ -661,7 +671,7 @@ impl<'a> UNet<'a> {
         if self.motion.is_some() {
             return Err(Error::invalid("a motion adapter is already attached"));
         }
-        let set = load_motion_set(self.ops, dir, &self.ckpt)?;
+        let set = load_motion_set(self.ops.as_ops(), dir, &self.ckpt)?;
         self.motion = Some(set);
         Ok(())
     }
