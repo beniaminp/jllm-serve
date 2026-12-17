@@ -22,7 +22,7 @@ mod writers;
 use crate::constants::*;
 use crate::device::{BufHandle, MetalError, Result};
 use crate::metal::{Buffer, Metal};
-use crate::params::KernelParam;
+use crate::params::DispatchParam;
 use crate::program::{DecodeProgram, PatchKind, VARS, Var};
 use jllm_formats::{Bytes, QTensor, QType};
 use std::collections::{HashMap, HashSet};
@@ -861,7 +861,7 @@ impl MetalKernels {
 
     /// Records `kernel` with the buffers bound so far. `vars` names the fields of `p` that hold a per-step variable
     /// (Java `Params.iv`): a recorded step patches them for the next step.
-    fn dispatch<P: KernelParam>(
+    fn dispatch<P: DispatchParam>(
         &mut self,
         kernel: &str,
         nbuf: usize,
@@ -873,7 +873,7 @@ impl MetalKernels {
     ) -> Result<()> {
         let pipe = self.metal.pipeline(kernel)?;
         let params = p.as_bytes();
-        debug_assert_eq!(params.len(), P::LAYOUT.bytes());
+        debug_assert_eq!(params.len(), std::mem::size_of::<P>());
         let grid_u = grid.map(|v| v.max(0) as u32);
         let threads_u = threads.map(|v| v.max(0) as u32);
         if let Some(rec) = &mut self.rec {

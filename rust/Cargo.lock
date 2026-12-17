@@ -720,6 +720,7 @@ dependencies = [
  "jllm-base",
  "jllm-cpu",
  "jllm-formats",
+ "jllm-metal",
  "jllm-tokenizer",
  "png",
  "realfft",

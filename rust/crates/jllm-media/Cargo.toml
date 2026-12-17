@@ -12,6 +12,8 @@ jllm-base.workspace = true
 # tokenizer dependencies come back with the later media packages (V2, A3.., D*)
 jllm-formats.workspace = true
 jllm-cpu.workspace = true
+# A6: Whisper on Metal (the `jm_*` device seam, buffers, the audio.metal kernel writers)
+jllm-metal.workspace = true
 # A3: the Whisper tokenizer (the checkpoint's tokenizer.json, decode of the text tokens and the word splits)
 jllm-tokenizer.workspace = true
 # A3: zlib's deflate for the compression ratio of a segment (Java's Deflater): zlib-rs is zlib's output, bit for bit

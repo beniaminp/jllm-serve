@@ -69,6 +69,7 @@ unsafe impl Sync for BufHandle {}
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct JMCmd {
+
     pub pipe: i32,
     pub nbuf: i32,
     pub plen: i32,
@@ -83,6 +84,12 @@ pub struct JMCmd {
     pub params: [u8; 64],
     pub pad2: [u8; 16],
 }
+
+// SAFETY: a `JMCmd` is a plain data record of handles, offsets, grid sizes and parameter bytes. The handles are only
+// dereferenced by the `GpuDevice` that created them (which is `Send` and owned by the same `Metal`), so moving a
+// recorded `DecodeProgram` or a `MetalKernels` to another thread (the `WhisperNet: Send + Sync` bound) does not
+// invalidate anything; the `MetalKernels` mutex serialises dispatch.
+unsafe impl Send for JMCmd {}
 
 const _: () = assert!(std::mem::size_of::<JMCmd>() == 384, "JMCmd layout is shared with the shim and DecodeProgram");
 const _: () = assert!(std::mem::offset_of!(JMCmd, grid) == 16);

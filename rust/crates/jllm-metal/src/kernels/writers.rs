@@ -1337,4 +1337,171 @@ impl MetalKernels {
         let p = GateParams { n: dim };
         self.dispatch("shared_gate_add", 4, &p, &[], 0, [n, 1, 1], [ROW_THREADS, 1, 1])
     }
+
+    // ---------------------------------------------------------------- audio.metal (Whisper, work package A6)
+
+    /// `wh_gemm_<w><t>`: `out[t][r] (+)= act(bias[r] + sum_k x[t][k] * w[r][k])` for `rows` weight rows, `cols`
+    /// inputs and `ntok` tokens, batched over `batch` heads with strides (in elements) between the batches of `w`,
+    /// `x` and `out`. `ldw`, `ldx` and `ldo` are the row strides of `w`, `x` and `out` (the attention products pass
+    /// a capacity `ldw` / token-major `ldo` different from the tile size); the linear layers pass `cols`, `cols`,
+    /// `rows`. `flags` is `WH_BIAS | WH_GELU | WH_ACC`; `bias` is required with `WH_BIAS` and ignored otherwise (`x` is
+    /// bound as the unused bias argument, as in Java's `GpuCtx.run`). `kernel` is `wh_gemm_hh` / `_hf` / `_fh` / `_ff`
+    /// (weight and tile element types).
+    #[allow(clippy::too_many_arguments)]
+    pub fn wh_gemm(
+        &mut self,
+        kernel: &str,
+        rows: i32,
+        cols: i32,
+        ntok: i32,
+        ldw: i32,
+        ldx: i32,
+        ldo: i32,
+        flags: i32,
+        w_stride_z: i32,
+        x_stride_z: i32,
+        o_stride_z: i32,
+        batch: i32,
+        w: &Buffer,
+        x: &Buffer,
+        out: &Buffer,
+        bias: Option<&Buffer>,
+    ) -> Result<()> {
+        if flags & WH_BIAS != 0 && bias.is_none() {
+            return Err(MetalError::Usage("wh_gemm: the bias flag needs a bias buffer".into()));
+        }
+        self.bind(0, w, 0)?;
+        self.bind(1, x, 0)?;
+        self.bind(2, out, 0)?;
+        self.bind(3, bias.unwrap_or(x), 0)?;
+        let p = WhGemmParams {
+            rows,
+            cols,
+            ntok,
+            ldw,
+            ldx,
+            ldo,
+            flags,
+            w_stride_z,
+            x_stride_z,
+            o_stride_z,
+        };
+        let grid = [audio_ceil_div(rows, WH_BR), audio_ceil_div(ntok, WH_BT), batch];
+        self.dispatch(kernel, 4, &p, &[], 0, grid, [WH_THREADS, 1, 1])
+    }
+
+    /// `wh_layernorm`: one row of `d` values per threadgroup, `n` rows; `x_off` is a byte offset into `x`
+    /// (`GpuCtx.runAt` at the decoder's last token). `beta` absent sets the parameter's `hasBeta` flag to 0.
+    #[allow(clippy::too_many_arguments)]
+    pub fn wh_layernorm(
+        &mut self,
+        x: &Buffer,
+        x_off: u64,
+        out: &Buffer,
+        gamma: &Buffer,
+        beta: Option<&Buffer>,
+        n: i32,
+        d: i32,
+        eps: f32,
+    ) -> Result<()> {
+        self.bind(0, x, x_off)?;
+        self.bind(1, out, 0)?;
+        self.bind(2, gamma, 0)?;
+        self.bind(3, beta.unwrap_or(gamma), 0)?;
+        let p = WhLnParams { n: d, eps, has_beta: flag(beta.is_some()) };
+        self.dispatch("wh_layernorm", 4, &p, &[], 0, [n, 1, 1], [WH_ROW_THREADS, 1, 1])
+    }
+
+    /// `wh_im2col_mel`: conv1 patches `X[t][ch * 3 + k] = mel[ch][t + k - 1]` for `t` output positions and `c`
+    /// mel channels of a `tin`-frame input (`tin = t` for a full window); one thread per element.
+    pub fn wh_im2col_mel(&mut self, mel: &Buffer, col: &Buffer, t: i32, c: i32, tin: i32) -> Result<()> {
+        self.bind(0, mel, 0)?;
+        self.bind(1, col, 0)?;
+        let p = WhConvParams { t, c, tin };
+        self.dispatch("wh_im2col_mel", 2, &p, &[], 0, [audio_ceil_div(t * c * 3, WH_ROW_THREADS), 1, 1], [WH_ROW_THREADS, 1, 1])
+    }
+
+    /// `wh_im2col_s2`: conv2 (stride 2) patches `X[t][ch * 3 + k] = h[2 t + k - 1][ch]` for `t` output positions and
+    /// `c` channels of a `tin`-position time-major input.
+    pub fn wh_im2col_s2(&mut self, h: &Buffer, col: &Buffer, t: i32, c: i32, tin: i32) -> Result<()> {
+        self.bind(0, h, 0)?;
+        self.bind(1, col, 0)?;
+        let p = WhConvParams { t, c, tin };
+        self.dispatch("wh_im2col_s2", 2, &p, &[], 0, [audio_ceil_div(t * c * 3, WH_ROW_THREADS), 1, 1], [WH_ROW_THREADS, 1, 1])
+    }
+
+    /// `wh_split_heads`: token-major `q`, `k`, `v` `[n][heads * hd]` into `qh[h][n][hd]` (times `scale`, when
+    /// `do_q`), `kh[h][cap][hd]` at positions `pos0 .. pos0 + n` and transposed `vt[h][hd][cap]` columns there (when
+    /// `do_kv`). The unused inputs are still bound, as in Java.
+    #[allow(clippy::too_many_arguments)]
+    pub fn wh_split_heads(
+        &mut self,
+        q: &Buffer,
+        k: &Buffer,
+        v: &Buffer,
+        qh: &Buffer,
+        kh: &Buffer,
+        vt: &Buffer,
+        n: i32,
+        heads: i32,
+        hd: i32,
+        cap: i32,
+        pos0: i32,
+        scale: f32,
+        do_q: bool,
+        do_kv: bool,
+    ) -> Result<()> {
+        self.bind(0, q, 0)?;
+        self.bind(1, k, 0)?;
+        self.bind(2, v, 0)?;
+        self.bind(3, qh, 0)?;
+        self.bind(4, kh, 0)?;
+        self.bind(5, vt, 0)?;
+        let p = WhSplitParams { n, heads, hd, cap, pos0, scale, do_q: flag(do_q), do_kv: flag(do_kv) };
+        self.dispatch("wh_split_heads", 6, &p, &[], 0, [audio_ceil_div(n * heads * hd, WH_ROW_THREADS), 1, 1], [WH_ROW_THREADS, 1, 1])
+    }
+
+    /// `wh_softmax`: in-place softmax over the first `len` entries of every row `(t < n, h < heads)` of
+    /// `s[h][n][len]`, causal from `pos0` when `causal`; the tail is zeroed.
+    pub fn wh_softmax(&mut self, s: &Buffer, n: i32, heads: i32, len: i32, causal: bool, pos0: i32) -> Result<()> {
+        self.bind(0, s, 0)?;
+        let p = WhSoftmaxParams { n, len, causal: flag(causal), pos0 };
+        self.dispatch("wh_softmax", 1, &p, &[], 0, [n, heads, 1], [WH_ROW_THREADS, 1, 1])
+    }
+
+    /// `wh_add`: `a[i] += b[i]` for `i < n`.
+    pub fn wh_add(&mut self, a: &Buffer, b: &Buffer, n: i32) -> Result<()> {
+        self.bind(0, a, 0)?;
+        self.bind(1, b, 0)?;
+        let p = WhCopyParams { n };
+        self.dispatch("wh_add", 2, &p, &[], 0, [audio_ceil_div(n, WH_ROW_THREADS), 1, 1], [WH_ROW_THREADS, 1, 1])
+    }
+
+    /// `wh_embed_h` / `wh_embed_f`: `x[t][i] = table[tok[t]][i] + pos[pos0 + t][i]` for `n` tokens of width `d`.
+    /// `half_table` selects the instantiation (`WT` half or float).
+    #[allow(clippy::too_many_arguments)]
+    pub fn wh_embed(
+        &mut self,
+        half_table: bool,
+        table: &Buffer,
+        pos: &Buffer,
+        tok: &Buffer,
+        x: &Buffer,
+        n: i32,
+        d: i32,
+        pos0: i32,
+    ) -> Result<()> {
+        self.bind(0, table, 0)?;
+        self.bind(1, pos, 0)?;
+        self.bind(2, tok, 0)?;
+        self.bind(3, x, 0)?;
+        let p = WhEmbedParams { n, d, pos0 };
+        let kernel = if half_table { "wh_embed_h" } else { "wh_embed_f" };
+        self.dispatch(kernel, 4, &p, &[], 0, [audio_ceil_div(n * d, WH_ROW_THREADS), 1, 1], [WH_ROW_THREADS, 1, 1])
+    }
+}
+
+/// `ceilDiv` of the audio dispatch sites (`GpuCtx.ceilDiv`).
+fn audio_ceil_div(a: i32, b: i32) -> i32 {
+    (a + b - 1) / b
 }

@@ -288,6 +288,21 @@ fn audiotest_tiny_whisper_cpu_checks() {
     );
 }
 
+#[test]
+fn session_of_on_an_external_encoder_output_equals_encode() {
+    let Some(f) = tiny_fixture() else { return };
+    let w = net(&f.dir);
+    let vocab = w.config().vocab;
+    let mut orig = w.encode(&f.mel).unwrap();
+    let enc = orig.encoder_output().to_vec();
+    let want = logits_token_by_token(&mut *orig, &f.tokens, vocab);
+    let mut external = w.session_of(&enc, None, None).unwrap();
+    let got = logits_token_by_token(&mut *external, &f.tokens, vocab);
+    assert_eq!(got, want);
+    let err = w.session_of(&enc[..3], None, None).err().expect("wrong encoder output length");
+    assert!(err.to_string().contains("encoder output has 3 values"), "{err}");
+}
+
 // ------------------------------------------------------------------ malformed checkpoints are errors
 
 /// A copy of the tiny checkpoint directory whose `config.json` is the original with `from` replaced by `to`.
