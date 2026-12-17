@@ -157,8 +157,8 @@ fn agent_defaults_priority_scope() {
     assert_eq!(Priority::parse(None).unwrap(), Priority::Interactive);
     assert_eq!(Priority::parse(Some("")).unwrap(), Priority::Interactive);
     assert!(Priority::parse(Some("urgent")).is_err(), "an unknown priority is an error");
-    // the device-order check of AgentDefaultsTest needs BatchGroup (WP E3), not ported in this tree
-    eprintln!("SKIPPED: BatchGroup device order (engine.priority-order) needs WP E3");
+    // `AgentDefaultsTest`'s device-order check runs on the real `BatchGroup` in
+    // `tests/batch_group.rs::device_order_honours_priority_order_like_agent_defaults_test`.
 }
 
 // ------------------------------------------------------------------ ContextBudget.for_model branches

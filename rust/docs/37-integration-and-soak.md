@@ -181,11 +181,12 @@ Commands run in `rust/` with Rust 1.97 (`PATH="$HOME/.cargo/bin:$PATH"`):
 
 | Command | Result |
 |---|---|
-| `cargo build --workspace` | success (2.58 s incremental); only the pre-existing `jllm_metal.m` C warning |
-| `cargo test -p jllm-engine` | 105 passed, 0 failed, 1 ignored (`soak_24_hours`); integration_e9 7 passed in 1.31 s; soak 1 passed in 2.07 s; doctests 0 |
-| `cargo test -p jllm-server` | 53 passed, 0 failed, 1 ignored (`server_soak_24_hours`); integration_e9 3 passed in 3.34 s; soak 1 passed in 2.14 s; doctests 0 |
-| `cargo clippy -p jllm-engine -p jllm-server` | clean (no warnings in workspace crates) |
-| `cargo clippy -p jllm-engine -p jllm-server --all-targets` | clean for tests and examples |
+| `cargo build --workspace --all-targets` | success; pre-existing `jllm_metal.m` C warning and an unrelated `console_tools.rs` unused import remain |
+| `cargo test --workspace` | 1009 passed, 0 failed, 6 ignored across 121 suites (E9 soak variants, large-fixture/golden ties); 1009 includes the real CPU `real_backend` (11), `batch_group` (8), `speculation` (8), `paged_kv` (7), `real_api` (1) and `console` (9) tests |
+| `cargo test -p jllm-engine` | 117 passed, 0 failed, 1 ignored (`soak_24_hours`); integration_e9 7; `real_backend` 11; `loader` 10; `batch_group` 8; `speculation` 8 |
+| `cargo test -p jllm-server` | 132 passed, 0 failed, 1 ignored (`server_soak_24_hours`); integration_e9 3; `console` 9; `real_api` 1 |
+| `cargo clippy -p jllm-engine -p jllm-cpu -p jllm-server` | clean |
+| `cargo clippy -p jllm-engine -p jllm-cpu -p jllm-server --all-targets` | clean for the changed tests/code; pre-existing `gguf_profile.rs` and `console_tools.rs` warnings remain |
 | `JLLM_SOAK_SECONDS=5 cargo test -p jllm-engine --test soak soak_mixed_workload -- --nocapture` | passed 5.11 s |
 | `JLLM_SOAK_SECONDS=5 cargo test -p jllm-server --test soak server_soak_is_bounded -- --nocapture` | passed 5.03 s |
 | `./scripts/rust-soak.sh 1` | both ignored soak variants passed in ~1 s each; 1s snapshot in 37.5 |
@@ -201,13 +202,16 @@ about 1.2–1.6 s; server integration_e9 3 tests pass in 3.3–4.2 s. Existing s
 * No actual 24-hour soak was run here; the ignored variant defaults to 24 h and accepts `JLLM_SOAK_SECONDS`. Default
   CI soaks are 2 s and cover the same invariants, but long-run drift (allocator, repeated HTTP connection churn over
   hours) is only covered by the optional long run.
-* The HTTP tests use the deterministic fake model and committed fixture tokenizer, not a real GGUF checkpoint; the CPU
-  paged multi-slot backend (C6b/C5) and Metal backend (X3) do not exist in this worktree, so real-weight multi-slot and
-  paged-KV server integration remain to be ported. When they land, `E9Model` can be swapped for `CpuModel` behind the
-  same tests.
-* Speculative draft-model and MTP paths are only exercised on the test mock (draft-model path is covered on the
-  position-chained mock; real Qwen3-0.6B draft still requires C6b). Mixed-pass verification is covered with
-  prompt-lookup speculation.
+* The protocol/cancellation/soak HTTP tests still use the deterministic fake model and committed fixture tokenizer
+  (`E9Model`), not a large real checkpoint. Real CPU paged/mixed/sparse/tiered multi-slot integration is now covered on
+  the committed tiny `llama.gguf`: `jllm-server/tests/real_api.rs` (`ApiServer::on_slots`, 3 mixed paged slots, shared
+  prefix cache hit and concurrent completions) and `console.rs::weighted_kv_cache_real_model_list_page_memory_unload`
+  (console load/unload, `/api/memory`, completions). No Qwen3-0.6B weights are present here, so real-weight scale,
+  Qwen MTP through the loader, Metal multi-slot and long-run drift remain unchecked.
+* Speculative n-gram, self-draft and misleading-draft and MTP paths run on the real CPU backend on the tiny fixtures
+  (`jllm-engine/tests/real_backend.rs`); the Qwen3-0.6B draft checkpoints and `tiny-qwen35-mtp` loader tokenizer are
+  absent, and mixed-pass verification on the real backend is covered with prompt-lookup speculation
+  (`mixed_scheduler_speculation_shared_verification`).
 * The Java code was not edited; the stale-pause race fixed in Rust may deserve a matching Java fix (it appears latent in
   `Admission.release` / `SlotPool.Slot.close`).
 * The existing examples repaired for the build (`tier_disk_study`, `paged_kv_bench`) were compiled, not run on a real

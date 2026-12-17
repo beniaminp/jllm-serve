@@ -269,7 +269,9 @@ impl DenseModel {
                 opts.ctx, opts.max_batch, opts.threads
             )));
         }
-        let dec = weights.decoder().map_err(|e| Error::Unsupported(format!("DenseModel runs decoder models, and this model is not one ({e}) — WP C7")))?;
+        let dec = weights
+            .decoder()
+            .map_err(|e| Error::invalid(format!("DenseModel runs decoder models, and this model is not one ({e})")))?;
         check_supported(dec)?;
         let c = &dec.core;
         if c.max_positions > 0 && opts.ctx > c.max_positions as usize {

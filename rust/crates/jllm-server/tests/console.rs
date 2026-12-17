@@ -292,6 +292,123 @@ fn api_key_filter_like_java_web_api_test() {
 }
 
 #[test]
+fn weighted_kv_cache_real_model_list_page_memory_unload() {
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/golden/gguf-families/llama.gguf");
+    if !fixture.is_file() {
+        eprintln!("SKIPPED: {} is absent", fixture.display());
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let mut props = base_props(dir.path());
+    props.settings_file = dir.path().join("jllm-web.properties").display().to_string();
+    let c = start_with(props, None);
+    let src = jllm_base::json::write(&jllm_base::Value::Str(std::fs::canonicalize(&fixture).unwrap().display().to_string()));
+    let wait_load = |body: &str| -> jllm_base::Value {
+        let r = c.post_json("/api/models/load", body);
+        check(r.status == 200, &format!("POST /api/models/load accepted: {} {}", r.status, r.text()));
+        let job = jllm_base::json::parse(&r.text()).unwrap();
+        let id = job.get("id").and_then(jllm_base::Value::as_str).unwrap_or("").to_string();
+        let deadline = std::time::Instant::now() + Duration::from_secs(60);
+        loop {
+            let v = jllm_base::json::parse(&c.get("/api/jobs").text()).unwrap();
+            let j = v
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|j| j.get("id").and_then(jllm_base::Value::as_str) == Some(id.as_str()))
+                .cloned()
+                .unwrap();
+            let state = j.get("state").and_then(jllm_base::Value::as_str).unwrap_or("").to_string();
+            if state == "DONE" || state == "FAILED" || state == "CANCELLED" {
+                return j;
+            }
+            if std::time::Instant::now() > deadline {
+                return j;
+            }
+            thread::sleep(Duration::from_millis(20));
+        }
+    };
+    let complete = |model: &str, prompt: &str, max_tokens: i64| -> Resp {
+        let body = format!(
+            "{{\"model\":\"{model}\",\"prompt\":{},\"max_tokens\":{max_tokens},\"temperature\":0}}",
+            jllm_base::json::write(&jllm_base::Value::Str(prompt.to_string()))
+        );
+        c.post_json("/v1/completions", &body)
+    };
+    let system = std::iter::repeat_n("Item is a small wooden box that holds brass keys. ", 10).collect::<String>();
+    // 1. Paged + mixed scheduler on two slots: answers served through the console API and `/api/memory` reports the paged pool.
+    let body = format!(
+        "{{\"source\":{src},\"id\":\"paged-real\",\"slots\":2,\"settings\":{{\"backend\":\"cpu\",\"backend.ctx\":\"512\",\"backend.batch\":\"16\",\"backend.cpu.int8-activations\":\"false\",\"backend.threads\":\"2\",\"engine.speculative\":\"off\",\"backend.kv-paged\":\"true\",\"engine.scheduler\":\"mixed\"}}}}"
+    );
+    let j = wait_load(&body);
+    check(j.get("state").and_then(jllm_base::Value::as_str) == Some("DONE"), &format!("paged real model load job DONE: {j:?}"));
+    let loaded = jllm_base::json::parse(&c.get("/api/models/loaded").text()).unwrap();
+    let m = &loaded.as_array().unwrap()[0];
+    check(
+        m.get("id").and_then(jllm_base::Value::as_str) == Some("paged-real")
+            && m.get("slots").and_then(jllm_base::Value::as_i64) == Some(2),
+        "loaded real paged model reports 2 slots",
+    );
+    let memory = jllm_base::json::parse(&c.get("/api/memory").text()).unwrap();
+    let kv = memory
+        .as_array()
+        .unwrap()[0]
+        .get("report")
+        .and_then(|r| r.get("kv"))
+        .cloned()
+        .unwrap_or(jllm_base::Value::Null);
+    check(
+        kv.get("mode").and_then(jllm_base::Value::as_str) == Some("paged")
+            && kv.get("hot").and_then(|h| h.get("maxBlocks")).and_then(jllm_base::Value::as_i64).unwrap_or(0) > 0,
+        &format!("GET /api/memory reports the real paged pool: {}", jllm_base::json::write(&memory)),
+    );
+    let r1 = complete("paged-real", &format!("{system}Question one?"), 4);
+    let j1 = jllm_base::json::parse(&r1.text()).unwrap();
+    let r2 = complete("paged-real", &format!("{system}Question two?"), 4);
+    let j2 = jllm_base::json::parse(&r2.text()).unwrap();
+    let usage2 = j2.get("usage").cloned().unwrap_or(jllm_base::Value::Null);
+    let cached = usage2.get("cached_tokens").and_then(jllm_base::Value::as_i64).unwrap_or(-1);
+    let prompt2 = usage2.get("prompt_tokens").and_then(jllm_base::Value::as_i64).unwrap_or(0);
+    check(
+        r1.status == 200 && r2.status == 200 && prompt2 > 80 && cached > prompt2 / 2,
+        &format!(
+            "the real paged slots served completions and the second reused the shared prompt ({cached} of {prompt2} cached; statuses {} and {})",
+            r1.status, r2.status
+        ),
+    );
+    let _ = j1;
+    let unload = c.delete("/api/models/loaded?id=paged-real");
+    check(unload.status == 200, "unload paged real model -> 200");
+
+    // 2. Sparse decode attention through the loader/console settings.
+    let sparse_body = format!(
+        "{{\"source\":{src},\"id\":\"sparse-real\",\"settings\":{{\"backend\":\"cpu\",\"backend.ctx\":\"512\",\"backend.batch\":\"16\",\"backend.cpu.int8-activations\":\"false\",\"backend.threads\":\"2\",\"engine.speculative\":\"off\",\"backend.kv-sparse\":\"true\",\"backend.kv-sparse-blocks\":\"1\",\"backend.kv-sparse-sink\":\"16\",\"backend.kv-sparse-window\":\"16\",\"backend.kv-sparse-dense-layers\":\"0\"}}}}"
+    );
+    let j = wait_load(&sparse_body);
+    check(j.get("state").and_then(jllm_base::Value::as_str) == Some("DONE"), &format!("sparse real model load job DONE: {j:?}"));
+    let rs = complete("sparse-real", &system, 8);
+    check(rs.status == 200 && rs.text().contains("\"choices\""), &format!("sparse completion served: {} {}", rs.status, rs.text()));
+    check(c.delete("/api/models/loaded?id=sparse-real").status == 200, "unload sparse real model -> 200");
+
+    // 3. Tiered CPU pool with its SSD block store under the console's temp directory.
+    let tier_dir = dir.path().join("tier-store");
+    let tier_body = format!(
+        "{{\"source\":{src},\"id\":\"tier-real\",\"settings\":{{\"backend\":\"cpu\",\"backend.ctx\":\"512\",\"backend.batch\":\"16\",\"backend.cpu.int8-activations\":\"false\",\"backend.threads\":\"2\",\"engine.speculative\":\"off\",\"backend.kv-tier\":\"true\",\"backend.kv-hot-mb\":\"1\",\"backend.kv-tier-max-gb\":\"1\",\"backend.kv-tier-dir\":{}}}}}",
+        jllm_base::json::write(&jllm_base::Value::Str(tier_dir.display().to_string()))
+    );
+    let j = wait_load(&tier_body);
+    check(j.get("state").and_then(jllm_base::Value::as_str) == Some("DONE"), &format!("tier real model load job DONE: {j:?}"));
+    let rt = complete("tier-real", &format!("{system}Question three?"), 4);
+    check(rt.status == 200 && rt.text().contains("\"choices\""), &format!("tier completion served: {} {}", rt.status, rt.text()));
+    let mem = jllm_base::json::parse(&c.get("/api/memory").text()).unwrap();
+    check(
+        mem.to_string().contains("paged"),
+        &format!("tiered real model reports paged KV: {}", jllm_base::json::write(&mem)),
+    );
+    check(c.delete("/api/models/loaded?id=tier-real").status == 200, "unload tiered real model -> 200");
+}
+
+#[test]
 fn kv_cache_and_memory_without_models() {
     let c = start();
     let r = c.get("/api/kv-cache");

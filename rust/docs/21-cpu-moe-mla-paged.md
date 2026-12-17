@@ -285,6 +285,8 @@ fixtures (`fixtures/cache/`) are skipped with a message when absent, as in the r
 | `tests/c6b.rs::synthetic_special_families_run_and_agree_across_paths` | in-memory models built from the `tiny-gptoss`, `tiny-llama4`, `tiny-gemma4`, `tiny-gemma3`, `tiny-qwen3moe`, `tiny-qwen2`, `tiny-llama`, `tiny-glm4`, `tiny-deepseek_v3`, `tiny-gemma2` configs: finite logits; prefill 16 vs cut into 4-token chunks within 1e-2 of the logit scale; deterministic mode; int8 activations vs float within 5% of the scale; `forward_batch` verdict = uniform GQA and logits within 1e-2; `forward_mixed` verdict and (for plain models) logits within 1e-2 | same model, alternate call shapes | pass |
 | `tests/c6b.rs::embeddings_deepstack_custom_rope_rollback_greedy_pipe_and_state` | token vs embedding forward bit-equal; zero deepstack bit-equal, non-zero changes hidden state; custom `RopePositions` rejected in batch mode and cleared; verification pass + `rollback_state(keep=1)` bit-equal to plain prefix; greedy pipe equals plain greedy; save/load, prefix load, copy, and detached `state_reader` continue bit-identically | itself | pass |
 | `tests/c6b.rs::paged_backend_through_cpu_model_matches_flat` | `CpuModel::new_paged` vs flat through `Model`: 48 rows with chunked prefill, 1-token decode, rewinds and `forward_all`, bit-equal logits; equal saved bytes; paged snapshot; a flat saved cache loaded into a paged slot continues identically and the snapshot survives further writes | flat `CpuModel` | pass |
+| `tests/paged_kv.rs::sparse_attention_through_cpu_model_new_with_pool` | `SparseKvTest` through `CpuModel::new_kv_pool` / `CpuModel::new_with_pool`: 80-token prompt above a 3-block sparse budget, one selection per kv head = sink block 0 + chosen block + latest window block, finite deterministic decode, repeat bit-identical | itself and `KvSparse` selection | pass |
+| `tests/paged_kv.rs::tiered_cpu_pool_through_cpu_model_matches_flat` | tiered CPU pool through `CpuModel::new_kv_pool_with_tier` / `CpuModel::new_with_pool`: 48 tokens with a 1-byte hot budget maps cold slabs (`slab_counts` cold > 0) and equals flat bit for bit | flat `CpuModel` | pass |
 | `tests/c6b.rs::paged_model_sharing_adoption_forks_and_rewind` | two slots of one `CpuModel` through `SlotState::kv_sequence`: adoption `(32, 32)`, fork at 21 `(21, 21)` with copy on write, rewind, all bit-equal to the flat model | flat `CpuModel` | pass |
 | `tests/c6b.rs::mixed_pass_checks_on_tiny_qwen3` | `MixedPassChecks` style: three conversations with the 8-step script (prefills, 18-token final chunk, decode steps, a 3-row `Rows` verification chunk) alone vs in `forward_mixed`, flat and paged, plus the alternate prefill cut; argmax equal, max logit difference **3.33786e-6** (bound `1e-4 * scale + 1e-5 = 1.5437935e-3`), 3 / 25 rows bit-identical, alternate cut within **2.861023e-6** | alone sequential runs | pass |
 | `tests/c6b.rs::deepseek_gguf_fixture_runs_with_all_paths` | the tiny `deepseek-v3.gguf` fixture (MLA + MoE, 4 layers): f32 / f16 / q8 caches finite, deterministic mode, MLA refuses `forward_mixed`; f32 vs f16 diff **3.2422066e-2** and vs q8 **2.5078983** on logits of scale **1.7482937e1**; MLA f32 save/load, copy, state_reader; q8 has no state format; `new_kv_pool` returns `None`; greedy pipe equals plain decode | itself + relative cache tolerance (2% f16, 20% q8) | pass |
@@ -293,10 +295,16 @@ fixtures (`fixtures/cache/`) are skipped with a message when absent, as in the r
 | `tests/dense_golden.rs` | 25 tests, 0 ignored: tiny f16 / bf16 / q8_0 / q4_0 / q4_1 / q5_0 / q5_1 top-10 (1e-3 relative) and greedy ids (exact); f32 and f32-tied greedy ids against numpy and top-10 + greedy against the Java CPU backend fixture (`max relative error 1.9e-7 .. 3.84e-7`); real Qwen3-0.6B tests skipped when `fixtures/cache/models` is absent | numpy goldens and `fixtures/cpu/dense/*.java.json` | 25 passed |
 | `tests/dense_families.rs` | `deepseek-v3.gguf` now runs a MoE + MLA prefill with finite logits; `llama`, `llama-fused-qkv`, `glm`, `mistral3`, `phi3-short`, `phi3-long` run; `qwen35moe`, `qwen3nextmoe`, `mamba` still refused naming WP C7 | fixtures of `golden/gguf-families` | 2 passed |
 
-Full-suite command counts (`cargo test -p jllm-cpu` in this environment, debug build): **91 passed, 0 failed, 1 ignored**
-— lib 23, `c6b` 8, `dense_families` 2, `dense_golden` 25, `int8_levels` 6, `java_parity` 4, `kv_cache` 8 (+ the
-pre-existing memory-heavy `long_context_a_million_positions` ignored), `kv_java` 6, `matmul` 4, `paged_kv` 5. The
-paged suite takes about 28 s in debug (the large shape matrix); everything else is well under a second.
+Full-suite command counts (`cargo test -p jllm-cpu` in this environment, debug build): **107 passed, 0 failed, 1 ignored**
+— lib 23, `c6b` 8, `c7` 13, `dense_families` 2, `dense_golden` 25, `int8_levels` 6, `java_parity` 4, `kv_cache` 8 (+ the
+pre-existing memory-heavy `long_context_a_million_positions` ignored), `kv_java` 6, `matmul` 4, `paged_kv` 7. The
+paged suite takes about 30 s in debug (the large shape matrix); everything else is well under a second.
+
+The E3/E5/C5/C6b end-to-end checks through the real loader, engine and HTTP console/API live in
+`jllm-engine/tests/real_backend.rs` (11 tests), `jllm-server/tests/real_api.rs` (1) and
+`jllm-server/tests/console.rs::weighted_kv_cache_real_model_list_page_memory_unload` (paged + mixed slots, sparse
+decode, tiered pool, `/api/memory`, completions with shared-prefix cache hits and unload); they load the committed
+`fixtures/golden/gguf-families/llama.gguf` through `ModelLoader` on the real `CpuModel`.
 
 Other checks run: `cargo build --workspace` (pass), `cargo clippy -p jllm-cpu --all-targets` (0 warnings),
 `cargo test -p jllm-kv` (42 passed: 21 lib + 1 java_golden + 6 java_trace + 8 pool + 6 tier), `cargo test -p jllm-engine`
@@ -308,15 +316,19 @@ Other checks run: `cargo build --workspace` (pass), `cargo clippy -p jllm-cpu --
   `Qwen3NextCpuBackend`, `HybridCpuBackend` and multi-token-prediction (`set_mtp_enable` / `mtpDraft` / `mtpReady` hooks of
   Qwen3Next) are not part of this pass. `CpuModel` inherits the default `Model` MTP methods (not implemented, `Ok(false)` /
   `Unsupported`), matching Java `CpuBackend` having no MTP.
-* **`PagedEngineTest`**: its real-model `Engine` / `ModelLoader` parts are not ported as a separate cargo test because
-  the engine integration package E3 and the loader are not in this crate; the equivalent unit-level checks are in
-  `tests/paged_kv.rs` and `tests/c6b.rs` (flat vs paged logits, sharing / adoption / fork / rewind, save / restore /
-  snapshot, batched / mixed / rollback). The engine crate's own mock tests already exercise paged slots, snapshots and
-  shared prefixes.
+* **`PagedEngineTest`**: its loader/engine/HTTP checks now run on the committed tiny `llama.gguf` through the real
+  CPU backend in `jllm-engine/tests/real_backend.rs` (flat vs paged f32/f16/q8 logits and greedy tokens, shared
+  prefix / fork / retry, eviction + disk spill, speculation rollback, batched mixed slots, flat↔paged saved caches)
+  and in `jllm-server/tests/console.rs` / `real_api.rs` (console model load, `/api/memory`, two mixed paged slots
+  serving completions and the second hitting the shared prompt cache). The Qwen3-0.6B checkpoints used by Java are
+  absent from `fixtures/cache`; these checks use the tiny fixture, so they prove the real wiring and exactness
+  invariants but not Qwen3-0.6B's scale, timing, or its disk-eviction working set. `tests/paged_kv.rs` and
+  `tests/c6b.rs` still provide the model-level checks, including `CpuModel::new_with_pool` sparse/tiered paths.
 * **Large fixtures**: `DeepSeekRef` and the real Qwen3-0.6B tests skip gracefully when `fixtures/cache/models` and
   `ref-logits.json` are absent; the tiny `deepseek-v3.gguf` fixture runs, but has no independent logit reference here.
   The synthetic special-family tests check internal consistency and finite logits, not absolute numbers against a
-  float64 reference.
+  float64 reference. Sparse/tiered loader checks use the tiny llama fixture; no real multi-billion MoE/MLA/sparse
+  model was loaded here, and the 24 h soak was not run.
 * **Sparse parity across SIMD widths**: Rust fixes the lane count at 8 for `blockBound` and `vector` functions; Java on
   this AArch64 machine uses 4-lane NEON. Outputs are exact over the chosen blocks against float64, but block selection
   can differ on a last-bit tie between the two lane orders (the same caveat as C1/C3, documented in §21.5).

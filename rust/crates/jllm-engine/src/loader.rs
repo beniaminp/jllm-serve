@@ -784,6 +784,23 @@ impl ModelLoader {
         }
     }
 
+    /// `backend.cpu.batch-int8-rows`: a number 0..=64 as given, or `auto` = [`jllm_cpu::matmul::BATCH_DEFAULT`] (3).
+    /// Java probes the pass sizes on the model (`CpuMatmul.batchRows`); the Rust kernels are native and keep the
+    /// measured default of Java's 4-core reference until the probe is ported (docs/05 §5.7).
+    pub fn batch_int8_rows(s: &Settings) -> Result<usize> {
+        let v = s.get("backend.cpu.batch-int8-rows")?.trim();
+        if v.eq_ignore_ascii_case("auto") {
+            return Ok(jllm_cpu::matmul::BATCH_DEFAULT);
+        }
+        let rows = v
+            .parse::<i64>()
+            .map_err(|_| Error::invalid(format!("backend.cpu.batch-int8-rows must be auto or 0 (off) .. 64, got '{v}'")))?;
+        if !(0..=64).contains(&rows) {
+            return Err(Error::invalid(format!("backend.cpu.batch-int8-rows must be auto or 0 (off) .. 64, got '{v}'")));
+        }
+        Ok(rows as usize)
+    }
+
     /// The end-of-sequence ids: the architecture's, `generation_config.json`'s, and the family stop tokens.
     pub fn eos_ids(dir: Option<&Path>, tok: &Tokenizer, arch: &Architecture) -> Result<Vec<i32>> {
         let mut ids: BTreeSet<i32> = arch.core().eos_token_ids.iter().copied().collect();
@@ -859,6 +876,17 @@ impl ModelLoader {
         } else {
             std::thread::available_parallelism().map_or(1, |n| n.get())
         };
+        // Before any CPU matmul exists (slots read the process-wide setting in `CpuMatmul::new`): the numeric setting
+        // always applies; `auto` takes the measured default here because the Rust port has no timing probe (Java
+        // `CpuBackend.configureBatchInt8Rows` lines 673-679).
+        let few_rows = s.get("backend.cpu.batch-int8-rows")?.trim().to_string();
+        if !few_rows.eq_ignore_ascii_case("auto")
+            || (backend_name == "cpu"
+                && !s.get("backend.cpu.int8-activations")?.trim().eq_ignore_ascii_case("false"))
+        {
+            let rows = Self::batch_int8_rows(s)?;
+            jllm_cpu::CpuModel::configure_batch_int8_rows(rows);
+        }
         let kv_dtype = KvDtype::parse(s.get("backend.kv-dtype")?)?;
         jllm_kv::dtype::set_q4_recent(s.get_int("backend.kv-q4-recent")?)?;
         jllm_kv::dtype::set_q8_rotate(s.get_bool("backend.kv-q8-rotate")?);
@@ -921,7 +949,7 @@ impl ModelLoader {
             return Ok(Arc::new(model));
         }
         let Architecture::Decoder(_dec) = arch else {
-            return Err(Error::Unsupported(format!("this architecture ({}) is not supported — WP C6b", arch.core().architecture)));
+            return Err(Error::invalid(format!("this architecture ({}) is not a decoder model", arch.core().architecture)));
         };
         let mut tier = if member { Self::tier_config(s)? } else { None };
         if let Some(t) = &tier

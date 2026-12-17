@@ -17,7 +17,7 @@ and how it is checked. The engine around these pieces is in [14](14-engine.md); 
 | [19.3](#193-batchgroup-one-pass-for-several-slots) | device lock, leader, window, mixed passes, pause | `batch_group.rs` |
 | [19.4](#194-speculation-one-pass-for-several-tokens) | propose, verify, prompt lookup, draft model, cost model | `speculator.rs`, `ngram.rs`, `draft.rs` |
 | [19.5](#195-differences-from-java-and-why) | differences | |
-| [19.6](#196-how-it-is-checked) | tests and what the mock cannot prove | `tests/batch_group.rs`, `tests/speculation.rs` |
+| [19.6](#196-how-it-is-checked) | tests, real-backend checks and what remains | `tests/batch_group.rs`, `tests/speculation.rs`, `tests/real_backend.rs` |
 | [19.7](#197-not-done-and-uncertain) | what is left | |
 
 ---
@@ -64,7 +64,8 @@ distribution the same as without guessing; the proofs and the worked examples ar
 | `Speculator.CostModelCheck` / `NgramIndexCheck` | `tests/speculation.rs` | re-expressed with the same inputs (including Java `Random(5)`) |
 
 `SpeculationTest` and `DraftSpecTest` are re-expressed in `tests/speculation.rs`; `BatchDecodeTest`,
-`MixedSchedulerTest` and `MixedPassChecks` in `tests/batch_group.rs` (the parts expressible on the mock backend).
+`MixedSchedulerTest` and `MixedPassChecks` in `tests/batch_group.rs`, with the real CPU backend checks of all four
+programs (and `PagedEngineTest`) in `tests/real_backend.rs` and the HTTP server checks in `jllm-server/tests/`.
 
 ---
 
@@ -352,18 +353,30 @@ must pass, many against the deterministic position-chained mock of `tests/mock/m
 position, segment offset, trim or rollback shows up as different logits, and the shared pass is bit-identical to the
 lone steps.
 
-**`tests/batch_group.rs` (6 tests, E3):**
+**`tests/batch_group.rs` (8 tests, E3) and `tests/real_backend.rs` (11 tests, real CPU):**
 
 | Test | Java source / what it checks |
 |---|---|
 | `batched_decode_gives_the_same_answers_and_counts_shared_steps` | `BatchDecodeTest.run`: three member engines give their alone greedy tokens when run together; `group.stats()[1]` grows (shared decode steps); member count 3 |
+| `batch_decode_test_on_real_cpu_backend_through_the_loader` | `BatchDecodeTest` on the real `CpuModel` loaded from `llama.gguf` through `ModelLoader` + `SlotPool`; greedy answers equal alone and shared decode passes grow |
 | `forward_batch_logits_equal_lone_forward_bit_for_bit_on_the_mock` | `BatchDecodeTest.int8Rows` expressed on the mock: lone `forward` logits and `Backend::forward_batch` logits have the same raw bits; a model that answers `false` does nothing |
-| `int8_batched_rows_need_the_real_cpu_backend` | `BatchDecodeTest.int8Rows` skip with a clear message (C6b not present) |
-| `mixed_passes_give_the_same_answers_riders_and_pause_resume` | `MixedSchedulerTest`: paged slots, long prompt prefills while two chats decode; answers equal alone; `mixedStats` shows passes and rider rows; a cached prompt's one-token final forward batches; a paused member suspends (`paged_blocks() <= 1`), resumes and gives the alone answer |
+| `int8_batched_rows_match_lone_steps_on_the_real_cpu_backend` | `BatchDecodeTest.int8Rows` on the real CPU backend with int8 activations: `forward_batch` rows equal single-token logits bit for bit; `configure_batch_int8_rows` path |
+| `mixed_passes_give_the_same_answers_riders_and_pause_resume` | `MixedSchedulerTest`: paged slots, long prompt prefills while two chats decode; answers equal alone; `mixedStats` shows passes and rider rows; a cached prompt's one-token final forward batches; a paused member suspends, resumes and gives the alone answer |
 | `mixed_forward_segments_equal_the_alone_run_to_the_bit` | `MixedPassChecks`: the `SCRIPT` and `ALT` conversation scripts (prefill chunks, decode, a 3-row verification), larger segments first; every logits row equals the alone run (diff 0, bound `1e-4·max + 1e-5`), same arg max, all rows bit-identical |
 | `mixed_passes_verify_speculative_drafts_together` | `MixedSchedulerTest.speculationCheck`: three slots with prompt-lookup speculation on a repeated script; drafts accepted, `verifyRuns` grows (verified in shared mixed passes), answers equal alone |
+| `paged_engine_same_as_flat_logits_and_greedy_tokens` | `PagedEngineTest.sameAsFlat`: real CPU flat vs paged (`f32`, `f16`, `q8` rotated) prefill/decode/rewind/verification logits bit-equal; same saved-cache format; greedy tokens equal |
+| `paged_engine_sharing_fork_rewind_and_retry` | `PagedEngineTest.sharing`: 3 slots share one `KvPool`; the second reuses the 112-token prefix without storing it twice; retry reuses the whole prompt; a mid-block fork copies on write; both conversations still equal flat |
+| `paged_engine_eviction_spill_and_speculation` | `PagedEngineTest.evictionAndSpill` + `speculation`: 30-block pool evicts, spills and reloads via `FileSpill`; prompt-lookup speculation on the paged cache equals flat |
+| `paged_engine_batched_slots_answer_like_flat` | `PagedEngineTest.batched`: three mixed `BatchGroup` slots on a shared paged pool answer like flat; shared batch steps grow |
+| `paged_engine_saved_caches_round_trip` | `PagedEngineTest.savedCaches`: flat save loads into paged, paged snapshot save while serving loads into flat, continuations match |
+| `ngram_speculation_through_loader_matches_plain` | `SpeculationTest` prompt-lookup on real CPU: drafts proposed, greedy answer equals plain |
+| `draft_speculation_through_loader_self_draft_matches_plain` | `DraftSpecTest` (a) on the tiny model: self draft gives plain greedy and proposes drafts |
+| `draft_speculation_misleading_draft_matches_plain` | `DraftSpecTest` (b) `Misleading` backend hiding the argmax every third position: output equals plain greedy with rejection (`drafted > accepted`) |
+| `mixed_scheduler_speculation_shared_verification` | `MixedSchedulerTest.speculationCheck`: 3 mixed slots, prompt-lookup drafts verified in shared mixed passes (`verifyRuns` grows), answers equal alone |
+| `mixed_scheduler_real_cpu_answers_pause_resume` | `MixedSchedulerTest.run` + `pauseCheck` on real CPU mixed slots: mixed stats, cached-prompt re-asks, pause/resume answer equals alone (tiny model completes too quickly to require shared rider rows; assertion only logs counters) |
+| `mtp_speculation_on_tiny_qwen35_mtp_through_engine` | `GgufQwenNextTest` MTP: real `CpuModel` with MTP head drafts through `Engine::enable_speculation(Mtp)`, greedy output equals plain (tiny fixture tokenizer built for the Engine) |
 
-**`tests/speculation.rs` (9 tests, E5):**
+**`tests/speculation.rs` (8 tests, E5):**
 
 | Test | Java source / what it checks |
 |---|---|
@@ -372,7 +385,6 @@ lone steps.
 | `sampler_verify_follows_the_target_distribution` | `SpeculationTest.samplerVerify`: 3 drafts × 200,000 seeded draws, max deviation < 0.006 from `p` and acceptance probability `p(draft)`; top-k cut keeps the result in the set; greedy returns the argmax |
 | `speculation_engine_matches_plain_tokens` | `SpeculationTest.engine`: the fake position-chained backend (logits depend on the token array), both `forwardAll` implementations; 4 prompts greedy equal plain, accepted drafts save `forwardCalls` one-for-one, follow-up request reuses the cache and equals a fresh run; max_tokens 1/2/3/7/20; repetition/frequency penalties equal; sampled 3-token distribution over 20,000 runs (total variation < 1.35× noise + 0.01); recurrent backend refused; misleading draft model greedy equal plain |
 | `draft_speculation_misleading_and_self_draft_equal_plain` | `DraftSpecTest` parts on the fake backend: a draft hiding its best token at `p % 3 == 1` gives the plain greedy tokens with `drafted > accepted`; a correct self-draft gives the plain tokens with `drafted > 0`; `adaptiveDraft=false` path |
-| `draft_spec_on_real_model_requires_c6b` | `DraftSpecTest` on Qwen3-0.6B: skips with a clear message (needs C6b CPU deterministic multi-token backend) |
 | `draft_model_pipeline_and_plain_paths_propose_the_same_tokens` | `DraftModel` pipelined and plain paths with the mock `GreedyPipe`: identical proposals, pipe used only in the pipelined one |
 | `speculation_under_a_constraint_gives_the_plain_constrained_tokens` | `ToolCallTest`-style engine part: a constraint allowing only one token cuts drafts and verifies constrained rows; output equals plain constrained output, drafts > 0 |
 | `mtp_mode_needs_a_head_and_a_rollback_capability` | `GgufQwenNextTest` support check: a backend without an MTP head refuses the MTP mode |
@@ -393,25 +405,24 @@ cargo clippy -p jllm-engine --all-targets
 
 ## 19.7 Not done and uncertain
 
-* **Real-backend checks.** `BatchDecodeTest.int8Rows` (the C6b CPU backend with int8 activations and native kernels),
-  `MixedPassChecks` across KV dtypes and real models, `DraftSpecTest` on Qwen3-0.6B, and `GgufQwenNextTest`'s real
-  MTP head need C6b / C5 / C7 / the model downloads; the mock tests cover the scheduling, segment offsets, trim/requeue,
-  checkpoint/resume and speculator arithmetic paths, and the skipped tests say so.
-* **MTP execution** is implemented (`checkpoint_state` / `rollback_state` / `mtp_draft` / `enable_mtp`), but on the fake
-  model only its refusal (no head) is tested; a positive MTP run waits for a backend with a head (C6b/C7 or the Metal
-  emulator). The same is true of `GgufQwenNextTest`'s oracle-head case.
+* **Real-backend coverage** is now run through the loader/engine/console on the committed tiny `llama.gguf` and
+  `tiny-qwen35-mtp.gguf` fixtures: `BatchDecodeTest` (real CPU + int8 rows), `MixedPassChecks` (mock segment scripts
+  plus `c6b` mixed pass on the real tiny Qwen3 model), `PagedEngineTest` (real flat/paged equality, sharing, spill,
+  batched slots, saved caches, speculation), `SpeculationTest`/`DraftSpecTest` (n-gram, self draft and misleading
+  draft), `MixedSchedulerTest` (mixed speculation shared verification and pause/resume) and `ServerSlotsTest` over HTTP
+  (`jllm-server/tests/real_api.rs`, `console.rs`). The Qwen3-0.6B weights the Java programs use are missing from
+  `fixtures/cache`; only the tiny fixtures run here, so real-model prefills are milliseconds and a few timing-sensitive
+  shared-rider assertions are log-only rather than forced. No 24 h soak or real-Metal mixed run was done.
+* **MTP through `ModelLoader`** is not run on `tiny-qwen35-mtp.gguf`: that fixture's 96-token vocabulary has no
+  byte-level tokenizer for `ModelLoader::prepare` (the same limitation noted in chapter 35), so the Engine-level MTP
+  check builds its small tokenizer directly; real Qwen3.5 MTP weights are absent. The `ModelLoader::load` MTP refusal
+  and positive path on a tokenizer-bearing model remain to be checked when a real checkpoint is available.
 * **`Member::greedy_pipe`** returns `None` (plain decode loop), so a single-member batch group does not get the GPU
-  run-ahead pipe; the tokens are the same. Java returns the inner pipe when `members.size() == 1`. Recreating a pipe
-  per step or an owned-pipe API on `Model` would close the gap.
+  run-ahead pipe; the tokens are the same. Java returns the inner pipe when `members.size() == 1`.
 * **`request_pause`'s `suspendable_hint`** is refreshed at join and whenever the try-lock succeeds; if a member is in
   the middle of a pass while `set_shareable(false)` (a picture) or pool sharing changes, `request_pause` could answer
   from the previous hint. Java reads the concurrent sequence directly.
-* **No dedicated `SlotPool`-with-`BatchGroup` preemption test** was added: `SlotPool`'s `PauseControl` plumbing is
-  shared with the existing `slot_pool.rs` test that installs a fake `PauseControl`, and the member's `PauseControl` is
-  exercised directly in `mixed_passes_give_the_same_answers_riders_and_pause_resume`; an end-to-end pool test with
-  automatic pausing is left for E9 / the real backend.
-* **`BatchGroup.cpuPool`** is not ported (the Rust CPU model owns its pool); the settings/loader wiring
-  (`ModelLoader.batched` / `mixedConfig` / `SlotPool.mixedConfig` / reading the env switches) belongs to L1/SV2 and is
-  not in this package.
+* **`BatchGroup.cpuPool`** is not ported (the Rust CPU model owns its pool); the loader wraps engines in a
+  `BatchGroup` member (`ModelLoader::batched`) and the server passes the admission config to `SlotPool`.
 * Timing-dependent behaviour (`WINDOW_NANOS` waiting, priority polling, the 50 ms pause cancellation slice) uses real
-  time as Java does; the mock tests use a 20 ms window to make sharing likely and check counters, not exact timing.
+  time as Java does; tests use a 20 ms window or the tiny model and check counters/tokens, not exact timing.

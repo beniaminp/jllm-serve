@@ -343,5 +343,7 @@ WP X4.)
 * **Performance** of the new paths was not benchmarked beyond the functional tests; the Qwen3-Next chunked form
   currently runs per head serially (Java parallelizes heads with the shared pool). `gguf_profile` is ported and
   compiles, but it needs a real tokenizer-bearing Qwen3.5 GGUF to run because the tiny fixture vocabulary has no
-  byte-level tokenizer; its output is a timing profile, not a correctness oracle.
+  byte-level tokenizer; its output is a timing profile, not a correctness oracle. The same fixture limitation keeps
+  `tiny-qwen35-mtp.gguf` from `ModelLoader::load`; MTP speculation is checked at the `Engine` level, while the
+  loader/console real-backend checks use the committed tiny `llama.gguf` fixture (no multi-billion checkpoint was run).
 * The `jllm-engine` example `tier_disk_study.rs` compile error noted above is outside this package and untouched.

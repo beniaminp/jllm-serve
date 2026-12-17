@@ -29,7 +29,7 @@ this chapter wires together have their own chapters: [01](01-base-json-settings.
 | [20.6](#206-typed-settings-and-validate) | `SettingsExt`, messages, order | `settings.rs` |
 | [20.7](#207-saved-conversations) | `saveCache` / `loadCache` through the loader | `engine` + `loader.rs` |
 | [20.8](#208-what-is-different-from-java-and-why) | differences and missing packages | |
-| [20.9](#209-how-it-is-checked) | tests, counts, skipped checks | `tests/loader.rs` |
+| [20.9](#209-how-it-is-checked) | tests, counts, real-backend checks | `tests/loader.rs` |
 | [20.10](#2010-not-done-and-uncertain) | what is left | |
 
 ---
@@ -256,12 +256,12 @@ setting.
 | `MetalBackend` dense X3, `MambaCpuBackend`, `HybridCpuBackend`, `Qwen3NextCpuBackend` C7 | dense GQA `MetalBackend` is wired for `backend=metal` (and `auto` on macOS), CPU Mamba/hybrid/Qwen3-Next go through `CpuModel`; their Metal backends return `Unsupported(… WP X4)` | X3/C7 merged; X4 families remain |
 | `Mmproj.locate` + `VisionContext.open` attaches a projector | `Mmproj` lookup and `attach_vision` follow Java; `VisionContext::open` is called through the `VisionOpener` hook registered by `jllm_media::vision::vision_context::install_loader` (the CLI registers it at startup), then `Engine::set_vision(owns=true)`; `extra_engine` shares it with `owns=false` | breaks the crate cycle (`jllm-media` depends on `jllm-engine`) |
 | `ModelLoader` holds `Weights` and `Backend` separately | `Prepared`/`Loaded` own `Arc<ModelWeights>`; `new_backend` builds `Arc<dyn Model>` (CPU dense/paged, Metal dense, or C7 CPU) and `batched` wraps it in a `BatchGroup` member when enabled | `Model`/`SlotState` split of docs/30 §30.4 |
-| `int8Activations(auto)` times both paths; `batch-int8-rows=auto` times `CpuMatmul.batchRows` | `auto` is on (the Rust int8 kernels are native; docs/05 §5.7); `backend.cpu.batch-int8-rows` is validated but not passed to `CpuModel` | C6a has no probe and `CpuOptions` has no `few_rows` field yet |
+| `int8Activations(auto)` times both paths; `batch-int8-rows=auto` times `CpuMatmul.batchRows` | `auto` int8 is on (native Rust kernels; docs/05 §5.7); numeric `backend.cpu.batch-int8-rows` is passed to `CpuModel::configure_batch_int8_rows` before any matmul, `auto` leaves the default `3` without a timing probe | C6a has no probe; numeric setting is wired, `auto` is not timed |
 | `NativeCpu.configure(backend.cpu.native, …)` | setting validated, ignored | the Rust kernels dispatch by CPU feature; no JNI/native library |
 | `jllm.ctx.share`, `jllm.metal.autoBatch`, `jllm.cpu.deterministic` JVM properties | `JLLM_CTX_SHARE`, `JLLM_METAL_AUTO_BATCH`, `JLLM_CPU_DETERMINISTIC` | JVM properties have no counterpart in Rust (docs/30 §30.6) |
 | GGUF requantize log says `-Djllm.gguf.requantize=none` | same log text; the actual override is `JLLM_GGUF_REQUANTIZE` (owned by `GgufModel`) | keeping Java's log text byte-for-byte |
 | `heapFree` / `directFree` read the JVM | `JLLM_XMX` / `JLLM_DIRECT_MEMORY` / physical memory, no used heap part, direct-in-use counter 0 | no JVM; see §20.5 |
-| `ModelLoader.newBackend` applies `backend.cpu.batch-int8-rows` and native config before any matmul | `CpuOptions` has no such knobs | same C6a gap |
+| `ModelLoader.newBackend` applies `backend.cpu.batch-int8-rows` and native config before any matmul | `new_backend` calls `CpuModel::configure_batch_int8_rows` (numeric value) before constructing the model; `backend.cpu.native` / `native-lib` are validated only | C6a timing probes / JNI native loader are not ported |
 
 ## 20.9 How it is checked
 
@@ -306,9 +306,12 @@ setting.
   unchanged: 23 `engine_mock`, 5 `engine_java`, 8 `constraints_java`, 5 `scheduler_policy`, 5 `slot_pool`,
   5 `toolcall_port`, 4 `sampling_java`, 1 `constraint_bench`, 1 `fast_masks_off`.
 
-The Java checks that need a large Qwen3-0.6B directory (`SmokeTest.main`'s model-dependent checks) or the unported
-packages are not run; the tests use the committed `fixtures/golden/gguf-families/llama.gguf` and skip gracefully if a
-fixture is absent. `cargo build --workspace` and `cargo clippy -p jllm-engine --all-targets` are clean.
+The Java checks that need a large Qwen3-0.6B directory (`SmokeTest.main`'s model-dependent checks) are not run; the
+tests use the committed `fixtures/golden/gguf-families/llama.gguf` and skip gracefully if a fixture is absent. The
+real-backend loader/interaction checks in `jllm-engine/tests/real_backend.rs` (11 tests) and `jllm-server/tests/`
+(`real_api.rs`, `console.rs`) load `llama.gguf` through `ModelLoader` with paged/mixed/sparse/tiered settings,
+speculation modes (`ngram`, `draft`) and an MTP-head model (`tiny-qwen35-mtp.gguf`, Engine-level) and pass on the
+real CPU backend. `cargo build --workspace` and `cargo clippy -p jllm-engine --all-targets` are clean.
 
 ## 20.10 Not done and uncertain
 
@@ -316,14 +319,20 @@ fixture is absent. `cargo build --workspace` and `cargo clippy -p jllm-engine --
   but `Qwen3NextMetalBackend`, `HybridMetalBackend`, `MambaMetalBackend`, DeepSeek MLA, MoE host routing/CPU split and
   per-layer head shapes still return `Unsupported(… WP X4)`; `backend=auto` on macOS therefore fails cleanly for
   those families. Real Apple Silicon/X8 hardware parity and MoE runtime re-planning remain outside L1.
+* **Large checkpoints:** the Qwen3-0.6B and real Qwen3.5/MTP checkpoints used by the Java checks are absent from
+  `fixtures/cache`; `real_backend.rs` runs the committed 0.3 MB fixtures, so `tiny-qwen35-mtp.gguf` could not be loaded
+  through `ModelLoader` (its 96-token vocab has no byte-level tokenizer; MTP is checked at `Engine` level). The
+  paged/mixed/sparse/tiered loader + HTTP checks use the tiny llama GGUF. No 24 h soak or real-model throughput run was
+  done here.
 * **Paged / sparse / tiered CPU direct-memory accounting**: pools and tiers are created and attached, but
   `ContextBudget::direct_free` still reports no slab usage (the static counter is not wired to `CpuKvStorage`).
 * **Vision opener registration**: `attach_vision` opens projectors through the process-wide `VisionOpener` hook;
   `jllm_media::vision::vision_context::install_loader()` must be called before `ModelLoader::load` in a process that
   links the crates separately. The `jllm` CLI and console model manager call it; library callers/tests that load a
   GGUF with an mmproj must call it too. The engine-side picture path is bridged by `Engine::vision` / `MediaVision`.
-* **CPU tuning knobs** remain as before (`backend.cpu.native` / `native-lib`, `batch-int8-rows` validated but not wired;
-  `int8=auto` always on).
+* **CPU tuning knobs** remain partly unwired (`backend.cpu.native` / `native-lib` validated only;
+  `backend.cpu.batch-int8-rows` numeric value wired through `configure_batch_int8_rows`, `auto` uses default 3 without
+  a timing probe; `int8=auto` always on).
 * **Prompt cache**: `engine.prompt-cache-mb` is validated but not attached to the engine; callers pass a
   `PromptCache` to `render_chat` (the existing engine API).
 * **Memory numbers**: `heap_free` uses `JLLM_XMX` without a used-heap part; `physical_memory` reads `/proc`+cgroups or

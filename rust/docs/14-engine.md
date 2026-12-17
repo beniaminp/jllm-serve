@@ -314,12 +314,19 @@ scratch directory):
 
 ## 14.12 Not done
 
-* **Pipe + speculation** together (14.7) and **`enableSpeculation`'s `Speculator.supported(...)` checks**: E5.
-* **`BatchGroup`** (batched / mixed passes, the pause protocol's implementation): E3. `SlotPool` only needs `PauseControl`.
-* **`Engine.vision` / `setVision`** and the `VisionContext` plumbing: V2 / V3.
-* `SlotPool.mixedConfig(Settings)` (reading `engine.max-running`, `engine.preempt`, `engine.session-max-running`,
-  `engine.age-promote-ms` into `admission::Config`): the settings port decides how keys are looked up; the four fields map 1:1
-  (`age_promote = engine.age-promote-ms * 1_000_000`).
-* No real backend exists yet: everything is checked against the mock model. The first end-to-end check (`EnginePipeTest` on
-  Metal, `ServerSlotsTest` over HTTP with a real model) needs C6 / SV2.
+* **Pipe + speculation** together (14.7): the pipelined greedy loop is plain and speculation uses its own verification
+  path; `Speculator.supported(...)` checks are implemented (E5).
+* **Real-backend checks.** E3/E5/C5 are now exercised through `Engine` on the committed tiny `llama.gguf` and
+  `tiny-qwen35-mtp.gguf` fixtures: `tests/real_backend.rs` (11 tests: paged flat equality for f32/f16/q8, shared-prefix
+  slots/fork/rewind/retry, eviction spill + speculation, batched slots, saved cache round trip, n-gram, self/misleading
+  draft, MTP, mixed scheduler pause/resume), `tests/batch_group.rs` (8 tests), `tests/speculation.rs` (8 tests), and the
+  server checks in `jllm-server` (`tests/console.rs`, `tests/real_api.rs`). The Qwen3-0.6B checkpoints used by the Java
+  programs are absent from `fixtures/cache`, so those runs use the 0.3 MB tiny fixtures and say so; no 24-hour soak or
+  real-model throughput comparison was run here.
+* **Metal / GPU**: `MetalBackend` (X3) and its streamed KV are separate (chapter 23); `engine.priority-order` device
+  ordering is checked on the real CPU `BatchGroup` and on the mock, not on Metal here.
+* **`Engine.vision` / `setVision`** exist; their projector/loader plumbing (V2/V3) lives in `jllm-media` / `ModelLoader`
+  and is covered in chapter 20 / the media chapters.
+* `SlotPool.mixedConfig(Settings)` reads the four admission fields; the loader/server callers construct
+  `admission::Config` (`age_promote = engine.age-promote-ms * 1_000_000`) — there is no separate helper on `SlotPool`.
 * Wall-clock timing fields (`prefill_ms`, `decode_ms`) come from the engine's `Clock`.
