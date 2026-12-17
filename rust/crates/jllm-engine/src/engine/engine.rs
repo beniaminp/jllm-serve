@@ -23,7 +23,7 @@ use super::cache_file::{self, Header};
 use super::clock::{Clock, SystemClock};
 use super::error::{EngineError, Result};
 use super::logprob::TokenLogprob;
-use super::media::MediaPrompt;
+use super::media::{MediaPrompt, MediaVision};
 use super::pause::PauseControl;
 use super::priority::{self, Priority};
 use super::speculation::Speculation;
@@ -394,6 +394,7 @@ impl EngineBuilder {
                 pin_cv: Condvar::new(),
             }),
             pause: Mutex::new(None),
+            vision: Mutex::new(None),
             core: FairMutex::new(Core {
                 backend: self.backend,
                 cached: Arc::new(Vec::new()),
@@ -424,6 +425,7 @@ pub struct Engine {
     closed: AtomicBool,
     saves: Arc<SaveShared>,
     pause: Mutex<Option<Arc<dyn PauseControl>>>,
+    vision: Mutex<Option<(Arc<dyn MediaVision>, bool)>>,
     core: FairMutex<Core>,
 }
 
@@ -643,6 +645,18 @@ impl Engine {
 
     pub fn pause_control(&self) -> Option<Arc<dyn PauseControl>> {
         self.pause.lock().clone()
+    }
+
+    /// Gives the engine a vision context for its model (`Engine.setVision`): prompts may then contain pictures
+    /// (`vision()`, `generate_media`). Engines that run on the same weights share one context; the one that `owns` it
+    /// closes it.
+    pub fn set_vision(&self, v: Option<Arc<dyn MediaVision>>, owns: bool) {
+        *self.vision.lock() = v.map(|v| (v, owns));
+    }
+
+    /// The vision context, or `None` when the loaded model cannot see pictures.
+    pub fn vision(&self) -> Option<Arc<dyn MediaVision>> {
+        self.vision.lock().as_ref().map(|(v, _)| v.clone())
     }
 
     /// Runs `f` on the backend under the engine lock (waits for a running request, honouring the queue timeout).
@@ -1465,6 +1479,10 @@ impl Engine {
         drop(busy);
         if let Some(mut c) = self.core.lock().spec.take() {
             c.close();
+        }
+        let vision = self.vision.lock().take();
+        if let Some((v, true)) = vision {
+            v.close();
         }
     }
 }

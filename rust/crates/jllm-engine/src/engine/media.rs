@@ -9,6 +9,23 @@ use super::error::{EngineError, Result};
 use jllm_model::rope::RopePositions;
 use sha2::{Digest, Sha256};
 
+/// A picture handed to an engine's vision context (the picture side of `vision/Rgb.java` without a crate cycle:
+/// `jllm-engine` does not depend on `jllm-media`).
+#[derive(Clone, Copy, Debug)]
+pub struct VisionImage<'a> {
+    pub width: usize,
+    pub height: usize,
+    /// `3 * width * height` bytes, RGB row by row.
+    pub data: &'a [u8],
+}
+
+/// What an engine's `setVision` object provides (implemented by `jllm_media::vision::VisionContext`): expands the
+/// picture marks of a prepared prompt into placeholders, embeddings, spans and rotary positions.
+pub trait MediaVision: Send + Sync {
+    fn build(&self, ids: &[i32], images: &[VisionImage<'_>]) -> Result<MediaPrompt>;
+    fn close(&self);
+}
+
 /// First of the ids [`MediaPrompt::identity`] puts inside spans.
 pub const VIRTUAL_BASE: i32 = 1 << 30;
 

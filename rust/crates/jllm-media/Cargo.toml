@@ -14,6 +14,9 @@ jllm-formats.workspace = true
 jllm-cpu.workspace = true
 # A3: the Whisper tokenizer (the checkpoint's tokenizer.json, decode of the text tokens and the word splits)
 jllm-tokenizer.workspace = true
+# V2/V3: VisionContext reads the text model's architecture and rope sections, builds MediaPrompt for the engine
+jllm-model.workspace = true
+jllm-engine.workspace = true
 # A3: zlib's deflate for the compression ratio of a segment (Java's Deflater): zlib-rs is zlib's output, bit for bit
 flate2 = { version = "1.1", default-features = false, features = ["zlib-rs"] }
 
