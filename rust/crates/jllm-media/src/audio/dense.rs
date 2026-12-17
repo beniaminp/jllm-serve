@@ -20,11 +20,27 @@ pub struct Mat {
     pub cols: usize,
     pub w: Vec<f32>,
     pub bias: Option<Vec<f32>>,
+    /// Whether the checkpoint stored this matrix as `F32` (Java `SafeTensors.Tensor.dtype() == F32`): the Metal
+    /// loader (`WhisperMetal.up`) keeps float tiles in `exact` mode only for such matrices; an `F16`/other checkpoint
+    /// matrix or a matrix built from raw floats (`Mat::new`, Java's `t == null`) uses half weight tiles. CPU
+    /// multiplication ignores this flag (the values in `w` are already floats).
+    pub source_f32: bool,
 }
 
 impl Mat {
-    /// `Mat.of(w, rows, cols, bias)`: the values must be exactly `rows * cols`.
+    /// `Mat.of(w, rows, cols, bias)`: the values must be exactly `rows * cols`. Raw floats (`t == null` in Java).
     pub fn new(w: Vec<f32>, rows: usize, cols: usize, bias: Option<Vec<f32>>) -> Result<Mat> {
+        Mat::with_source_f32(w, rows, cols, bias, false)
+    }
+
+    /// A matrix loaded from a checkpoint tensor; `source_f32` records whether its dtype was `F32`.
+    pub fn with_source_f32(
+        w: Vec<f32>,
+        rows: usize,
+        cols: usize,
+        bias: Option<Vec<f32>>,
+        source_f32: bool,
+    ) -> Result<Mat> {
         if w.len() != rows * cols {
             return Err(Error::invalid(format!("matrix {rows}x{cols} has {} values", w.len())));
         }
@@ -36,7 +52,13 @@ impl Mat {
                 b.len()
             )));
         }
-        Ok(Mat { rows, cols, w, bias })
+        Ok(Mat {
+            rows,
+            cols,
+            w,
+            bias,
+            source_f32,
+        })
     }
 
     /// Row `r` into `dst` (`Mat.row`: embeddings).

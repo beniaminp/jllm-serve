@@ -41,6 +41,41 @@ pub trait KernelParam: Copy {
     }
 }
 
+/// A plain 4-byte-field parameter struct that a kernel writer can send to a dispatch. [`KernelParam`] is the
+/// `kernels.metal` group; the `audio.metal` structs below (`Wh...Params`) implement it directly too, so the writers in
+/// `kernels/writers.rs` share the same dispatch path.
+pub trait DispatchParam: Copy {
+    /// The shader struct name.
+    const NAME: &'static str;
+    /// Field names in declaration order (snake_case of the shader's camelCase names).
+    const FIELDS: &'static [&'static str];
+    /// One char per field: `i` or `f`.
+    fn kinds() -> String;
+    /// The struct bytes.
+    fn as_bytes(&self) -> &[u8];
+    /// Index of the field `name`.
+    fn field(name: &str) -> usize {
+        Self::FIELDS
+            .iter()
+            .position(|f| *f == name)
+            .unwrap_or_else(|| panic!("{}: no field {name}", Self::NAME))
+    }
+}
+
+impl<T: KernelParam> DispatchParam for T {
+    const NAME: &'static str = "kernel";
+    const FIELDS: &'static [&'static str] = T::FIELDS;
+    fn kinds() -> String {
+        <T as KernelParam>::kinds()
+    }
+    fn as_bytes(&self) -> &[u8] {
+        <T as KernelParam>::as_bytes(self)
+    }
+    fn field(name: &str) -> usize {
+        <T as KernelParam>::field(name)
+    }
+}
+
 macro_rules! kernel_params {
     ($( $sname:ident / $variant:ident { $($field:ident : $ty:ident),* $(,)? } )*) => {
         /// One constant per `struct ... Params` of `kernels.metal` (Java enum `KernelParams`).
@@ -168,4 +203,50 @@ standalone_kernel_params! {
     VitRopeParams { t: i32, heads: i32, dh: i32 }
     VitElemParams { n: i32, act: i32 }
     VitGatherParams { rows: i32, width: i32, group: i32 }
+}
+
+/// The parameter structs of `audio.metal` (Whisper, work package A6). Kept apart from [`KernelParams`] because
+/// `audio.metal` is a separate shader library; `tests/params.rs` checks these against `shader::AUDIO` and the
+/// constants of `constants::audio_mirrored()`.
+macro_rules! audio_params {
+    ($( $sname:ident { $($field:ident : $ty:ident),* $(,)? } )*) => {
+        $(
+            #[repr(C)]
+            #[derive(Clone, Copy, Debug, Default, PartialEq)]
+            pub struct $sname { $(pub $field: $ty),* }
+
+            const _: () = assert!(size_of::<$sname>() == 4 * [$(stringify!($field)),*].len(),
+                "audio parameter struct has padding or a field that is not 4 bytes");
+            const _: () = assert!(size_of::<$sname>() <= 64, "audio parameter struct does not fit a JMCmd");
+
+            impl DispatchParam for $sname {
+                const NAME: &'static str = stringify!($sname);
+                const FIELDS: &'static [&'static str] = &[$(stringify!($field)),*];
+                fn kinds() -> String {
+                    [$(<$ty as ParamKind>::CHAR),*].iter().collect()
+                }
+                fn as_bytes(&self) -> &[u8] {
+                    // SAFETY: repr(C) struct of 4-byte i32 / f32 fields, no padding (asserted at compile time).
+                    unsafe { std::slice::from_raw_parts(self as *const Self as *const u8, size_of::<Self>()) }
+                }
+            }
+        )*
+
+        /// (struct name, kinds, field names, bytes) of every `audio.metal` parameter struct.
+        pub fn audio_layouts() -> Vec<(&'static str, String, &'static [&'static str], usize)> {
+            vec![$(
+                (stringify!($sname), <$sname as DispatchParam>::kinds(), <$sname as DispatchParam>::FIELDS, size_of::<$sname>()),
+            )*]
+        }
+    };
+}
+
+audio_params! {
+    WhGemmParams { rows: i32, cols: i32, ntok: i32, ldw: i32, ldx: i32, ldo: i32, flags: i32, w_stride_z: i32, x_stride_z: i32, o_stride_z: i32 }
+    WhLnParams { n: i32, eps: f32, has_beta: i32 }
+    WhConvParams { t: i32, c: i32, tin: i32 }
+    WhSplitParams { n: i32, heads: i32, hd: i32, cap: i32, pos0: i32, scale: f32, do_q: i32, do_kv: i32 }
+    WhSoftmaxParams { n: i32, len: i32, causal: i32, pos0: i32 }
+    WhCopyParams { n: i32 }
+    WhEmbedParams { n: i32, d: i32, pos0: i32 }
 }

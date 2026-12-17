@@ -5,10 +5,11 @@
 //! AudioCli, AudioModels, AudioSettings, plus WhisperModel).
 //!
 //! Port of `audio/Wav.java`, `AudioDecoder.java`, `AudioEncoder.java`, `Fft.java`, `LogMel.java`, `Resampler.java`,
-//! of `Dense.java`, `WhisperConfig.java`, `WhisperWeights.java`, `WhisperNet.java`, `WhisperCpu.java` (A2), of
+//! of `Dense.java`, `WhisperConfig.java`, `WhisperWeights.java`, `WhisperNet.java`, `WhisperCpu.java` (A2),
 //! `WhisperTranscriber.java`, `WordAligner.java`, `Transcript.java`, `Languages.java` (A3), of `OuteText.java`,
 //! `NumberWords.java`, `OuteTts.java`, `WavTokenizerDecoder.java`, `TimeStretch.java`, `Speech.java`, `SpeechModel.java`
-//! (A4), and of `AudioApi.java`, `AudioCli.java`, `AudioModels.java`, `AudioSettings.java`, `WhisperModel.java` (A5).
+//! (A4), of `AudioApi.java`, `AudioCli.java`, `AudioModels.java`, `AudioSettings.java`, `WhisperModel.java` (A5),
+//! and of `WhisperMetal.java` and `WhisperMetalLoader.java` (A6).
 
 pub mod audio_api;
 pub mod audio_cli;
@@ -31,6 +32,8 @@ pub mod wav;
 pub mod wav_tokenizer_decoder;
 pub mod whisper_config;
 pub mod whisper_cpu;
+pub mod whisper_metal;
+pub mod whisper_metal_loader;
 pub mod whisper_model;
 pub mod whisper_net;
 pub mod whisper_transcriber;
@@ -50,6 +53,8 @@ pub use wav::Audio;
 pub use wav_tokenizer_decoder::WavTokenizerDecoder;
 pub use whisper_config::WhisperConfig;
 pub use whisper_cpu::WhisperCpu;
+pub use whisper_metal::WhisperMetal;
+pub use whisper_metal_loader as metal_loader;
 pub use whisper_model::WhisperModel;
 pub use whisper_net::{WhisperNet, WhisperSession};
 pub use whisper_transcriber::{NoHooks, Options, TranscribeHooks, WhisperTranscriber};

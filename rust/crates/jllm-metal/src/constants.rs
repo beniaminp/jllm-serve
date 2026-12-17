@@ -51,6 +51,37 @@ pub const FA_THREADS: i32 = 128;
 /// |argument| bound of the kernels' fast-math tanh.
 pub const TANH_CLAMP: f32 = 20.0;
 
+// `audio.metal`: Whisper's kernels (work package A6). The shader's comments say "Whisper and the audio models", but
+// these constants are the `WH_*` group at the top of the file; `kernels.metal` has none of them.
+
+/// Weight rows (output features) per threadgroup of `wh_gemm`.
+pub const WH_BR: i32 = 64;
+/// Tokens per threadgroup of `wh_gemm`.
+pub const WH_BT: i32 = 32;
+/// `wh_gemm` threadgroup: 4 simdgroups, each owns a 32-row x 16-token quarter of the tile.
+pub const WH_THREADS: i32 = 128;
+/// `wh_layernorm` / `wh_softmax` threadgroup.
+pub const WH_ROW_THREADS: i32 = 256;
+/// `WhGemmParams.flags`: add the bias.
+pub const WH_BIAS: i32 = 1;
+/// `WhGemmParams.flags`: exact GELU on the epilogue value.
+pub const WH_GELU: i32 = 2;
+/// `WhGemmParams.flags`: add the result to the output instead of overwriting it.
+pub const WH_ACC: i32 = 4;
+
+/// Shader constant name -> the Rust value of the `audio.metal` constants, in declaration order.
+pub fn audio_mirrored() -> Vec<(&'static str, f64)> {
+    vec![
+        ("WH_BR", WH_BR as f64),
+        ("WH_BT", WH_BT as f64),
+        ("WH_THREADS", WH_THREADS as f64),
+        ("WH_ROW_THREADS", WH_ROW_THREADS as f64),
+        ("WH_BIAS", WH_BIAS as f64),
+        ("WH_GELU", WH_GELU as f64),
+        ("WH_ACC", WH_ACC as f64),
+    ]
+}
+
 /// Shader constant name -> the Rust value, in declaration order.
 pub fn mirrored() -> Vec<(&'static str, f64)> {
     vec![

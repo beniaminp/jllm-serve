@@ -4,7 +4,9 @@
 //!
 //! Java keeps the tensors memory-mapped and converts a matrix on use when the checkpoint is bigger than
 //! `audio.resident-mb`; this port reads every tensor into floats (the `residentLimitBytes` path of Java with everything
-//! resident). The numbers are the same; the memory is not. The `gpuEncoder` variant is Metal's and is not here.
+//! resident). The numbers are the same; the memory is not. Metal's `gpuEncoder` variant keeps only the `F32` source
+//! dtype flag on each [`Mat`] so `WhisperMetal` chooses the same half/float buffers and kernel instantiations; it does
+//! not keep raw mapped tensor bytes (`rust/docs/26-whisper-metal.md`).
 //!
 //! The "model." prefix of the released checkpoints is detected as Java does.
 
@@ -122,7 +124,8 @@ impl Names<'_> {
                 t.numel()
             )));
         }
-        Mat::new(self.vec(name)?, rows, cols, bias)
+        let source_f32 = t.dtype == jllm_formats::safetensors::DType::F32;
+        Mat::with_source_f32(self.vec(name)?, rows, cols, bias, source_f32)
     }
 
     /// `mat(base, rows, cols, bias)`: `base.weight` and, if `bias`, `base.bias`.

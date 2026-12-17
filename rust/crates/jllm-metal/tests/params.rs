@@ -3,9 +3,9 @@
 use jllm_metal::constants;
 use jllm_metal::params::{
     KernelParam, KernelParams, VitAttnParams, VitElemParams, VitGatherParams, VitGemmParams, VitNormParams,
-    VitRopeParams,
+    VitRopeParams, audio_layouts,
 };
-use jllm_metal::shader::{KERNELS, VISION, java_string_hash, with_defines};
+use jllm_metal::shader::{AUDIO, KERNELS, VISION, java_string_hash, with_defines};
 use std::collections::BTreeMap;
 
 /// struct name -> [(kind, field name)] of every `struct X { int a; float b; };` of the shader (comments stripped).
@@ -107,6 +107,53 @@ fn vision_parameter_structs_match_vision_metal() {
         problems.push(format!("struct {orphan} has no Rust layout"));
     }
     assert!(problems.is_empty(), "vision.metal and the Rust structs disagree:\n  {}", problems.join("\n  "));
+}
+
+#[test]
+fn audio_parameter_structs_match_audio_metal() {
+    let mut shader = shader_structs(AUDIO);
+    let mut problems = Vec::new();
+    let layouts = audio_layouts();
+    for (name, kinds, fields, bytes) in &layouts {
+        let Some(sf) = shader.remove(*name) else {
+            problems.push(format!("{name}: struct is not in audio.metal"));
+            continue;
+        };
+        let skinds: String = sf.iter().map(|f| f.0).collect();
+        if skinds != *kinds {
+            problems.push(format!("{name}: Rust layout {kinds} vs shader {skinds}"));
+        }
+        if *bytes != sf.len() * 4 {
+            problems.push(format!("{name}: {bytes} bytes vs {} fields", sf.len()));
+        }
+        let names: Vec<String> = fields.iter().map(|n| norm(n)).collect();
+        let snames: Vec<String> = sf.iter().map(|f| norm(&f.1)).collect();
+        if names != snames {
+            problems.push(format!("{name}: field names {names:?} vs shader {snames:?}"));
+        }
+    }
+    for orphan in shader.keys() {
+        problems.push(format!("struct {orphan} of audio.metal has no Rust layout"));
+    }
+    assert!(problems.is_empty(), "audio.metal and the Rust structs disagree:\n  {}", problems.join("\n  "));
+    assert_eq!(layouts.len(), 7);
+}
+
+#[test]
+fn audio_constants_match_audio_metal() {
+    let mut defines = BTreeMap::new();
+    for line in AUDIO.lines() {
+        if let Some(r) = line.strip_prefix("#define ") {
+            let mut w = r.split_whitespace();
+            if let (Some(n), Some(v)) = (w.next(), w.next())
+                && let Ok(x) = v.trim_end_matches('f').parse::<f64>() {
+                    defines.insert(n.to_string(), x);
+                }
+        }
+    }
+    for (name, value) in constants::audio_mirrored() {
+        assert_eq!(defines.get(name).copied(), Some(value), "constant {name}");
+    }
 }
 
 #[test]

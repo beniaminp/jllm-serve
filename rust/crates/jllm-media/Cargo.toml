@@ -12,14 +12,14 @@ jllm-base.workspace = true
 # tokenizer dependencies come back with the later media packages (V2, A3.., D*)
 jllm-formats.workspace = true
 jllm-cpu.workspace = true
+# A6/V4: the Metal device layer / audio and vision Metal kernel writers (X1, X2, A6, V4)
+jllm-metal.workspace = true
 # A3: the Whisper tokenizer (the checkpoint's tokenizer.json, decode of the text tokens and the word splits)
 jllm-tokenizer.workspace = true
 # V2/V3: VisionContext reads the text model's architecture and rope sections, builds MediaPrompt for the engine
 # A4/A5: OuteTts runs on the engine and downloads the codec through the Hub; AudioSettings validates audio.* against Settings
 jllm-model.workspace = true
 jllm-engine.workspace = true
-# V4: the Metal device layer (X1), vision.metal parameter structs and kernel writers (X2)
-jllm-metal.workspace = true
 # A4: OuteText's NFKD transliteration (java.text.Normalizer.Form.NFKD) and Character.getType/letter/digit
 # D2: NFC of the CLIP tokenizer (java.text.Normalizer.Form.NFC), already a dependency of jllm-tokenizer
 unicode-normalization = "0.1"

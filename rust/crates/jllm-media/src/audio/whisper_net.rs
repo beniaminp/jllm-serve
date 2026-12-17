@@ -1,7 +1,7 @@
 //! Port of `audio/WhisperNet.java`: the numerical part of Whisper on one device, the encoder over one window of log-mel
 //! frames and the decoder with its KV caches. The protocol around it (language, special tokens, timestamps, windows) is
-//! `WhisperTranscriber` (work package A3). Two implementations are planned: [`super::WhisperCpu`] (here) and the Metal
-//! one (A6, not ported).
+//! `WhisperTranscriber` (work package A3). Two implementations: [`super::WhisperCpu`] (A2) and
+//! [`super::WhisperMetal`] (A6, chapter `rust/docs/26-whisper-metal.md`).
 
 #![forbid(unsafe_code)]
 

@@ -4,13 +4,13 @@
 //! WavTokenizerDecoder, TimeStretch, Speech), A5 (AudioApi, AudioCli, AudioModels, AudioSettings, WhisperModel),
 //! V1 (picture front end), V2 (projector, CPU vision encoder), V3 (vision context, MediaChat), D1-D3 (diffusion ops,
 //! text encoders, UNet and VAE) and D5 (Wan 2.1 transformer, causal 3-D VAE, flow scheduler and pipeline) are here;
-//! D4 (image pipeline, imaging, API, store, VP8L) and V4 (`ClipMetal`) are here; the Metal paths (A6), the video
+//! D4 (image pipeline, imaging, API, store, VP8L) and V4 (`ClipMetal`) are here; the Metal paths (A6, V4) are here; the video
 //! pipelines/encoders (D6, D7) come with later packages.
 //!
 //! * [`audio`]: `audio/Wav`, `Fft`, `LogMel`, `Resampler`, `AudioDecoder`, `AudioEncoder`; `Dense`, `WhisperConfig`,
 //!   `WhisperWeights`, `WhisperNet`, `WhisperCpu`; `WhisperTranscriber`, `WordAligner`, `Transcript`, `Languages`;
 //!   `OuteText`, `NumberWords`, `OuteTts`, `WavTokenizerDecoder`, `TimeStretch`, `Speech`, `SpeechModel`; `AudioApi`,
-//!   `AudioCli`, `AudioModels`, `AudioSettings`.
+//!   `AudioCli`, `AudioModels`, `AudioSettings`, `WhisperModel`, `WhisperMetal`.
 //! * [`vision`]: `vision/ImageDecoder`, `Preprocess`, `Resize`, `ImageParts`, `ImageFetcher`, `Rgb`, `ClipModel`, `Mat`,
 //!   `Mmproj`, `VMath`, `ClipCpu`, `VisionEncoder`, `VisionContext` and `MediaChat`.
 //! * [`diffusion`]: `diffusion/Ops`, `CpuOps`, `Rng`, `Scheduler`, `ClipTokenizer`, `UnigramTokenizer`, `ClipText`,

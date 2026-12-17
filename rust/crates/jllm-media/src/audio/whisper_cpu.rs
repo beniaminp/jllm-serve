@@ -59,14 +59,53 @@ impl WhisperCpu {
     }
 
     /// Java `WhisperCpu.sessionOf`: a decoder session on an encoder output computed elsewhere, with the cross-attention
-    /// keys and values computed on the GPU. Only the Metal encoder makes such sessions (WP A6); not ported here.
-    pub fn session_of(
-        &self,
-        _encoder_output: &[f32],
-        _cross_k: Option<&[Vec<f32>]>,
-        _cross_vt: Option<&[Vec<f32>]>,
-    ) -> Box<dyn WhisperSession + '_> {
-        unimplemented!("WhisperCpu.sessionOf (decoder on an encoder output made elsewhere) — WP A6")
+    /// keys and values computed on the GPU (each layer `[head][pos][hd]` keys, `[head][hd][pos]` values transposed).
+    /// With `cross_k` and `cross_vt` both `None` the cross-attention projections are computed from the weights, as in
+    /// Java's one-argument `CpuSession(enc)`. Only the Metal encoder (work package A6) makes such sessions.
+    pub fn session_of<'a>(
+        &'a self,
+        encoder_output: &[f32],
+        cross_k: Option<&[Vec<f32>]>,
+        cross_vt: Option<&[Vec<f32>]>,
+    ) -> Result<Box<dyn WhisperSession + 'a>> {
+        let c = &self.w.cfg;
+        let want = c.source_pos * c.d_model;
+        if encoder_output.len() != want {
+            return Err(Error::invalid(format!(
+                "encoder output has {} values, expected {want}",
+                encoder_output.len()
+            )));
+        }
+        let enc = encoder_output.to_vec();
+        let session = match (cross_k, cross_vt) {
+            (None, None) => CpuSession::new(self, enc),
+            (Some(k), Some(vt)) => {
+                if k.len() != c.dec_layers || vt.len() != c.dec_layers {
+                    return Err(Error::invalid(format!(
+                        "cross-attention keys / values have {} / {} layers, expected {}",
+                        k.len(),
+                        vt.len(),
+                        c.dec_layers
+                    )));
+                }
+                for (layer, (kk, vv)) in k.iter().zip(vt).enumerate() {
+                    if kk.len() != want || vv.len() != want {
+                        return Err(Error::invalid(format!(
+                            "cross-attention layer {layer} has {} / {} values, expected {want}",
+                            kk.len(),
+                            vv.len()
+                        )));
+                    }
+                }
+                CpuSession::with_cross(self, enc, k, vt)
+            }
+            _ => {
+                return Err(Error::invalid(
+                    "cross-attention keys and values must be given together",
+                ));
+            }
+        };
+        Ok(Box::new(session))
     }
 
     /// The encoder over one window: `[source_pos][d_model]` after the final layer norm.
@@ -326,6 +365,36 @@ impl<'a> CpuSession<'a> {
             hc.put_values(&v, t2, 0);
             cross.push(hc);
             self_cache.push(HeadCache::new(heads, hd, c.target_pos));
+        }
+        CpuSession {
+            net,
+            enc,
+            cross,
+            self_cache,
+        }
+    }
+
+    /// A session whose cross-attention keys / values were computed elsewhere (the GPU): each layer
+    /// `[head][pos][hd]` keys and `[head][hd][pos]` values transposed (Java's `CpuSession(enc, crossK, crossVt)`).
+    fn with_cross(
+        net: &'a WhisperCpu,
+        enc: Vec<f32>,
+        cross_k: &[Vec<f32>],
+        cross_vt: &[Vec<f32>],
+    ) -> CpuSession<'a> {
+        let c = &net.w.cfg;
+        let (heads, hd, t2, target) = (c.dec_heads, c.dec_head_dim(), c.source_pos, c.target_pos);
+        let mut cross = Vec::with_capacity(c.dec_layers);
+        let mut self_cache = Vec::with_capacity(c.dec_layers);
+        for (k, vt) in cross_k.iter().zip(cross_vt) {
+            cross.push(HeadCache {
+                heads,
+                hd,
+                cap: t2,
+                k: k.clone(),
+                vt: vt.clone(),
+            });
+            self_cache.push(HeadCache::new(heads, hd, target));
         }
         CpuSession {
             net,
