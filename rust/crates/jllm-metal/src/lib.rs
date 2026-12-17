@@ -16,6 +16,7 @@
 //!   `MemoryGovernor`, `DeviceLedger` (work package X5, [rust/docs/17-metal-planner.md](../../docs/17-metal-planner.md)).
 //! * [`tuner`]: `MetalTuner`: the start-up self-check of the newer kernels, with the Java cache file format.
 
+pub mod backend;
 pub mod constants;
 pub mod device;
 pub mod emu;
@@ -23,6 +24,7 @@ pub mod expert_placement;
 pub mod governor;
 pub mod java;
 pub mod kernels;
+pub mod kv_storage;
 pub mod ledger;
 #[cfg(target_os = "macos")]
 pub mod macos;
@@ -32,11 +34,15 @@ pub mod params;
 pub mod planner;
 pub mod program;
 pub mod shader;
+pub mod streamed_kv;
 pub mod tuner;
 
+pub use backend::{MetalBackend, MetalOptions, MetalSlot};
 pub use device::{BufHandle, GpuDevice, JMCmd, MetalError, Result};
 pub use emu::{EmuDevice, emu_lock, find_emulator_library};
 pub use kernels::{KernelConfig, KvDtype, MetalKernels};
+pub use kv_storage::MetalKvStorage;
+pub use streamed_kv::StreamedKv;
 #[cfg(target_os = "macos")]
 pub use macos::MetalDevice;
 pub use metal::{Buffer, Metal, OpenOptions};

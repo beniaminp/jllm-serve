@@ -92,6 +92,10 @@ const _: () = assert!(std::mem::offset_of!(JMCmd, bufs) == 48);
 const _: () = assert!(std::mem::offset_of!(JMCmd, offs) == 176);
 const _: () = assert!(std::mem::offset_of!(JMCmd, params) == 304);
 
+// SAFETY: JMCmd holds opaque device buffer handles and pipeline indices; a recorded program is only ever used by the
+// context that recorded it, and the mutex around MetalKernels ensures it moves between threads exclusively.
+unsafe impl Send for JMCmd {}
+
 impl JMCmd {
     pub const BYTES: usize = 384;
     pub const MAX_BUFS: usize = 16;

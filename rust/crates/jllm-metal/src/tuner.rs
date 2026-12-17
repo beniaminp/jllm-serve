@@ -7,24 +7,23 @@
 //! the check runs once. The key uses `Metal.sourceHash` (Java's `String.hashCode` of the kernel source) and the file is
 //! written in the format Java reads back ([`crate::java::store_properties`]).
 //!
-//! Ported so far:
+//! Ported:
 //!
 //! * [`Tuner::decode_attention`]: `attention_dec` against `attention_t` (`MetalTuner#decodeAttention`);
 //! * [`Tuner::decide`]: the flash prefill forms (`attention_fa` / `attention_fb`, and `attention_fa_q4` through the q4
 //!   path) and flash decoding (`MetalTuner.decide`);
-//! * [`Tuner::decode_threads`]: the threadgroup size of the single-token matmul (`MetalTuner.decodeThreads`).
-//!
-//! Not ported: [`Tuner::prefill_matmuls`] (the half-weight MMA choices), which walks the model's `ModelWeights` and the
-//! matrix shapes of every layer. Its types live in `jllm-model`, which this crate does not depend on until the Metal
-//! backends are wired (X3). It is `unimplemented!`.
+//! * [`Tuner::decode_threads`]: the threadgroup size of the single-token matmul (`MetalTuner.decodeThreads`);
+//! * [`Tuner::prefill_matmuls`]: the half-weight MMA choices per prefill matrix shape (`MetalTuner.prefillMatmuls`).
 
 use crate::constants::{FLASH_MAX_SPLITS, MM_THREADS};
 use crate::device::Result;
 use crate::java::{JavaRandom, store_properties};
-use crate::kernels::{AttnExtra, KvDtype, MetalKernels, Q4_GROUP, Q4Ring, flash_prefill_fits};
+use crate::kernels::{AttnExtra, HmmaMode, KvDtype, MetalKernels, MmaFamily, MoeMath, Q4_GROUP, Q4Ring, flash_prefill_fits, hmma_exact, hmma_key};
 use crate::metal::Buffer;
 use jllm_formats::QTensor;
 use jllm_formats::halves::f32_to_f16;
+use jllm_model::model_weights::ModelWeights;
+use jllm_model::weights::{AttnWeights, DenseWeights, LayerWeights, MlaQuery, MlpWeights};
 use std::collections::{BTreeMap, HashMap};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -314,10 +313,212 @@ impl Tuner {
         k.hmma_force = None;
     }
 
-    /// `MetalTuner.prefillMatmuls`: the half-weight MMA choice of every prefill matrix shape. Not ported (WP X5): it walks
-    /// the model's `ModelWeights` (the `jllm-model` types), which this crate does not depend on yet.
-    pub fn prefill_matmuls(&self, _k: &mut MetalKernels) -> ! {
-        unimplemented!("MetalTuner.prefillMatmuls walks ModelWeights (jllm-model), not a dependency here yet — WP X5")
+    /// `MetalTuner.prefillMatmuls`: for every distinct prefill matrix shape of the model (the q/k/v projection, o_proj,
+    /// gate/up, down, the experts' gate/up and down, MLA's and Mamba's projections), runs the f32 `*_mma` kernel and the
+    /// half-weight `*_hmma` kernel on the model's own weights with random activations of a prefill chunk, and keeps the
+    /// half-weight one when it agrees (`max |hmma - mma| <= 1e-3 max |mma| + 1e-5`) and is at least 3 % faster. On the
+    /// emulator (no meaningful timings) the agreement is still checked and logged but the more accurate f32 form is kept.
+    /// Decisions go to [`MetalKernels::hmma_choice`] and are cached per device, kernel source and shape like the others.
+    /// Does nothing when `-Djllm.metal.hmma` forces a form or the MMA prefill is off.
+    pub fn prefill_matmuls(&self, k: &mut MetalKernels, w: &ModelWeights) -> Result<()> {
+        if !k.cfg.mma_prefill || k.cfg.hmma != HmmaMode::Auto {
+            return Ok(());
+        }
+        let mut cache = self.load_cache();
+        let mut log = String::new();
+        let mut on = 0;
+        let mut total = 0;
+        let mut changed = false;
+        for pr in probes(w) {
+            let ck = cache_key(&format!(
+                "{}|{}|hmma|{}",
+                k.metal.device_name(),
+                k.metal.source_hash,
+                pr.keys[0]
+            ));
+            let cached = cache.get(&ck).cloned();
+            let use_it = if !hmma_allowed(k, &pr) {
+                false // the lossy K-quant kernels are opt-in (jllm.metal.hmmaKQuants), never chosen by timing
+            } else if let Some(c) = cached {
+                c == "1"
+            } else {
+                let u = self.check_hmma(k, &pr, &mut log);
+                cache.insert(ck, if u { "1".into() } else { "0".into() });
+                changed = true;
+                u
+            };
+            for key in &pr.keys {
+                k.hmma_choice.insert(key.clone(), use_it);
+            }
+            on += use_it as i32;
+            total += 1;
+        }
+        if changed {
+            self.store_cache(&cache);
+        }
+        if total > 0 {
+            eprintln!(
+                "Metal prefill matmuls: half-weight MMA for {on} of {total} shapes{}",
+                if changed { format!(" ({})", log.trim()) } else { " (cached)".to_string() }
+            );
+        }
+        Ok(())
+    }
+
+    /// Both forms on the probe's weights; true if the half-weight one agrees and (on a GPU) is faster.
+    fn check_hmma(&self, k: &mut MetalKernels, pr: &Probe<'_>, log: &mut String) -> bool {
+        let emu = k.metal.is_emulator();
+        let n: i32 = if emu { 37 } else { 128 }; // tokens (MoE: slots); 37 = one full and one partial tile
+        let mut rnd = JavaRandom::new(7);
+        let t0 = pr.t[0];
+        let what = format!("{:?} {} {}x{}", pr.f, t0.qtype().name(), pr.rows, t0.cols());
+        let mut weights: Vec<(&QTensor, Buffer)> = Vec::new();
+        let mut scratch: Vec<Buffer> = Vec::new();
+        let mut log_line = String::new();
+        let result = (|| -> Result<bool> {
+            let mut w: Vec<Buffer> = Vec::new();
+            for t in &pr.t {
+                let b = k.wrap(t.data())?;
+                weights.push((*t, b));
+                w.push(b);
+            }
+            let cols = t0.cols() as i32;
+            let x = k.scratch((n as u64) * (cols as u64) * 4)?;
+            scratch.push(x);
+            fill(&mut rnd, &x, 1, KvDtype::F32, 1, n * cols);
+            let mut outs: Vec<Buffer> = Vec::new();
+            let mut order: Option<Buffer> = None;
+            let mut tiles: Option<Buffer> = None;
+            let mut rw: Option<Buffer> = None;
+            let (per_expert, experts, n_tiles) = match pr.f {
+                MmaFamily::MoeUp => (2 * pr.rows, (t0.rows() as i32) / (2 * pr.rows), (n + 15) / 16),
+                MmaFamily::MoeDown => (pr.rows, (t0.rows() as i32) / pr.rows, (n + 15) / 16),
+                _ => (0, 0, 0),
+            };
+            if matches!(pr.f, MmaFamily::MoeUp | MmaFamily::MoeDown) {
+                let _ = per_expert;
+                let ob = k.scratch((n as u64) * 4)?;
+                scratch.push(ob);
+                ob.write_i32(0, &(0..n).collect::<Vec<_>>());
+                order = Some(ob);
+                let tb = k.scratch((1 + 3 * n_tiles) as u64 * 4)?;
+                scratch.push(tb);
+                let mut tv = vec![0i32; (1 + 3 * n_tiles) as usize];
+                tv[0] = n_tiles;
+                for i in 0..n_tiles {
+                    let base = 1 + 3 * i;
+                    tv[base as usize] = ((i % 8) * experts / 8.min(n_tiles)) % experts;
+                    tv[(base + 1) as usize] = 16 * i;
+                    tv[(base + 2) as usize] = 16.min(n - 16 * i);
+                }
+                tb.write_i32(0, &tv);
+                tiles = Some(tb);
+                if pr.f == MmaFamily::MoeDown {
+                    let rb = k.scratch((n as u64) * 4)?;
+                    scratch.push(rb);
+                    fill(&mut rnd, &rb, 1, KvDtype::F32, 1, n);
+                    rw = Some(rb);
+                }
+            }
+            match pr.f {
+                MmaFamily::Matmul => {
+                    let o = k.scratch((n as u64) * (t0.rows() as u64) * 4)?;
+                    scratch.push(o);
+                    outs.push(o);
+                }
+                MmaFamily::Swiglu | MmaFamily::MoeUp | MmaFamily::MoeDown => {
+                    let o = k.scratch((n as u64) * (pr.rows as u64) * 4)?;
+                    scratch.push(o);
+                    outs.push(o);
+                }
+                MmaFamily::Matmul3 => {
+                    for t in &pr.t {
+                        let o = k.scratch((n as u64) * (t.rows() as u64) * 4)?;
+                        scratch.push(o);
+                        outs.push(o);
+                    }
+                }
+            }
+            let run = |k: &mut MetalKernels| -> Result<()> {
+                match pr.f {
+                    MmaFamily::Matmul => k.matmul(t0, &w[0], &x, 0, &outs[0], 0, n, false, None, 0.0, None),
+                    MmaFamily::Swiglu => k.swiglu(t0, &w[0], &x, None, &outs[0], false, n),
+                    MmaFamily::Matmul3 => {
+                        let t = &pr.t;
+                        k.matmul3(
+                            t[0], &w[0], t[1], &w[1], t[2], &w[2], &x, None, &outs[0], &outs[1], 0, &outs[2], 0, false,
+                            None, None, None, n,
+                        )
+                    }
+                    MmaFamily::MoeUp => k.moe_up_tiles(
+                        t0, &w[0], &x, order.as_ref().unwrap(), tiles.as_ref().unwrap(), &outs[0], pr.rows, 1, n_tiles,
+                        &MoeMath::NONE, None,
+                    ),
+                    MmaFamily::MoeDown => k.moe_down_tiles(
+                        t0, &w[0], &x, order.as_ref().unwrap(), tiles.as_ref().unwrap(), rw.as_ref().unwrap(),
+                        &outs[0], pr.rows, 1, n_tiles, &MoeMath::NONE,
+                    ),
+                }
+            };
+            let reps: usize = if emu { 1 } else { 4 };
+            let timed = if emu { 1 } else { 5 };
+            k.hmma_force = Some(false);
+            let t_old = time(k, timed, &mut |k| {
+                for _ in 0..reps {
+                    run(k)?;
+                }
+                Ok(())
+            })?;
+            let refs: Vec<Vec<f32>> = outs.iter().map(|o| o.read_f32(0, o.size() as usize / 4)).collect();
+            k.hmma_force = Some(true);
+            let t_new = time(k, timed, &mut |k| {
+                for _ in 0..reps {
+                    run(k)?;
+                }
+                Ok(())
+            })?;
+            let mut max = 0f32;
+            let mut diff = 0f32;
+            for (i, o) in outs.iter().enumerate() {
+                let got = o.read_f32(0, o.size() as usize / 4);
+                for (j, g) in got.iter().enumerate() {
+                    max = jmax(max, refs[i][j].abs());
+                    diff = if g.is_nan() { f32::INFINITY } else { jmax(diff, (refs[i][j] - g).abs()) };
+                }
+            }
+            let correct = diff <= 1e-3f32 * max + 1e-5f32;
+            // The half-weight form trades ~3e-4 relative accuracy for speed, so without a timing to show the speed
+            // (the emulator) the f32 form stays: -Djllm.metal.hmma=true runs the half-weight kernels there.
+            let faster = !emu && t_new < 0.97 * t_old;
+            let timing = if emu {
+                " (emulator: no timing, f32 kept)".to_string()
+            } else {
+                format!(", {:.3} vs {:.3} ms", t_new / reps as f64, t_old / reps as f64)
+            };
+            log_line = format!(
+                " {what}: {}, max diff {}{timing};",
+                if correct { "agrees" } else { "DISAGREES" },
+                java_e1(diff)
+            );
+            Ok(correct && faster)
+        })();
+        k.hmma_force = None;
+        for (t, b) in weights {
+            k.release_tensor(t, b);
+        }
+        for b in scratch {
+            k.release(b);
+        }
+        match result {
+            Ok(v) => {
+                log.push_str(&log_line);
+                v
+            }
+            Err(e) => {
+                log.push_str(&format!(" {what}: failed ({e});"));
+                false
+            }
+        }
     }
 
     /// Whether `attention_dec` runs on this device: it must agree with `attention_t` (relative error below 1e-3 of the
@@ -682,6 +883,111 @@ impl Tuner {
         self.store_cache(&cache);
         Ok(best)
     }
+}
+
+
+/// One prefill matrix shape to decide: the family, its tensors (matmul3: q, k, v; MoE: the stacked experts) and the
+/// [`hmma_key`]s the decision is stored under (a matmul3 whose three tensors differ in type is dispatched as three
+/// parts, one key each).
+struct Probe<'a> {
+    f: MmaFamily,
+    t: Vec<&'a QTensor>,
+    rows: i32,
+    keys: Vec<String>,
+}
+
+/// Whether the probe's formats have exact `*_hmma` kernels (or the lossy ones were asked for).
+fn hmma_allowed(k: &MetalKernels, pr: &Probe<'_>) -> bool {
+    if k.cfg.hmma_kquants {
+        return true;
+    }
+    pr.t.iter().all(|t| hmma_exact(t.qtype()))
+}
+
+/// The distinct prefill matmul shapes of the model's layers (`MetalTuner.probes`).
+struct Probes<'a> {
+    out: Vec<Probe<'a>>,
+    seen: std::collections::HashSet<String>,
+}
+
+impl<'a> Probes<'a> {
+    fn add(&mut self, f: MmaFamily, t: Vec<&'a QTensor>, rows: i32, keys: Vec<String>) {
+        if self.seen.insert(keys.join(",")) {
+            self.out.push(Probe { f, t, rows, keys });
+        }
+    }
+
+    fn matmul(&mut self, t: &'a QTensor) {
+        let keys = vec![hmma_key(MmaFamily::Matmul, t.qtype(), t.rows() as i32, t.cols() as i32)];
+        self.add(MmaFamily::Matmul, vec![t], t.rows() as i32, keys);
+    }
+
+    fn dense(&mut self, d: &'a DenseWeights) {
+        let hidden = (d.gate_up.rows() / 2) as i32;
+        let keys = vec![hmma_key(MmaFamily::Swiglu, d.gate_up.qtype(), hidden, d.gate_up.cols() as i32)];
+        self.add(MmaFamily::Swiglu, vec![&d.gate_up], hidden, keys);
+        self.matmul(&d.down);
+    }
+}
+
+fn probes(w: &ModelWeights) -> Vec<Probe<'_>> {
+    let mut p = Probes { out: Vec::new(), seen: std::collections::HashSet::new() };
+    let dim = w.arch.core().dim as i32;
+    for lw in &w.layers {
+        match lw {
+            LayerWeights::Decoder(l) => {
+                match &l.attn {
+                    AttnWeights::Gqa(g) => {
+                        let wv = g.wv.as_ref().unwrap_or(&g.wk); // attention_k_eq_v: the fused q/k projection, k also the value
+                        let qkv = [&g.wq, &g.wk, wv];
+                        if g.wq.qtype() == g.wk.qtype() && g.wk.qtype() == wv.qtype() {
+                            let rows = (g.wq.rows() + g.wk.rows() + wv.rows()) as i32;
+                            let key = hmma_key(MmaFamily::Matmul3, g.wq.qtype(), rows, g.wq.cols() as i32);
+                            p.add(MmaFamily::Matmul3, qkv.to_vec(), rows, vec![key]);
+                        } else {
+                            let keys = qkv
+                                .iter()
+                                .map(|t| hmma_key(MmaFamily::Matmul3, t.qtype(), t.rows() as i32, t.cols() as i32))
+                                .collect();
+                            p.add(MmaFamily::Matmul3, qkv.to_vec(), 0, keys);
+                        }
+                    }
+                    AttnWeights::Mla(a) => {
+                        match &a.query {
+                            MlaQuery::Proj(w) => p.matmul(w),
+                            MlaQuery::Lora { a, b, .. } => {
+                                p.matmul(a);
+                                p.matmul(b);
+                            }
+                        }
+                        p.matmul(&a.kv_a);
+                        p.matmul(&a.k_pe);
+                    }
+                }
+                p.matmul(&l.wo);
+                match &l.mlp {
+                    MlpWeights::Dense(d) => p.dense(d),
+                    MlpWeights::Moe(e) => {
+                        let moe_dim = e.exp_down.cols() as i32;
+                        let up_key = hmma_key(MmaFamily::MoeUp, e.exp_gate_up.qtype(), moe_dim, e.exp_gate_up.cols() as i32);
+                        p.add(MmaFamily::MoeUp, vec![&e.exp_gate_up], moe_dim, vec![up_key]);
+                        let down_key = hmma_key(MmaFamily::MoeDown, e.exp_down.qtype(), dim, e.exp_down.cols() as i32);
+                        p.add(MmaFamily::MoeDown, vec![&e.exp_down], dim, vec![down_key]);
+                        if let Some(s) = &e.shared {
+                            p.dense(s);
+                        }
+                    }
+                }
+            }
+            LayerWeights::Mamba(ml) => {
+                p.matmul(&ml.in_proj);
+                p.matmul(&ml.x_proj);
+                p.matmul(&ml.out_proj);
+            }
+            LayerWeights::Qwen3Next(_) | LayerWeights::Hybrid(_) => {} // their own backends do not use the tuned prefill matmuls
+        }
+    }
+    p.out
 }
 
 #[cfg(test)]

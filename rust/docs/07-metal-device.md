@@ -1,7 +1,8 @@
 # 7. Metal device: the `jm_*` seam, the kernel writers and the emulator tests
 
 The crate `jllm-metal` is the Rust twin of `metal/Metal.java`, `MetalConstants`, `Params`, `KernelParams`, `MetalMemory`,
-`MetalKernels`, `DecodeProgram` and (as a stub) `MetalTuner` — work packages X1, X2 and X7 of
+`MetalKernels`, `DecodeProgram` and `MetalTuner` — work packages X1, X2, X5, X7 and the backend parts of X3/X6 (chapter
+[23](23-metal-backend.md)) of
 [docs/30 §30.9.4](../../docs/30-rust-rewrite.md). The shader math is not repeated here: see
 [docs/08](../../docs/08-metal-backend.md) (kernels, decode replay §8.22, concurrent encoder §8.28) and
 [docs/18](../../docs/18-metal-emulator.md) (the emulator). Rules: [AGENTS.md](../AGENTS.md).
@@ -26,7 +27,7 @@ tomorrow — is the same code for both, so a bug found in the practice kitchen i
 | `constants.rs`, `params.rs` | `MetalConstants`, `KernelParams`, `Params` | the 23 mirrored constants; 43 `#[repr(C)]` parameter structs from one macro |
 | `program.rs` | `DecodeProgram` | `Vec<JMCmd>` + patches `value = base + coeff * var` on a parameter word or a binding offset |
 | `kernels.rs`, `kernels/writers.rs` | `MetalKernels` | config, binding, dispatch, record / replay, concurrent groups, then one writer per kernel (~70) |
-| `tuner.rs` | `MetalTuner` | `Tuner`: the start-up self-check (decode attention, flash prefill and decoding, decode threads) with the Java cache file; the half-weight prefill choice is not ported yet. `Tuner::established()` = the established kernels. Chapter [17](17-metal-planner.md) |
+| `tuner.rs` | `MetalTuner` | `Tuner`: the start-up self-check (decode attention, flash prefill and decoding, decode threads), the half-weight prefill choice (`prefill_matmuls`, X5) with the Java cache file; `Tuner::established()` = the established kernels. Chapters [17](17-metal-planner.md) and [23](23-metal-backend.md) |
 | `memory.rs`, `planner.rs`, `expert_placement.rs`, `governor.rs`, `ledger.rs`, `java.rs` | `MetalMemory`, `MemoryPlanner`, `ExpertPlacement`, `MemoryGovernor`, `DeviceLedger` | working set (once per process, or `JLLM_METAL_WORKING_SET_GB`); the budget planner, expert placement, plan governor, device ledger; Java's hash, `Random` and `Properties` semantics. Chapter [17](17-metal-planner.md) |
 
 ## 7.3 How it works
@@ -59,8 +60,7 @@ uses `MetalDevice`; elsewhere `Metal::create` returns `Unavailable`.
 ## 7.4 What differs from Java
 
 - `-Djllm.metal.*` properties are the fields of `KernelConfig` (Java defaults); the settings layer fills them at X3 / L1.
-- `jllm-kv` / `jllm-model` are not dependencies yet, so `KvDtype`, `KvSparse`, `MlaDims` (Java `Attention.Mla`) and `MoeMath`
-  are local types with the same fields; X3 swaps them.
+- `jllm-kv` and `jllm-model` are dependencies since X5 / X3 (`MetalTuner::prefill_matmuls` walks `ModelWeights`; `MetalBackend` uses `jllm_model` and `jllm_kv`); the kernel-layer `KvDtype`, `MlaDims` and `MoeMath` remain local types with the same fields and are converted at the backend boundary (chapter [23](23-metal-backend.md)).
 - Writers return `Result` (a kernel name can be missing from a library). `NotReplayable` is a `MetalError` variant, and the
   step body is a closure that receives `&mut MetalKernels`.
 - Java's overloads are one function per shape: `rope` / `rope_row` / `rope_at`, `attention` / `attention_row` /
@@ -72,7 +72,7 @@ uses `MetalDevice`; elsewhere `Metal::create` returns `Unavailable`.
 
 ## 7.5 How it is checked
 
-`cargo test -p jllm-metal` (about 0.2 s of test time with the library, 7 s including the build):
+`cargo test -p jllm-metal` (the kernel tests below, plus the X5 planner/tuner, X3 `metal_backend` and X2 `gguf_metal_check` and X6 `tier_checks` suites of chapters [17](17-metal-planner.md) and [23](23-metal-backend.md)):
 
 - `tests/params.rs` (the twin of `MetalParamsTest`): parses `kernels.metal`, checks that all 43 structs exist in Rust with the
   same field kinds **and names** (more than Java checks), no shader struct is orphaned, and the 23 constants equal their
