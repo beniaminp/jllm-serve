@@ -99,7 +99,7 @@ pub struct Request {
 impl Request {
     /// `bodyText()`: the body as UTF-8 (malformed bytes become U+FFFD).
     pub fn body_text(&self) -> String {
-        String::from_utf8_lossy(&self.body).into_owned()
+        jllm_tokenizer::javatext::decode_utf8(&self.body)
     }
 
     /// `clientGone()`.

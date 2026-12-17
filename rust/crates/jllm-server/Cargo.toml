@@ -7,6 +7,16 @@ rust-version.workspace = true
 license.workspace = true
 build = "build.rs"
 
-# SV1 needs only the base crate. The engine, tokenizer, model and media dependencies come back with SV2.
 [dependencies]
 jllm-base.workspace = true
+# SV2: ApiServer drives the engine, its slots and the tokenizer/chat template.
+jllm-engine.workspace = true
+jllm-tokenizer.workspace = true
+# SV4: picture parts of chat requests and the audio front end / Whisper transcriber.
+jllm-media.workspace = true
+# SV2 tests build a fake Model on the Backend seam; the server itself does not name the model crate.
+jllm-model.workspace = true
+# SV4: Base64.getMimeDecoder() for image uploads in JSON fields (already in the workspace through jllm-tokenizer).
+base64 = "0.22"
+# Ordered JSON objects (jllm_base::json::parse_object returns IndexMap).
+indexmap = "2.15.0"
