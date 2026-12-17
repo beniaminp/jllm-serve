@@ -11,6 +11,7 @@ use super::log_buffer::LogBuffer;
 use super::model_manager::{DownloadRequest, LoadRequest, LocalModel, RepoFileView, RepoInfo};
 use super::settings_service::View as SettingsView;
 use super::static_assets;
+use super::tools::{General, GeneralInput};
 use super::ConsoleState;
 use crate::request::Request;
 use crate::response::{error_json, Response};
@@ -184,6 +185,58 @@ fn kv_view_value(v: &KvStoreView) -> Value {
         ("saveAfterMs", Value::Long(v.save_after_ms)),
         ("saved", Value::Array(v.saved.iter().map(saved_value).collect())),
     ])
+}
+
+fn general_value(g: &General) -> Value {
+    Value::obj([
+        (
+            "search",
+            Value::obj([
+                ("provider", Value::Str(g.search.provider.clone())),
+                ("searxngUrl", Value::Str(g.search.searxng_url.clone())),
+                ("braveApiKey", Value::Str(g.search.brave_api_key.clone())),
+                ("maxResults", Value::Long(i64::from(g.search.max_results))),
+            ]),
+        ),
+        (
+            "fetch",
+            Value::obj([
+                ("allowPrivateAddresses", Value::Bool(g.fetch.allow_private_addresses)),
+                ("maxChars", Value::Long(i64::from(g.fetch.max_chars))),
+            ]),
+        ),
+        (
+            "agent",
+            Value::obj([
+                ("maxRounds", Value::Long(i64::from(g.agent.max_rounds))),
+                ("maxResultChars", Value::Long(i64::from(g.agent.max_result_chars))),
+                ("timeoutSeconds", Value::Long(i64::from(g.agent.timeout_seconds))),
+            ]),
+        ),
+        (
+            "disabledBuiltins",
+            Value::Array(g.disabled_builtins.iter().cloned().map(Value::Str).collect()),
+        ),
+    ])
+}
+
+fn tools_overview(state: &ConsoleState) -> Value {
+    let registry = state.tool_registry();
+    let tools: Vec<Value> = registry.describe().iter().map(|t| t.to_value()).collect();
+    Value::obj([
+        ("tools", Value::Array(tools)),
+        ("settings", general_value(&state.tools_config.general())),
+        // MCP server views are filled in by W5; the registry has no MCP servers yet.
+        ("servers", Value::Array(Vec::new())),
+        ("file", Value::Str(state.tools_config.file().display().to_string())),
+    ])
+}
+
+fn send_integration(res: &mut Response, reply: super::IntegrationReply) -> io::Result<()> {
+    for (k, v) in &reply.headers {
+        res.header(k, v);
+    }
+    res.send(reply.status, &reply.content_type, &reply.body)
 }
 
 fn settings_view_value(v: &SettingsView) -> Value {
@@ -494,6 +547,58 @@ fn handle_api(state: &ConsoleState, req: &Request, res: &mut Response, path: &st
             let views: Vec<Value> = state.settings.views().iter().map(settings_view_value).collect();
             send_json(res, 200, &Value::Array(views))?;
         }
+        ("GET", "/api/tools") => {
+            send_json(res, 200, &tools_overview(state))?;
+        }
+        ("PUT", "/api/tools/settings") => {
+            let o = parse_body_object(req)?;
+            let input = GeneralInput::from_json(&o)?;
+            state.tools_config.set_general(&input)?;
+            send_json(res, 200, &tools_overview(state))?;
+        }
+        ("POST", "/api/tools/call") => {
+            let o = parse_body_object(req)?;
+            let name = match o.get("name") {
+                Some(Value::Str(s)) => s.clone(),
+                _ => "null".to_string(),
+            };
+            let arguments = match o.get("arguments") {
+                None | Some(Value::Null) => IndexMap::new(),
+                Some(Value::Object(m)) => m.clone(),
+                Some(_) => return Err(ConsoleError::bad_request("invalid JSON: arguments must be an object")),
+            };
+            let registry = state.tool_registry();
+            let tool = registry.find(&name)?;
+            let out = registry.call(&tool, &arguments);
+            let body = Value::obj([
+                ("content", Value::Str(out.content)),
+                ("error", Value::Bool(out.error)),
+                ("millis", Value::Long(out.millis)),
+            ]);
+            send_json(res, 200, &body)?;
+        }
+        ("POST", "/api/images") => {
+            let s = state.settings.current();
+            let max = s.get_long("vision.max-image-bytes").map_err(ConsoleError::from)?;
+            if req.body.len() as i64 > max {
+                let msg = format!("the picture is larger than the limit of {max} bytes (vision.max-image-bytes)");
+                res.send_str(413, "application/json", &error_json("invalid_request_error", &msg))?;
+                return Ok(());
+            }
+            let max_pixels = s.get_long("vision.max-image-pixels").map_err(ConsoleError::from)?;
+            match state.chat_images.put(&req.body, max_pixels) {
+                Ok(id) => {
+                    let body = Value::obj([
+                        ("id", Value::Str(id)),
+                        ("bytes", Value::Long(req.body.len() as i64)),
+                    ]);
+                    send_json(res, 200, &body)?;
+                }
+                Err(e) => {
+                    res.send_str(400, "application/json", &error_json("invalid_request_error", &e))?;
+                }
+            }
+        }
         ("GET", "/api/logs") => {
             let after = query_get(req, "after")
                 .map(|s| javafmt::parse_long(&s).ok_or_else(|| ConsoleError::bad_request(format!("after must be an integer, got '{s}'"))))
@@ -526,25 +631,51 @@ fn handle_api(state: &ConsoleState, req: &Request, res: &mut Response, path: &st
                 send_json(res, 200, &Value::obj([("cancelled", Value::Str(id))]))?;
                 return Ok(());
             }
-            if path.starts_with("/api/integrations/") {
-                if state.models.loaded().is_empty() {
-                    return Err(ConsoleError::conflict(
-                        "no model is loaded: load one first (Models page; for coding use a context of 32768 and 2 slots)",
-                    ));
+            if matches!(
+                path,
+                "/api/integrations/opencode"
+                    | "/api/integrations/continue"
+                    | "/api/integrations/aider"
+                    | "/api/integrations/cline"
+            ) {
+                if req.method != "GET" {
+                    res.send_str(
+                        405,
+                        "application/json",
+                        &error_json("invalid_request_error", "use GET"),
+                    )?;
+                    return Ok(());
                 }
-                send_unsupported(res, "coding-agent integration configs", "W4")?;
+                let reply = super::integrations::handle(state, req, path)?;
+                send_integration(res, reply)?;
+                return Ok(());
+            }
+            if path == "/api/tools/mcp" || path.starts_with("/api/tools/mcp/") {
+                send_unsupported(res, "MCP servers", "W5")?;
                 return Ok(());
             }
             if path == "/api/tools" || path.starts_with("/api/tools/") {
-                if path.contains("/mcp") {
-                    send_unsupported(res, "MCP servers", "W5")?;
-                } else {
-                    send_unsupported(res, "built-in tools", "W4")?;
-                }
+                res.send_str(
+                    404,
+                    "application/json",
+                    &error_json("invalid_request_error", &format!("not found: {path}")),
+                )?;
                 return Ok(());
             }
             if path == "/api/images" {
-                send_unsupported(res, "image upload for chat tools", "W4/W6")?;
+                if req.method != "POST" {
+                    res.send_str(
+                        405,
+                        "application/json",
+                        &error_json("invalid_request_error", "use POST"),
+                    )?;
+                } else {
+                    res.send_str(
+                        404,
+                        "application/json",
+                        &error_json("invalid_request_error", &format!("not found: {path}")),
+                    )?;
+                }
                 return Ok(());
             }
             if path.starts_with("/api/audio") || path.starts_with("/api/video") {

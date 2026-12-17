@@ -778,6 +778,8 @@ name = "jllm-server"
 version = "0.1.0"
 dependencies = [
  "base64 0.22.1",
+ "chrono",
+ "fancy-regex",
  "flate2",
  "indexmap",
  "jllm-base",
@@ -789,6 +791,7 @@ dependencies = [
  "jllm-tokenizer",
  "sha2",
  "tempfile",
+ "ureq",
 ]
 
 [[package]]

@@ -27,6 +27,12 @@ indexmap = "2.15.0"
 flate2 = { version = "1.1", default-features = false, features = ["zlib"] }
 # W2: the saved-cache directory name is the first 12 bytes of SHA-256 (KvStore.hash).
 sha2 = "0.10"
+# W4: built-in web tools (ureq, as in jllm-media's ImageFetcher), HTML/DDG markup parsing with Java-like regexes
+# (fancy-regex, already used by jllm-tokenizer), and current_time's civil date arithmetic (chrono, already used by
+# jllm-tokenizer).
+ureq = "3.6.0"
+fancy-regex = "0.14"
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
 
 [dev-dependencies]
 tempfile = "3"

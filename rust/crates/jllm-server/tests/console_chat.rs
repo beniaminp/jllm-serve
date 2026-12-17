@@ -146,7 +146,8 @@ fn console_chat_with_missing_registry_skips_unknown_tools_like_java() {
     let call = "<tool_call>\n{\"name\": \"weather\", \"arguments\": {\"city\": \"Paris\"}}\n</tool_call>";
     let model = script_model(tok.clone(), 8192, move |_| call.to_string());
     register_model(&server, "fake", &tok, model);
-    // no registry attached (EmptyTools): Java ToolRegistry.select skips unknown names and offers no tools
+    // empty registry (EmptyTools): Java ToolRegistry.select skips unknown names and offers no tools
+    server.server.set_tool_registry(Arc::new(jllm_server::console::EmptyTools));
     let r = server.post_json(
         "/api/chat",
         "{\"model\":\"fake\",\"messages\":[{\"role\":\"user\",\"content\":\"hi\"}],\"tools\":[\"web_search\"],\"temperature\":0,\"max_tokens\":128}",
