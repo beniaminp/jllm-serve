@@ -1,9 +1,9 @@
-# Media fixtures (A1, V1)
+# Media fixtures (A1, V1, V2, V3)
 
 Written by the Java classes (`Wav`, `Fft`, `LogMel`, `Resampler`, `AudioEncoder`, `ImageDecoder`, `Resize`, `Preprocess`,
 `ImageFetcher.check`) copied into a scratch directory and compiled with Java 21 (`ClipModel` and `Tokenizer` replaced by
 stubs holding the few fields used); the generator programs are not in the repo. Explained in
-[docs/12](../../docs/12-media-front-ends.md).
+[docs/12](../../docs/12-media-front-ends.md) (V1) and [docs/24](../../docs/24-vision.md) (V2/V3).
 
 | Path | What |
 |---|---|
@@ -16,3 +16,5 @@ stubs holding the few fields used); the generator programs are not in the repo. 
 | `vision/resize.json`, `crop.json`, `sizerule.json` | SHA-256 of Java `Resize` results (261 cases), the smart-resize sizes (126) |
 | `vision/preprocess.json`, `preprocess_qwen2vl_tiny.f32` | Java `Preprocess` for 11 model settings: tile sizes, grids, SHA-256 of the float tensors, one full tensor |
 | `vision/dataurl.json`, `fetch_check.json` | Java `dataUrlBytes` and `ImageFetcher.check` answers |
+| `vision/tiny/{tiny-vl,tiny-q3vl}.gguf`, `mmproj-tiny-{vl,q3vl}.gguf`, `*-image*.rgb`, `*.f32`, `oracles.json` | V2/V3 tiny Qwen2.5-VL and Qwen3-VL text/projector GGUFs (model weights omitted except the embedding shape; tokenizer metadata present), random pictures, Java 21 `ClipCpu` embeddings / deepstack and `VisionContext.build` prompt tokens, span hashes and M-RoPE positions |
+| `vision/vmath.json` | Java 21 `VMath` outputs (layer/RMS norm, activations, gated, add, attention full/windows, `rope2d`, GEMM with bias and stride) |
