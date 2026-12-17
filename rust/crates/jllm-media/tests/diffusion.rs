@@ -1454,7 +1454,7 @@ fn metal_ops_match_cpu() {
 #[test]
 fn metal_images_match_cpu_on_tiny_fixtures() {
     for (precision, xl, limit) in [("f32", false, 1e-5), ("f16", false, 7e-3)] {
-        let Some(mut mdev) = open_metal(precision, xl) else { return };
+        let Some(mdev) = open_metal(precision, xl) else { return };
         let g = mdev.dev.main();
         let gv = mdev.dev.vae();
         let cpu = CpuOps::with_threads(2);
@@ -1554,7 +1554,6 @@ fn metal_images_match_cpu_on_tiny_fixtures() {
         report(&format!("metal vae mean {precision} vs ref"), &gpu_post.mean, &want_mean, limit);
         report(&format!("metal vae std {precision} vs cpu"), &gpu_post.std, &cpu_post.std, limit);
         report(&format!("metal vae std {precision} vs ref"), &gpu_post.std, &want_std, limit);
-        mdev.dev.close();
     }
     // tiny-sdxl UNet (weights read in place from src/test/resources when present, as in the CPU test)
     if let Some(dir) = repo_or_fixture("tiny-sdxl/unet") {
@@ -1588,7 +1587,7 @@ fn metal_images_match_cpu_on_tiny_fixtures() {
                 .unwrap(),
         );
         for (precision, limit) in [("f32", 1e-5), ("f16", 7e-3)] {
-            let Some(mut mdev) = open_metal(precision, true) else { return };
+            let Some(mdev) = open_metal(precision, true) else { return };
             let g = mdev.dev.main();
             let mut gpu_unet = UNet::new(g, &dir).unwrap();
             assert!(gpu_unet.text_time);
@@ -1606,7 +1605,6 @@ fn metal_images_match_cpu_on_tiny_fixtures() {
             );
             report(&format!("metal sdxl unet {precision} vs cpu"), &gpu_out, &cpu_out, limit);
             report(&format!("metal sdxl unet {precision} vs ref"), &gpu_out, &want, limit);
-            mdev.dev.close();
         }
     } else {
         eprintln!("skipped Metal SDXL UNet: tiny-sdxl/unet is missing");

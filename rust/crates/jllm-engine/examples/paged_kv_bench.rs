@@ -116,7 +116,7 @@ fn memory(dir: &Path, extra: &[String], dt: KvDtype) -> Result<(), String> {
             used += prompt.len() + r.tokens.len();
         }
         let pool = engines[0]
-            .with_backend(|b| b.kv_sequence().and_then(|s| s.as_paged()).map(|s| s.pool().clone()))
+            .with_backend(|b| b.paged_pool())
             .map_err(|e| e.to_string())?;
         let paged = pool.map_or(0.0, |p| p.stats().resident_bytes as f64 / 1e6);
         let dec = l._l.weights().decoder().map_err(|e| e.to_string())?;
