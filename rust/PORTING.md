@@ -55,7 +55,7 @@ build on and what is not:
 - Everything marked ☑ passed its acceptance tests and a separate review.
 - ◐ rows were written but are not reviewed (C6a, X5) or not finished (A3). `cargo build --workspace` passes;
   their tests may fail or be ignored as described in the Notes column.
-- Not started: SV2–SV4, E3, E5, C5, C6b, C7, C8, X3, X4, X6, X8, T-, the media models after A3 (A4–A6,
+- Not started: SV2–SV4, E3, E5, C5, C6b, C7, C8, X3, X4, X6, X8, the media models after A3 (A4–A6,
   V2–V4, D1–D8), the console (W1–W7), R1, R2. See docs/30 §30.9.4 for each.
 - Large test inputs (model files, the Metal emulator library, Hugging Face tokenizers) live in the
   git-ignored `fixtures/cache/`; recreate them with `cargo run -p xtask -- fetch-models` and
