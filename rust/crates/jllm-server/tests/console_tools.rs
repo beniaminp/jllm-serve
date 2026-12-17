@@ -507,7 +507,7 @@ fn image_upload_and_image_tools() {
     assert_eq!(r2.status, 200);
     let v2 = json::parse(&String::from_utf8_lossy(&r2.body)).unwrap();
     assert_eq!(v2.str("id", ""), id, "the same picture keeps its id");
-    assert_eq!(server.server.chat_images().size(), 1);
+    assert_eq!(server.server.chat_images().lock().unwrap().size(), 1);
 
     let r = post_bytes(server.port, "/api/images", b"not a picture");
     assert_eq!(r.status, 400);
@@ -939,7 +939,7 @@ fn generate_video_tool_with_tiny_pipeline_and_disabled_switch() {
     let r = server.post_json("/api/tools/call", "{\"name\":\"generate_video\",\"arguments\":{\"prompt\":\"x\"}}");
     assert_eq!(r.status, 404);
     assert_eq!(r.json().str("error", ""), "no tool generate_video");
-    let tool = jllm_server::console::video_tool::GenerateVideoTool::new(
+    let tool = jllm_server::console::media_tools::video_tool(
         server.server.video_service().clone(),
         server.server.settings().clone(),
     );

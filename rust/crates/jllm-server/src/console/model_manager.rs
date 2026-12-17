@@ -4,14 +4,20 @@
 //! `Unsupported` naming that package.
 #![forbid(unsafe_code)]
 
+use super::audio_service::AudioService;
 use super::error::ConsoleError;
 use super::hf_link::HfLink;
+use super::image_service::ImageService;
 use super::job::{Job, JobKind, JobState, JobView, WorkerPool};
 use super::kv_store::KvStore;
 use super::loaded_model::LoadedModel;
 use super::log_buffer;
 use super::settings_service::{Scope, SettingsService};
+use super::video_service::VideoService;
 use super::web_properties::WebProperties;
+use jllm_media::diffusion::diffusers_repo;
+use jllm_media::diffusion::image_models;
+use jllm_media::diffusion::video_models;
 use indexmap::IndexMap;
 use jllm_base::json;
 use jllm_base::Value;
@@ -128,6 +134,9 @@ pub struct ModelManager {
     settings: Arc<SettingsService>,
     props: WebProperties,
     kv_store: Arc<KvStore>,
+    images: Arc<ImageService>,
+    videos: Arc<VideoService>,
+    audio: Arc<AudioService>,
     state: Arc<Mutex<State>>,
     downloads: WorkerPool,
     loads: WorkerPool,
@@ -204,10 +213,14 @@ impl ModelManager {
         props: WebProperties,
         kv_store: Arc<KvStore>,
     ) -> Arc<ModelManager> {
+        let audio = Arc::new(AudioService::new(settings.clone()));
         Arc::new(ModelManager {
             settings,
             props,
             kv_store,
+            images: Arc::new(ImageService::new()),
+            videos: Arc::new(VideoService::new()),
+            audio,
             state: Arc::new(Mutex::new(State { loaded: Vec::new(), jobs: Vec::new() })),
             downloads: WorkerPool::new(2, "jllm-download-"),
             loads: WorkerPool::new(1, "jllm-load"),
@@ -225,6 +238,18 @@ impl ModelManager {
 
     pub fn kv_store(&self) -> &Arc<KvStore> {
         &self.kv_store
+    }
+
+    pub fn images(&self) -> &Arc<ImageService> {
+        &self.images
+    }
+
+    pub fn videos(&self) -> &Arc<VideoService> {
+        &self.videos
+    }
+
+    pub fn audio(&self) -> &Arc<AudioService> {
+        &self.audio
     }
 
     /// `autoload`: loads the `jllm.web.autoload` models at startup; each call starts a load job.
@@ -290,8 +315,23 @@ impl ModelManager {
         Some(st.loaded.remove(i))
     }
 
-    /// Unloads a model: running requests on it are cancelled first.
+    /// Unloads a model: running requests on it are cancelled first. Image, video and audio models live in their
+    /// own services; the rest are the text models of `ModelManager`.
     pub fn unload(&self, id: &str) -> Result<(), ConsoleError> {
+        if self.images.has(id) {
+            return self.images.unload(id);
+        }
+        if self.videos.has(id) {
+            return self.videos.unload(id);
+        }
+        if self.audio.has(id) {
+            self.audio.unload(id).map_err(|e| match jllm_media::audio::audio_models::AudioModelError::of(&e) {
+                Some(jllm_media::audio::audio_models::AudioModelError::NoSuchModel(m)) => ConsoleError::not_found(m),
+                _ => ConsoleError::from(e),
+            })?;
+            log_buffer::err(format!("Unloaded {id}"));
+            return Ok(());
+        }
         let m = {
             let st = self.state.lock().unwrap_or_else(|e| e.into_inner());
             st.loaded.iter().find(|m| m.id() == id).cloned()
@@ -411,16 +451,26 @@ impl ModelManager {
         self.locate(&t, &mut extra)?;
         let s = self.settings.with(&extra)?;
         if self.is_video_model(&t, &s)? {
-            return Err(ConsoleError::unsupported(format!(
-                "video model {} (VideoPipeline, AnimateDiff motion adapter) — WP W6",
-                t.model
-            )));
+            let job = self.new_job(JobKind::Download, t.id.clone(), r.source.clone().unwrap_or_default());
+            let j = job.clone();
+            let tt = t.clone();
+            let ss = s.clone();
+            self.submit_job(&self.downloads, &job, move || {
+                j.set_phase("downloading");
+                download_video_model(&j, &ss, &tt)
+            });
+            return Ok(job.view());
         }
         if self.is_image_model(&t, &s)? {
-            return Err(ConsoleError::unsupported(format!(
-                "image model {} (DiffusersRepo, ImagePipeline) — WP W6",
-                t.model
-            )));
+            let job = self.new_job(JobKind::Download, t.id.clone(), r.source.clone().unwrap_or_default());
+            let j = job.clone();
+            let tt = t.clone();
+            let ss = s.clone();
+            self.submit_job(&self.downloads, &job, move || {
+                j.set_phase("downloading");
+                download_image_model(&j, &ss, &tt)
+            });
+            return Ok(job.view());
         }
         let job = self.new_job(JobKind::Download, t.id.clone(), r.source.clone().unwrap_or_default());
         let j = job.clone();
@@ -445,24 +495,18 @@ impl ModelManager {
         self.locate(&t, &mut extra)?;
         let s = self.settings.with(&extra)?;
         if self.is_video_model(&t, &s)? {
-            return Err(ConsoleError::unsupported(format!(
-                "video model {} (VideoPipeline, AnimateDiff motion adapter) — WP W6",
-                t.model
-            )));
+            return self.load_video_model(t, &s);
         }
         if self.is_image_model(&t, &s)? {
-            return Err(ConsoleError::unsupported(format!(
-                "image model {} (DiffusersRepo, ImagePipeline) — WP W6",
-                t.model
-            )));
+            return self.load_image_model(t, &s);
         }
         let slots = r.slots.unwrap_or(1);
         if !(1..=16).contains(&slots) {
             return Err(ConsoleError::bad_request("slots must be 1 to 16"));
         }
-        let job = {
-            let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
-            if st.loaded.iter().any(|m| m.id() == t.id) {
+        {
+            let st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            if st.loaded.iter().any(|m| m.id() == t.id) || self.images.has(&t.id) || self.videos.has(&t.id) {
                 return Err(ConsoleError::conflict(format!(
                     "a model named '{}' is already loaded: unload it first or choose another id",
                     t.id
@@ -474,29 +518,14 @@ impl ModelManager {
                     t.id, j.id
                 )));
             }
-            let job = Arc::new(Job::new(
-                format!("job-{}", self.job_counter.fetch_add(1, Ordering::AcqRel) + 1),
-                JobKind::Load,
-                t.id.clone(),
-                r.source.clone().unwrap_or_default(),
-            ));
-            st.jobs.push(job.clone());
-            while st.jobs.len() > 100 {
-                let pos = st.jobs.iter().position(|j| j.finished());
-                match pos {
-                    Some(i) => {
-                        st.jobs.remove(i);
-                    }
-                    None => break,
-                }
-            }
-            job
-        };
+        }
+        let job = self.new_job(JobKind::Load, t.id.clone(), r.source.clone().unwrap_or_default());
         let j = job.clone();
         let tt = t.clone();
         let ss = s.clone();
         let state = self.state.clone();
         let kv_store = self.kv_store.clone();
+        let audio = self.audio.clone();
         let idle_release = self.props.kv_idle_release_seconds.max(0) as u64;
         self.submit_job(&self.loads, &job, move || {
             let hub = ModelLoader::hub(&ss).map_err(|e| work_fail(&j, e.into()))?;
@@ -510,6 +539,18 @@ impl ModelManager {
             }
             check_cancelled(&j)?;
             j.set_phase("loading");
+            if !tt.local {
+                let dir = repo_dir(&ss, &tt.model).map_err(|e| work_fail(&j, e))?;
+                if audio.is_audio(&dir) {
+                    log_buffer::err(format!("Loading {} ({}) as an audio model", tt.id, tt.model));
+                    let a = audio
+                        .load(&ss, &hub, &tt.id, &tt.model, &dir)
+                        .map_err(|e| work_fail(&j, e.into()))?;
+                    write_marker(&ss, &tt);
+                    log_buffer::err(format!("Loaded {}: {}, {}", tt.id, a.kind.label(), a.backend));
+                    return Ok(());
+                }
+            }
             log_buffer::err(format!("Loading {} ({})", tt.id, tt.model));
             jllm_media::vision::vision_context::install_loader();
             let loaded = ModelLoader::load_slots(&ss, &hub, &tt.model, slots).map_err(|e| work_fail(&j, e.into()))?;
@@ -571,6 +612,123 @@ impl ModelManager {
         Ok(job.view())
     }
 
+    // ------------------------------------------------------------------ image and video models
+
+    fn load_video_model(&self, t: Target, s: &jllm_base::Settings) -> Result<JobView, ConsoleError> {
+        {
+            let st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            if st.loaded.iter().any(|m| m.id() == t.id) || self.images.has(&t.id) || self.videos.has(&t.id) {
+                return Err(ConsoleError::conflict(format!(
+                    "a model named '{}' is already loaded: unload it first or choose another id",
+                    t.id
+                )));
+            }
+            if let Some(j) = st.jobs.iter().find(|j| j.kind == JobKind::Load && !j.finished() && j.model == t.id) {
+                return Err(ConsoleError::conflict(format!(
+                    "'{}' is already being loaded (job {})",
+                    t.id, j.id
+                )));
+            }
+        }
+        if !s.get_bool("video.enabled").map_err(ConsoleError::from)? {
+            return Err(ConsoleError::conflict(
+                "video generation is switched off (video.enabled=false)",
+            ));
+        }
+        let job = self.new_job(JobKind::Load, t.id.clone(), t.model.clone());
+        let j = job.clone();
+        let tt = t.clone();
+        let ss = s.clone();
+        let videos = self.videos.clone();
+        self.submit_job(&self.loads, &job, move || {
+            let t0 = Instant::now();
+            j.set_phase("downloading");
+            download_video_model(&j, &ss, &tt)?;
+            check_cancelled(&j)?;
+            j.set_phase("loading");
+            let base = ss.get("video.base-model").unwrap_or("").to_string();
+            log_buffer::err(format!(
+                "Loading video model {} ({} on {})",
+                tt.id, tt.model, base
+            ));
+            let hub = ModelLoader::hub(&ss).map_err(|e| work_fail(&j, e.into()))?;
+            let p = video_models::load(&ss, &hub, &tt.model).map_err(|e| work_fail(&j, e.into()))?;
+            if j.cancel_requested() {
+                drop(p);
+                return Err(WorkError::Cancelled);
+            }
+            let desc = p.description();
+            let snapshot = snapshot_prefix(&ss, "video.");
+            videos.register(
+                &tt.id,
+                &tt.model,
+                &base,
+                p,
+                snapshot,
+                t0.elapsed().as_secs_f64(),
+            );
+            log_buffer::err(format!("Loaded video model {}: {desc}", tt.id));
+            Ok(())
+        });
+        Ok(job.view())
+    }
+
+    fn load_image_model(&self, t: Target, s: &jllm_base::Settings) -> Result<JobView, ConsoleError> {
+        {
+            let st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            if st.loaded.iter().any(|m| m.id() == t.id) || self.images.has(&t.id) {
+                return Err(ConsoleError::conflict(format!(
+                    "a model named '{}' is already loaded: unload it first or choose another id",
+                    t.id
+                )));
+            }
+            if let Some(j) = st.jobs.iter().find(|j| j.kind == JobKind::Load && !j.finished() && j.model == t.id) {
+                return Err(ConsoleError::conflict(format!(
+                    "'{}' is already being loaded (job {})",
+                    t.id, j.id
+                )));
+            }
+        }
+        let job = self.new_job(JobKind::Load, t.id.clone(), t.model.clone());
+        let j = job.clone();
+        let tt = t.clone();
+        let ss = s.clone();
+        let images = self.images.clone();
+        self.submit_job(&self.loads, &job, move || {
+            let t0 = Instant::now();
+            let dir = repo_dir(&ss, &tt.model).map_err(|e| work_fail(&j, e))?;
+            let ready = diffusers_repo::is_diffusers_dir(&dir)
+                && diffusers_repo::missing_weights(&dir)
+                    .map_err(|e| work_fail(&j, ConsoleError::from(e)))?
+                    .is_empty();
+            if !ready {
+                j.set_phase("downloading");
+                download_image_model(&j, &ss, &tt)?;
+            }
+            check_cancelled(&j)?;
+            j.set_phase("loading");
+            log_buffer::err(format!("Loading image model {} ({})", tt.id, tt.model));
+            let hub = ModelLoader::hub(&ss).map_err(|e| work_fail(&j, e.into()))?;
+            let p = image_models::load(&ss, &hub, &tt.model).map_err(|e| work_fail(&j, e.into()))?;
+            if j.cancel_requested() {
+                drop(p);
+                return Err(WorkError::Cancelled);
+            }
+            let desc = p.description();
+            let snapshot = snapshot_prefix(&ss, "image.");
+            images.register(
+                &tt.id,
+                &tt.model,
+                p,
+                snapshot,
+                t0.elapsed().as_secs_f64(),
+            );
+            log_buffer::err(format!("Loaded image model {}: {desc}", tt.id));
+            Ok(())
+        });
+        Ok(job.view())
+    }
+
     // ------------------------------------------------------------------ hub and disk
 
     pub fn inspect(&self, source: Option<&str>, revision: Option<&str>) -> Result<RepoInfo, ConsoleError> {
@@ -582,20 +740,51 @@ impl ModelManager {
         let s = self.settings.current();
         let rev = t.revision.clone().unwrap_or_else(|| "main".to_string());
         let files = ModelLoader::hub(&s)?.list_files(&t.model, &rev)?;
-        let diffusers = files.iter().any(|f| f.name == "model_index.json");
+        let diffusers = diffusers_repo::is_diffusers(&files);
+        let mut image_files: Vec<RepoFile> = Vec::new();
+        let mut adapter = false;
+        if !diffusers && looks_like_adapter(&files) {
+            let tmp = unique_temp("jllm-adapter");
+            let r = (|| -> Result<bool, ConsoleError> {
+                fs::create_dir_all(&tmp)?;
+                let hub = ModelLoader::hub(&s)?;
+                hub.ensure(&t.model, &rev, &tmp, "config.json")?;
+                Ok(video_models::is_adapter_dir(&tmp))
+            })();
+            let _ = fs::remove_dir_all(&tmp);
+            adapter = r.unwrap_or(false);
+            if adapter {
+                let half = files
+                    .iter()
+                    .any(|f| f.name == "diffusion_pytorch_model.fp16.safetensors");
+                let want = if half {
+                    "diffusion_pytorch_model.fp16.safetensors"
+                } else {
+                    "diffusion_pytorch_model.safetensors"
+                };
+                image_files = files
+                    .iter()
+                    .filter(|f| f.name == "config.json" || f.name == want)
+                    .cloned()
+                    .collect();
+            }
+        }
         if diffusers {
-            return Err(ConsoleError::unsupported(format!(
-                "image model repository inspection (DiffusersRepo) — WP W6 ({})",
-                t.model
-            )));
+            let tmp = unique_temp("jllm-index");
+            let r = (|| -> Result<Vec<RepoFile>, ConsoleError> {
+                fs::create_dir_all(&tmp)?;
+                let hub = ModelLoader::hub(&s)?;
+                hub.ensure(&t.model, &rev, &tmp, "model_index.json")?;
+                let text = fs::read_to_string(tmp.join("model_index.json"))?;
+                let index = json::parse_object(&text)?;
+                Ok(diffusers_repo::select(&files, &index).into_values().collect())
+            })();
+            let _ = fs::remove_dir_all(&tmp);
+            image_files = r.unwrap_or_default();
         }
-        if looks_like_adapter(&files) {
-            return Err(ConsoleError::unsupported(format!(
-                "video motion adapter inspection (VideoModels) — WP W6 ({})",
-                t.model
-            )));
-        }
-        let gguf = link.file.is_some() || link.quant.is_some() || hub::is_gguf_repo(&files);
+        let gguf = !diffusers
+            && !adapter
+            && (link.file.is_some() || link.quant.is_some() || hub::is_gguf_repo(&files));
         let gguf_files: Vec<RepoFileView> = files
             .iter()
             .filter(|f| hub::is_gguf_model_file(&f.name))
@@ -612,8 +801,8 @@ impl ModelManager {
             files: files.iter().map(repo_file_view).collect(),
             gguf_files,
             diffusers,
-            image_files: Vec::new(),
-            video: false,
+            image_files: image_files.iter().map(repo_file_view).collect(),
+            video: adapter,
         })
     }
 
@@ -622,6 +811,15 @@ impl ModelManager {
         let mut users: BTreeMap<String, Vec<String>> = BTreeMap::new();
         for m in self.loaded() {
             users.entry(m.source().to_string()).or_default().push(m.id().to_string());
+        }
+        for m in self.images.loaded() {
+            users.entry(m.source().to_string()).or_default().push(m.id().to_string());
+        }
+        for m in self.videos.loaded() {
+            users.entry(m.source().to_string()).or_default().push(m.id().to_string());
+        }
+        for a in self.audio.loaded() {
+            users.entry(a.source.clone()).or_default().push(a.id);
         }
         let mut out = Vec::new();
         for root in self.model_roots()? {
@@ -898,7 +1096,7 @@ impl ModelManager {
             return Ok(false);
         }
         let dir = repo_dir(s, &t.model)?;
-        if is_diffusers_dir(&dir) {
+        if diffusers_repo::is_diffusers_dir(&dir) {
             return Ok(true);
         }
         if dir.is_dir() {
@@ -910,7 +1108,7 @@ impl ModelManager {
         };
         let rev = s.get("model.revision").unwrap_or("main");
         match hub.list_files(&t.model, rev) {
-            Ok(files) => Ok(files.iter().any(|f| f.name == "model_index.json")),
+            Ok(files) => Ok(diffusers_repo::is_diffusers(&files)),
             Err(_) => Ok(false),
         }
     }
@@ -920,7 +1118,7 @@ impl ModelManager {
             return Ok(false);
         }
         let dir = repo_dir(s, &t.model)?;
-        if is_adapter_dir(&dir) {
+        if video_models::is_adapter_dir(&dir) {
             return Ok(true);
         }
         if dir.is_dir() {
@@ -938,12 +1136,109 @@ impl ModelManager {
         if !looks_like_adapter(&listing) {
             return Ok(false);
         }
-        let tmp = std::env::temp_dir().join(format!("jllm-adapter-{}", std::process::id()));
-        let _ = fs::create_dir_all(&tmp);
-        let r = hub.ensure(&t.model, rev, &tmp, "config.json").map(|_| is_adapter_dir(&tmp)).unwrap_or(false);
+        let tmp = unique_temp("jllm-adapter");
+        let r = (|| -> Result<bool, ConsoleError> {
+            fs::create_dir_all(&tmp)?;
+            hub.ensure(&t.model, rev, &tmp, "config.json")?;
+            Ok(video_models::is_adapter_dir(&tmp))
+        })();
         let _ = fs::remove_dir_all(&tmp);
-        Ok(r)
+        Ok(r.unwrap_or(false))
     }
+}
+
+fn unique_temp(prefix: &str) -> PathBuf {
+    static COUNTER: AtomicU64 = AtomicU64::new(0);
+    let n = COUNTER.fetch_add(1, Ordering::Relaxed);
+    let t = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    std::env::temp_dir().join(format!("{prefix}-{}-{t}-{n}", std::process::id()))
+}
+
+fn snapshot_prefix(s: &jllm_base::Settings, prefix: &str) -> BTreeMap<String, String> {
+    let mut out = BTreeMap::new();
+    for k in s.keys() {
+        if k.starts_with(prefix) && SettingsService::scope_of(k) == Scope::Load {
+            let v = s.get(k).unwrap_or_default();
+            if !v.is_empty() {
+                out.insert(k.to_string(), v.to_string());
+            }
+        }
+    }
+    out
+}
+
+fn download_video_model(job: &Job, s: &jllm_base::Settings, t: &Target) -> Result<(), WorkError> {
+    let hub = ModelLoader::hub(s).map_err(|e| work_fail(job, e.into()))?;
+    let dir = repo_dir(s, &t.model).map_err(|e| work_fail(job, e))?;
+    let adapter_ready = video_models::is_adapter_dir(&dir)
+        && (dir.join("diffusion_pytorch_model.fp16.safetensors").is_file()
+            || dir.join("diffusion_pytorch_model.safetensors").is_file());
+    let rev = s.get("model.revision").map_err(|e| work_fail(job, e.into()))?.to_string();
+    if !adapter_ready {
+        let listing = hub.list_files(&t.model, &rev).map_err(|e| work_fail(job, e.into()))?;
+        let mut sizes = Vec::new();
+        for f in listing.iter() {
+            if f.name == "config.json" || f.name == "diffusion_pytorch_model.fp16.safetensors" {
+                sizes.push((f.name.clone(), f.size));
+            }
+        }
+        job.expect(&dir, sizes);
+        video_models::resolve_adapter(s, &hub, &t.model).map_err(|e| work_fail(job, e.into()))?;
+    }
+    check_cancelled(job)?;
+    let base = s.get("video.base-model").map_err(|e| work_fail(job, e.into()))?.to_string();
+    let base_dir = image_models::folder(s, &base).map_err(|e| work_fail(job, e.into()))?;
+    let base_ready = diffusers_repo::is_diffusers_dir(&base_dir)
+        && diffusers_repo::missing_weights(&base_dir)
+            .map_err(|e| work_fail(job, ConsoleError::from(e)))?
+            .is_empty();
+    if !base_ready {
+        let listing = hub.list_files(&base, &rev).map_err(|e| work_fail(job, e.into()))?;
+        fs::create_dir_all(&base_dir).map_err(|e| work_fail(job, ConsoleError::from(e)))?;
+        hub.ensure(&base, &rev, &base_dir, "model_index.json")
+            .map_err(|e| work_fail(job, e.into()))?;
+        let text = fs::read_to_string(base_dir.join("model_index.json"))
+            .map_err(|e| work_fail(job, ConsoleError::from(e)))?;
+        let index = json::parse_object(&text).map_err(|e| work_fail(job, ConsoleError::from(e)))?;
+        let sizes: Vec<(String, i64)> = diffusers_repo::select(&listing, &index)
+            .iter()
+            .map(|(n, f)| (n.clone(), f.size))
+            .collect();
+        job.expect(&base_dir, sizes);
+        image_models::resolve(s, &hub, &base).map_err(|e| work_fail(job, e.into()))?;
+    }
+    write_marker(s, t);
+    Ok(())
+}
+
+fn download_image_model(job: &Job, s: &jllm_base::Settings, t: &Target) -> Result<(), WorkError> {
+    let hub = ModelLoader::hub(s).map_err(|e| work_fail(job, e.into()))?;
+    let dir = repo_dir(s, &t.model).map_err(|e| work_fail(job, e))?;
+    let ready = diffusers_repo::is_diffusers_dir(&dir)
+        && diffusers_repo::missing_weights(&dir)
+            .map_err(|e| work_fail(job, ConsoleError::from(e)))?
+            .is_empty();
+    if ready {
+        return Ok(());
+    }
+    let rev = s.get("model.revision").map_err(|e| work_fail(job, e.into()))?.to_string();
+    let listing = hub.list_files(&t.model, &rev).map_err(|e| work_fail(job, e.into()))?;
+    hub.ensure(&t.model, &rev, &dir, "model_index.json")
+        .map_err(|e| work_fail(job, e.into()))?;
+    let text = fs::read_to_string(dir.join("model_index.json"))
+        .map_err(|e| work_fail(job, ConsoleError::from(e)))?;
+    let index = json::parse_object(&text).map_err(|e| work_fail(job, ConsoleError::from(e)))?;
+    let sizes: Vec<(String, i64)> = diffusers_repo::select(&listing, &index)
+        .iter()
+        .map(|(n, f)| (n.clone(), f.size))
+        .collect();
+    job.expect(&dir, sizes);
+    diffusers_repo::download(&hub, &t.model, &rev, &dir).map_err(|e| work_fail(job, e.into()))?;
+    write_marker(s, t);
+    Ok(())
 }
 
 impl Drop for ModelManager {

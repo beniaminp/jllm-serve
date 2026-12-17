@@ -12,7 +12,7 @@ use super::decoder::AudioDecoder;
 use super::encoder;
 use super::speech::{self, SpeechHooks, SpeechModel, SpeechOptions};
 use super::transcript::{self, Segment, Transcript};
-use super::whisper_model::WhisperModel;
+use super::whisper_model::SpeechToText;
 use super::whisper_transcriber::{self, Options, TranscribeHooks};
 use crate::javamath::round_f64;
 use crate::javastr;
@@ -184,10 +184,9 @@ impl TranscribeHooks for StreamHooks<'_> {
     }
 }
 
-fn resolve_transcribe_result(model: &WhisperModel, p: &Prepared, cancelled: &dyn Fn() -> bool) -> Result<Transcript> {
-    let tr = model.transcriber()?;
+fn resolve_transcribe_result(model: &dyn SpeechToText, p: &Prepared, cancelled: &dyn Fn() -> bool) -> Result<Transcript> {
     let mut hooks = BasicHooks { cancelled: Some(cancelled) };
-    tr.transcribe(&p.audio, &p.options, &mut hooks)
+    model.transcribe(&p.audio, &p.options, &mut hooks)
 }
 
 fn transcribe_error(e: Error) -> Reply {
@@ -201,7 +200,7 @@ fn transcribe_error(e: Error) -> Reply {
 ///
 /// `field` looks up the multipart form fields by name (`None` for an absent one); `file` is the file's bytes.
 pub fn transcribe(
-    model: &WhisperModel,
+    model: &dyn SpeechToText,
     decoder: &AudioDecoder,
     file: Option<&[u8]>,
     field: &dyn Fn(&str) -> Option<String>,
@@ -234,7 +233,7 @@ pub fn transcribe(
 /// middle.
 #[allow(clippy::too_many_arguments)]
 pub fn transcribe_stream(
-    model: &WhisperModel,
+    model: &dyn SpeechToText,
     decoder: &AudioDecoder,
     file: Option<&[u8]>,
     field: &dyn Fn(&str) -> Option<String>,
@@ -247,13 +246,9 @@ pub fn transcribe_stream(
         Ok(p) => p,
         Err(r) => return Some(r),
     };
-    let tr = match model.transcriber() {
-        Ok(t) => t,
-        Err(e) => return Some(transcribe_error(e)),
-    };
     let result = {
         let mut hooks = StreamHooks { cancelled, events };
-        tr.transcribe(&p.audio, &p.options, &mut hooks)
+        model.transcribe(&p.audio, &p.options, &mut hooks)
     };
     match result {
         Ok(tr) => {

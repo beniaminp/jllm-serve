@@ -71,17 +71,7 @@ impl AudioKind {
     }
 }
 
-/// The speech-to-text pipeline seam (`WhisperModel.transcriber`).
-pub trait SpeechToText: Send + Sync {
-    fn backend(&self) -> String;
-    fn description(&self) -> String;
-    fn transcribe(
-        &self,
-        audio: &[f32],
-        o: &TranscribeOptions,
-        hooks: &mut dyn TranscribeHooks,
-    ) -> Result<Transcript>;
-}
+pub use jllm_media::audio::whisper_model::SpeechToText;
 
 /// The Whisper adapter over `jllm-media` (A2/A3).
 pub struct WhisperModel {

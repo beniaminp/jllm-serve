@@ -28,6 +28,23 @@ pub struct WhisperModel {
     multilingual: bool,
 }
 
+/// The speech-to-text pipeline seam (`WhisperModel.transcriber`), shared by the audio model registry, the server
+/// audio routes and the console tools.
+pub trait SpeechToText: Send + Sync {
+    fn backend(&self) -> String;
+    fn description(&self) -> String;
+    /// Whether the model is the multilingual Whisper (any language) rather than an English-only one.
+    fn multilingual(&self) -> bool {
+        false
+    }
+    fn transcribe(
+        &self,
+        audio: &[f32],
+        o: &crate::audio::whisper_transcriber::Options,
+        hooks: &mut dyn crate::audio::whisper_transcriber::TranscribeHooks,
+    ) -> jllm_base::Result<crate::audio::Transcript>;
+}
+
 impl WhisperModel {
     /// `WhisperModel.load(dir, backend, threads, residentMb, metalDecoder)`: `"cpu"` uses `WhisperCpu`, `"metal"`
     /// tries the A6 `WhisperMetal` through its loader and reports `the Metal backend is not available` when the
@@ -74,5 +91,32 @@ impl WhisperModel {
     /// Whether the checkpoint is multilingual (`WhisperTranscriber.multilingual`).
     pub fn multilingual(&self) -> bool {
         self.multilingual
+    }
+}
+
+impl SpeechToText for WhisperModel {
+    fn backend(&self) -> String {
+        self.backend_name().to_string()
+    }
+    fn multilingual(&self) -> bool {
+        WhisperModel::multilingual(self)
+    }
+    fn description(&self) -> String {
+        let cfg = &self.weights().cfg;
+        format!(
+            "Whisper {}-wide, {}+{} layers, {}",
+            cfg.d_model,
+            cfg.enc_layers,
+            cfg.dec_layers,
+            if self.multilingual() { "multilingual" } else { "English only" }
+        )
+    }
+    fn transcribe(
+        &self,
+        audio: &[f32],
+        o: &crate::audio::whisper_transcriber::Options,
+        hooks: &mut dyn crate::audio::whisper_transcriber::TranscribeHooks,
+    ) -> jllm_base::Result<crate::audio::Transcript> {
+        self.transcriber()?.transcribe(audio, o, hooks)
     }
 }

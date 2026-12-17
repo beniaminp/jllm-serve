@@ -16,7 +16,7 @@ use jllm_model::hub::HuggingFaceHub;
 use super::audio_settings::AudioSettings;
 use super::outetts::OuteTts;
 use super::speech::SpeechModel;
-use super::whisper_model::WhisperModel;
+use super::whisper_model::{SpeechToText, WhisperModel};
 use super::whisper_weights::is_whisper;
 
 /// `AudioModels.Kind`: what a checkpoint is.
@@ -45,7 +45,7 @@ pub struct Entry {
     /// `System.currentTimeMillis()` when the load finished.
     pub loaded_at: i64,
     pub load_seconds: f64,
-    pub stt: Option<Arc<WhisperModel>>,
+    pub stt: Option<Arc<dyn SpeechToText>>,
     pub tts: Option<Arc<dyn SpeechModel>>,
 }
 
@@ -67,14 +67,7 @@ impl fmt::Debug for Entry {
 impl Entry {
     pub fn description(&self) -> String {
         if let Some(stt) = &self.stt {
-            let cfg = &stt.weights().cfg;
-            format!(
-                "Whisper {}-wide, {}+{} layers, {}",
-                cfg.d_model,
-                cfg.enc_layers,
-                cfg.dec_layers,
-                if stt.multilingual() { "multilingual" } else { "English only" }
-            )
+            stt.description()
         } else if let Some(tts) = &self.tts {
             tts.describe()
         } else {
@@ -155,6 +148,44 @@ impl AudioModels {
         None
     }
 
+    /// Registers a speech-to-text model directly (tests and in-memory adapters).
+    pub fn add_stt(&self, id: &str, source: &str, model: Arc<dyn SpeechToText>) -> Result<()> {
+        let mut models = lock(&self.models);
+        if models.iter().any(|x| x.id == id) {
+            return Err(already_loaded(format!("a model named '{id}' is already loaded")));
+        }
+        models.push(Entry {
+            id: id.to_string(),
+            kind: Kind::SpeechToText,
+            source: source.to_string(),
+            backend: model.backend(),
+            loaded_at: now_millis(),
+            load_seconds: 0.0,
+            stt: Some(model),
+            tts: None,
+        });
+        Ok(())
+    }
+
+    /// Registers a text-to-speech model directly (tests and in-memory adapters).
+    pub fn add_tts(&self, id: &str, source: &str, backend: &str, model: Arc<dyn SpeechModel>) -> Result<()> {
+        let mut models = lock(&self.models);
+        if models.iter().any(|x| x.id == id) {
+            return Err(already_loaded(format!("a model named '{id}' is already loaded")));
+        }
+        models.push(Entry {
+            id: id.to_string(),
+            kind: Kind::TextToSpeech,
+            source: source.to_string(),
+            backend: backend.to_string(),
+            loaded_at: now_millis(),
+            load_seconds: 0.0,
+            stt: None,
+            tts: Some(model),
+        });
+        Ok(())
+    }
+
     /// Loads the checkpoint in `dir` (its kind is detected) and registers it as `id`.
     pub fn load(
         &self,
@@ -184,7 +215,7 @@ impl AudioModels {
                     backend,
                     loaded_at,
                     load_seconds,
-                    stt: Some(Arc::new(m)),
+                    stt: Some(Arc::new(m) as Arc<dyn SpeechToText>),
                     tts: None,
                 }
             }

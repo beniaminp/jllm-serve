@@ -5,17 +5,14 @@
 #![forbid(unsafe_code)]
 
 use super::audio_service::AudioService;
-use super::audio_tools::audio_tools;
 use super::builtin_tools::builtin_tools;
-use super::chat_images::ChatImageStore;
-use super::describe_image::DescribeImageTool;
 use super::image_service::ImageService;
-use super::image_tools::ImageToolSupport;
+use super::image_store::ImageStore;
+use super::media_tools;
 use super::model_manager::ModelManager;
 use super::settings_service::SettingsService;
 use super::tools::{call_with_limits, Tool, ToolInfo, ToolOutcome, ToolRegistry, ToolsConfig};
 use super::video_service::VideoService;
-use super::video_tool::GenerateVideoTool;
 use indexmap::IndexMap;
 use jllm_base::Value;
 use std::sync::Arc;
@@ -33,21 +30,21 @@ impl BuiltinToolRegistry {
         config: Arc<ToolsConfig>,
         settings: Arc<SettingsService>,
         models: Arc<ModelManager>,
-        chat_images: Arc<ChatImageStore>,
+        chat_images: Arc<std::sync::Mutex<ImageStore>>,
         images: Arc<ImageService>,
         videos: Arc<VideoService>,
         audio: Arc<AudioService>,
     ) -> BuiltinToolRegistry {
         let mut builtins = builtin_tools(config.clone());
-        builtins.push(Arc::new(DescribeImageTool::new(
+        builtins.push(media_tools::describe_image_tool(
             models,
             settings.clone(),
             chat_images,
             config.clone(),
-        )));
-        builtins.extend(audio_tools(audio));
-        builtins.extend(ImageToolSupport::all(images));
-        builtins.push(Arc::new(GenerateVideoTool::new(videos, settings.clone())));
+        ));
+        builtins.extend(media_tools::audio_tools(audio));
+        builtins.extend(media_tools::image_tools(images));
+        builtins.push(media_tools::video_tool(videos, settings.clone()));
         BuiltinToolRegistry { config, settings, builtins }
     }
 

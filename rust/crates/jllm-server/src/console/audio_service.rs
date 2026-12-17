@@ -1,129 +1,24 @@
-//! A minimal port of `web/audio/AudioService.java` and `AudioStore.java` for work package W4's `transcribe_audio` /
-//! `speak` tools: the in-memory audio models (reusing the SV4 `AudioRoutes` `AudioModels` registry and fakes), the
-//! clip store the chat tools name by id, and the decoder/audio settings built from the current console settings.
+//! Port of `web/audio/AudioService.java`: the console's audio models (A5 `AudioModels`: Whisper and OuteTTS), the
+//! clip store for chat tools, and the cached `AudioDecoder` built from the current `audio.*` settings.
 #![forbid(unsafe_code)]
 
+use super::audio_store::{AudioStore, Clip};
+use super::error::ConsoleError;
 use super::settings_service::SettingsService;
-use crate::audio_routes::{AudioKind, AudioModels};
-use jllm_base::Settings;
-use jllm_media::audio::{AudioDecoder, AudioSettings};
-use std::io::Read;
+use jllm_media::audio::audio_api::WhisperDefaults;
+use jllm_media::audio::audio_models::{Entry, Kind};
+use jllm_media::audio::audio_settings::AudioSettings;
+use jllm_media::audio::{wav, AudioDecoder, AudioModels};
+use jllm_base::{Error, Settings};
+use jllm_model::hub::HuggingFaceHub;
+use std::path::Path;
 use std::sync::{Arc, Mutex};
-use std::time::{SystemTime, UNIX_EPOCH};
 
-const MAX_BYTES: usize = 512 << 20;
-const TTL_MS: i64 = 6 * 3_600_000;
-
-fn now_ms() -> i64 {
-    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis() as i64)
-}
-
-/// A stored clip: a complete WAV file (`AudioStore.Clip`).
-#[derive(Clone, Debug)]
-pub struct AudioClip {
-    pub id: String,
-    pub wav: Vec<u8>,
-    pub sample_rate: i32,
-    pub seconds: f64,
-    pub label: String,
-    pub created: i64,
-}
-
-/// `web/audio/AudioStore.java`: least-recently-used clips in memory, with a size budget and a time-to-live.
-pub struct AudioStore {
-    clips: Vec<AudioClip>,
-    bytes: usize,
-}
-
-impl Default for AudioStore {
-    fn default() -> Self {
-        AudioStore::new()
-    }
-}
-
-impl AudioStore {
-    pub fn new() -> AudioStore {
-        AudioStore { clips: Vec::new(), bytes: 0 }
-    }
-
-    fn new_id() -> String {
-        let mut b = [0u8; 8];
-        let ok = std::fs::File::open("/dev/urandom").and_then(|mut f| f.read_exact(&mut b)).is_ok();
-        if !ok {
-            let t = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_nanos() as u64);
-            let mut s = t ^ (u64::from(std::process::id()) << 32);
-            for out in &mut b {
-                s ^= s << 13;
-                s ^= s >> 7;
-                s ^= s << 17;
-                *out = s as u8;
-            }
-        }
-        b.iter().map(|x| format!("{x:02x}")).collect()
-    }
-
-    pub fn put(&mut self, wav: &[u8], sample_rate: i32, seconds: f64, label: &str) -> AudioClip {
-        let c = AudioClip {
-            id: AudioStore::new_id(),
-            wav: wav.to_vec(),
-            sample_rate,
-            seconds,
-            label: label.to_string(),
-            created: now_ms(),
-        };
-        self.clips.push(c.clone());
-        self.bytes += wav.len();
-        self.evict();
-        c
-    }
-
-    /// The clip with this id (and mark it most recently used), or Java's `NoSuchElementException` message.
-    pub fn get(&mut self, id: &str) -> Result<AudioClip, String> {
-        let Some(pos) = self.clips.iter().position(|c| c.id == id) else {
-            return Err(format!("no audio clip {id} (clips are kept for a few hours)"));
-        };
-        let c = self.clips.remove(pos);
-        self.clips.push(c.clone());
-        Ok(c)
-    }
-
-    pub fn remove(&mut self, id: &str) -> bool {
-        if let Some(pos) = self.clips.iter().position(|c| c.id == id) {
-            let c = self.clips.remove(pos);
-            self.bytes = self.bytes.saturating_sub(c.wav.len());
-            true
-        } else {
-            false
-        }
-    }
-
-    pub fn size(&self) -> usize {
-        self.clips.len()
-    }
-
-    fn evict(&mut self) {
-        let now = now_ms();
-        let mut i = 0usize;
-        while i < self.clips.len() {
-            let c = &self.clips[i];
-            if now - c.created > TTL_MS || (self.bytes > MAX_BYTES && self.clips.len() > 1) {
-                let len = self.clips[i].wav.len();
-                self.clips.remove(i);
-                self.bytes = self.bytes.saturating_sub(len);
-            } else if self.bytes <= MAX_BYTES {
-                break;
-            } else {
-                i += 1;
-            }
-        }
-    }
-}
-
-/// The console's audio models, clip store and settings (`AudioService`).
 pub struct AudioService {
     models: AudioModels,
     store: Mutex<AudioStore>,
     settings: Arc<SettingsService>,
+    decoder: Mutex<Option<(String, AudioDecoder)>>,
 }
 
 impl AudioService {
@@ -132,6 +27,7 @@ impl AudioService {
             models: AudioModels::new(),
             store: Mutex::new(AudioStore::new()),
             settings,
+            decoder: Mutex::new(None),
         }
     }
 
@@ -143,34 +39,76 @@ impl AudioService {
         &self.store
     }
 
-    /// The typed `audio.*` settings of the current console settings (`AudioService.audioSettings`).
-    pub fn audio_settings(&self) -> Result<AudioSettings, String> {
-        AudioSettings::of(&self.settings.current()).map_err(|e| e.to_string())
+    /// Whether `dir` holds an audio checkpoint (checked after a download, before the text-model loader runs).
+    pub fn is_audio(&self, dir: &Path) -> bool {
+        AudioModels::looks_like_audio(dir)
     }
 
-    /// Decoder for uploads with the current `audio.ffmpeg` and `audio.max-seconds` (`AudioService.decoder`).
-    pub fn decoder(&self) -> Result<AudioDecoder, String> {
+    /// Loads the audio checkpoint in `dir` as `id`.
+    pub fn load(
+        &self,
+        s: &Settings,
+        hub: &HuggingFaceHub,
+        id: &str,
+        source: &str,
+        dir: &Path,
+    ) -> Result<Entry, Error> {
+        self.models.load(s, hub, id, source, dir)
+    }
+
+    pub fn has(&self, id: &str) -> bool {
+        self.models.has(id)
+    }
+
+    pub fn unload(&self, id: &str) -> Result<(), Error> {
+        self.models.unload(id)
+    }
+
+    pub fn loaded(&self) -> Vec<Entry> {
+        self.models.list()
+    }
+
+    pub fn audio_settings(&self) -> Result<AudioSettings, ConsoleError> {
+        AudioSettings::of(&self.settings.current()).map_err(ConsoleError::from)
+    }
+
+    /// Decoder for uploads with the current `audio.ffmpeg` and `audio.max-seconds`, cached by both values.
+    pub fn decoder(&self) -> Result<AudioDecoder, ConsoleError> {
         let a = self.audio_settings()?;
-        Ok(AudioDecoder::new(&a.ffmpeg, a.max_seconds))
-    }
-
-    /// `AudioService.current()` isn't null in the console; the resolver keeps its Java message for callers that hold no
-    /// service. The speech tool's dynamic voices note.
-    pub fn voices_note(&self) -> String {
-        for e in self.models.list() {
-            if let Some(voices) = e.voices {
-                return format!(" Voices: {} (omit voice for the default).", voices.join(", "));
-            }
+        let key = format!("{}|{}", a.ffmpeg, a.max_seconds);
+        let mut cache = self.decoder.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some((k, d)) = cache.as_ref()
+            && *k == key
+        {
+            return Ok(d.clone());
         }
-        String::new()
+        let d = AudioDecoder::new(&a.ffmpeg, a.max_seconds);
+        *cache = Some((key, d.clone()));
+        Ok(d)
     }
 
-    pub fn resolve(&self, kind: AudioKind, id: Option<&str>) -> Result<crate::audio_routes::ResolvedEntry, String> {
-        self.models.resolve(kind, id)
+    pub fn store_wav(&self, bytes: &[u8], label: &str) -> Result<Clip, String> {
+        let a = wav::read(bytes).map_err(|e| e.to_string())?;
+        let mut store = self.store.lock().unwrap_or_else(|e| e.into_inner());
+        Ok(store.put(bytes, a.sample_rate, a.seconds(), label))
     }
 
-    /// Convenience for W6/tests: the effective settings snapshot helper.
-    pub fn settings_snapshot(&self) -> Settings {
-        self.settings.current()
+    pub fn whisper_defaults(&self) -> Result<WhisperDefaults, ConsoleError> {
+        Ok(WhisperDefaults::of(&self.audio_settings()?))
     }
+
+    pub fn close(&self) {
+        self.models.close();
+    }
+}
+
+impl Drop for AudioService {
+    fn drop(&mut self) {
+        self.models.close();
+    }
+}
+
+/// Kind label used in error messages and `/api/audio/models`.
+pub fn kind_label(kind: Kind) -> &'static str {
+    kind.label()
 }

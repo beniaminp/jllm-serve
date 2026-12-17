@@ -79,8 +79,7 @@ pub fn transcribe(
         Options::default().with_language(lang).with_translate(translate).with_words(words),
     );
     let t0 = Instant::now();
-    let tr = stt.transcriber()?;
-    let t = tr.transcribe(&pcm, &o, &mut NoHooks)?;
+    let t = stt.transcribe(&pcm, &o, &mut NoHooks)?;
     let sec = t0.elapsed().as_secs_f64();
     print!("{}", t.render(format)?);
     eprintln!(

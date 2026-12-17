@@ -20,7 +20,7 @@ use jllm_base::javafmt;
 use jllm_base::{Error as BaseError, Value, json};
 use std::io;
 
-fn percent_decode(s: &str, plus_space: bool) -> String {
+pub(crate) fn percent_decode(s: &str, plus_space: bool) -> String {
     let bytes = s.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());
     let mut i = 0;
@@ -47,7 +47,7 @@ fn percent_decode(s: &str, plus_space: bool) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
-fn query_pairs(req: &Request) -> Vec<(String, String)> {
+pub(crate) fn query_pairs(req: &Request) -> Vec<(String, String)> {
     let Some(q) = &req.query else { return Vec::new() };
     q.split('&')
         .filter(|p| !p.is_empty())
@@ -58,7 +58,7 @@ fn query_pairs(req: &Request) -> Vec<(String, String)> {
         .collect()
 }
 
-fn query_get(req: &Request, name: &str) -> Option<String> {
+pub(crate) fn query_get(req: &Request, name: &str) -> Option<String> {
     query_pairs(req).into_iter().find(|(k, _)| k == name).map(|(_, v)| v)
 }
 
@@ -307,11 +307,19 @@ fn model_object_value(m: &LoadedModel) -> Value {
 
 fn status_value(state: &ConsoleState) -> Value {
     let loaded = state.models.loaded();
+    let images = state.models.images().loaded();
+    let videos = state.models.videos().loaded();
     let mut weight_bytes = 0i64;
     let mut thermal = -1i32;
     for m in &loaded {
         weight_bytes += m.view().weight_bytes as i64;
         thermal = thermal.max(m.engine().model().thermal_state());
+    }
+    for m in &images {
+        weight_bytes += m.view().weight_bytes as i64;
+    }
+    for m in &videos {
+        weight_bytes += m.view().weight_bytes as i64;
     }
     let running = state.models.jobs().iter().filter(|j| j.state == JobState::Running).count() as i64;
     let heap_max = jllm_engine::context_budget::ContextBudget::heap_free();
@@ -323,7 +331,7 @@ fn status_value(state: &ConsoleState) -> Value {
         ("heapUsed", Value::Long(0)),
         ("heapMax", Value::Long(heap_max)),
         ("weightBytes", Value::Long(weight_bytes)),
-        ("loadedModels", Value::Long(loaded.len() as i64)),
+        ("loadedModels", Value::Long((loaded.len() + images.len() + videos.len()) as i64)),
         ("runningJobs", Value::Long(running)),
         ("apiKeyRequired", Value::Bool(state.props.api_key_required())),
         ("settingsFile", Value::Str(state.settings.file().display().to_string())),
@@ -351,6 +359,20 @@ pub fn handle(state: &ConsoleState, req: &Request, res: &mut Response) -> Result
         return handle_options(req, res);
     }
     let path = req.path.as_str();
+    // W6: image, video and audio controllers (both the OpenAI media routes and the console's /api/audio and
+    // /api/images endpoints).
+    if super::image_controller::handle(state, req, res)? {
+        return Ok(());
+    }
+    if super::video_controller::handle(state, req, res)? {
+        return Ok(());
+    }
+    if super::audio_controller::handle(state, req, res)? {
+        return Ok(());
+    }
+    if super::images_controller::handle(state, req, res)? {
+        return Ok(());
+    }
     // W3: the chat loop and the console's OpenAI completion endpoints stream to the response themselves.
     if path == "/api/chat" {
         if req.method != "POST" {
@@ -401,7 +423,42 @@ fn handle_v1(state: &ConsoleState, req: &Request, res: &mut Response, path: &str
             res.send_str(405, "application/json", &error_json("invalid_request_error", "use GET"))?;
             return Ok(());
         }
-        let data: Vec<Value> = state.models.loaded().iter().map(|m| model_object_value(m)).collect();
+        let mut data: Vec<Value> = state.models.loaded().iter().map(|m| model_object_value(m)).collect();
+        for m in state.models.images().loaded() {
+            let v = m.view();
+            let defaults = Value::obj([
+                ("steps", Value::Long(i64::from(v.defaults.steps))),
+                ("guidance", Value::Double(v.defaults.guidance)),
+                ("size", Value::Long(v.defaults.size as i64)),
+                ("scheduler", Value::Str(v.defaults.scheduler)),
+                ("distilled", Value::Bool(v.defaults.distilled)),
+            ]);
+            data.push(Value::obj([
+                ("id", Value::Str(v.id)),
+                ("object", Value::Str("model".into())),
+                ("created", Value::Long(v.loaded_at / 1000)),
+                ("owned_by", Value::Str("jllm-serve".into())),
+                ("kind", Value::Str("image".into())),
+                ("backend", Value::Str(v.backend)),
+                ("defaults", defaults),
+                ("size_multiple", Value::Long(i64::from(v.size_multiple))),
+                ("inpainting_unet", Value::Bool(v.inpaint_unet)),
+            ]));
+        }
+        for m in state.models.videos().loaded() {
+            let v = m.view();
+            data.push(Value::obj([
+                ("id", Value::Str(v.id)),
+                ("object", Value::Str("model".into())),
+                ("created", Value::Long(v.loaded_at / 1000)),
+                ("owned_by", Value::Str("jllm-serve".into())),
+                ("kind", Value::Str("video".into())),
+                ("backend", Value::Str(v.backend)),
+                ("defaults", v.defaults),
+                ("size_multiple", Value::Long(i64::from(v.size_multiple))),
+            ]));
+        }
+        data.extend(jllm_media::audio::audio_api::model_objects(state.models.audio().models()));
         let body = Value::obj([("object", Value::Str("list".into())), ("data", Value::Array(data))]);
         send_json(res, 200, &body)?;
         return Ok(());
@@ -425,11 +482,6 @@ fn handle_v1(state: &ConsoleState, req: &Request, res: &mut Response, path: &str
         }
         return Ok(());
     }
-    if path.starts_with("/v1/audio/") || path.starts_with("/v1/images/") || path.starts_with("/v1/videos/") {
-        let msg = format!("Unsupported(media controller for {path} — WP W6)");
-        send_openai_error(res, 501, &msg, "invalid_request_error", None)?;
-        return Ok(());
-    }
     send_openai_error(res, 404, &format!("not found: {path}"), "invalid_request_error", None)?;
     Ok(())
 }
@@ -440,7 +492,13 @@ fn handle_api(state: &ConsoleState, req: &Request, res: &mut Response, path: &st
             send_json(res, 200, &status_value(state))?;
         }
         ("GET", "/api/models/loaded") => {
-            let list: Vec<Value> = state.models.loaded().iter().map(|m| m.view_value()).collect();
+            let mut list: Vec<Value> = state.models.loaded().iter().map(|m| m.view_value()).collect();
+            for m in state.models.images().loaded() {
+                list.push(m.view().to_value());
+            }
+            for m in state.models.videos().loaded() {
+                list.push(m.view().to_value());
+            }
             send_json(res, 200, &Value::Array(list))?;
         }
         ("DELETE", "/api/models/loaded") => {
@@ -586,7 +644,7 @@ fn handle_api(state: &ConsoleState, req: &Request, res: &mut Response, path: &st
                 return Ok(());
             }
             let max_pixels = s.get_long("vision.max-image-pixels").map_err(ConsoleError::from)?;
-            match state.chat_images.put(&req.body, max_pixels) {
+            match state.chat_images.lock().unwrap_or_else(|e| e.into_inner()).put(&req.body, max_pixels) {
                 Ok(id) => {
                     let body = Value::obj([
                         ("id", Value::Str(id)),
@@ -660,26 +718,6 @@ fn handle_api(state: &ConsoleState, req: &Request, res: &mut Response, path: &st
                     "application/json",
                     &error_json("invalid_request_error", &format!("not found: {path}")),
                 )?;
-                return Ok(());
-            }
-            if path == "/api/images" {
-                if req.method != "POST" {
-                    res.send_str(
-                        405,
-                        "application/json",
-                        &error_json("invalid_request_error", "use POST"),
-                    )?;
-                } else {
-                    res.send_str(
-                        404,
-                        "application/json",
-                        &error_json("invalid_request_error", &format!("not found: {path}")),
-                    )?;
-                }
-                return Ok(());
-            }
-            if path.starts_with("/api/audio") || path.starts_with("/api/video") {
-                send_unsupported(res, "media controllers", "W6")?;
                 return Ok(());
             }
             res.send_str(
