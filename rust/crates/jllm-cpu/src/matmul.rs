@@ -73,6 +73,20 @@ fn with_scratch<R>(len: usize, f: impl FnOnce(&mut Vec<f32>) -> R) -> R {
     })
 }
 
+/// `backend.cpu.batch-int8-rows` process-wide (Java `CpuMatmul.fewRows`): new matmuls start from it.
+static GLOBAL_FEW_ROWS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(3);
+
+/// Applies `backend.cpu.batch-int8-rows` (0..=64) process-wide (Java `CpuMatmul.configureFewRows`).
+pub fn configure_few_rows(rows: usize) {
+    assert!(rows <= 64, "backend.cpu.batch-int8-rows must be 0..64, got {rows}");
+    GLOBAL_FEW_ROWS.store(rows, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// The current process-wide `backend.cpu.batch-int8-rows`.
+pub fn global_few_rows() -> usize {
+    GLOBAL_FEW_ROWS.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 pub struct CpuMatmul {
     pool: Arc<ThreadPool>,
     int8: bool,
@@ -95,7 +109,7 @@ impl CpuMatmul {
             pool,
             int8,
             deterministic,
-            few_rows: BATCH_DEFAULT,
+            few_rows: global_few_rows(),
             level,
             act: Activation::new(),
             acts: Vec::new(),
@@ -120,6 +134,44 @@ impl CpuMatmul {
     /// Whether the single-token matmul of `wt` runs in the int8 kernels.
     pub fn use_int8(&self, wt: &QTensor) -> bool {
         self.int8 && int8::supports(wt)
+    }
+
+    /// Whether int8 activations are enabled (`backend.cpu.int8-activations`).
+    pub fn int8(&self) -> bool {
+        self.int8
+    }
+
+    /// Dots of rows `[r0, r1)` of `wt` against one activation row, with the single-token kernel of the weight type
+    /// (int8 when `use_int8`, else the float row dot). Used by the MoE experts for a subset of an expert's rows.
+    pub fn dot_range(&mut self, wt: &QTensor, r0: usize, r1: usize, inp: &[f32], out: &mut [f32], acc: bool) {
+        let cols = wt.cols();
+        assert!(r1 <= wt.rows() && out.len() >= r1 - r0 && inp.len() >= cols);
+        if self.use_int8(wt) {
+            self.act.quantize_at(self.level, &inp[..cols]);
+            int8::dot_rows(self.level, wt, r0, r1, &self.act, 0, out, acc);
+            return;
+        }
+        with_scratch(cols, |tmp| {
+            for r in r0..r1 {
+                let v = gguf_float::dot_row(wt, r, &inp[..cols], tmp);
+                let o = &mut out[r - r0];
+                *o = if acc { *o + v } else { v };
+            }
+        });
+    }
+
+    /// Like [`CpuMatmul::dot_range`] but always the float row dot (the MoE prefill path of Java's `expertMatmul`, which
+    /// dequantizes weight rows to floats regardless of the int8 activation setting).
+    pub fn dot_range_float(&mut self, wt: &QTensor, r0: usize, r1: usize, inp: &[f32], out: &mut [f32], acc: bool) {
+        let cols = wt.cols();
+        assert!(r1 <= wt.rows() && out.len() >= r1 - r0 && inp.len() >= cols);
+        with_scratch(cols, |tmp| {
+            for r in r0..r1 {
+                let v = gguf_float::dot_row(wt, r, &inp[..cols], tmp);
+                let o = &mut out[r - r0];
+                *o = if acc { *o + v } else { v };
+            }
+        });
     }
 
     /// What computes the int8 dot products, for the backends' names.

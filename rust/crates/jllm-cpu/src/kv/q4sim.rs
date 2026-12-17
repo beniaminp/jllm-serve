@@ -77,6 +77,7 @@ impl Q4SimConfig {
     }
 }
 
+#[derive(Clone)]
 pub(crate) struct Q4Sim {
     g: Geom,
     cfg: Q4SimConfig,
@@ -284,6 +285,10 @@ impl Flat for Q4Sim {
 
     fn as_any(&self) -> &dyn Any {
         self
+    }
+
+    fn clone_box(&self) -> Box<dyn Flat> {
+        Box::new(self.clone())
     }
 
     fn write_row(&self, layer: usize, values: bool, s: usize, out: &mut Vec<u8>) {

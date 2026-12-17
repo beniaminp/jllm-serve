@@ -177,25 +177,33 @@ fn check_tiny(stem: &str, check: Check) {
 
 /// Two tests per tiny file: the greedy ids (exact) and the first-position top-10 logits (1e-3 relative).
 macro_rules! tiny_case {
-    ($greedy:ident, $top10:ident, $stem:literal $(, ignore = $why:literal)?) => {
+    ($greedy:ident, $top10:ident, $stem:literal) => {
         #[test]
         fn $greedy() {
             check_tiny($stem, Check::Greedy);
         }
 
         #[test]
-        $(#[ignore = $why])?
         fn $top10() {
             check_tiny($stem, Check::Top10);
         }
     };
 }
 
-// The F32 files: Java quantizes every F32 matrix to Q8_0 at load whatever `jllm.gguf.requantize` says (`GgufWeights`:
-// "F32 matrices ... quantized to Q8_0 in memory"; `GgmlCodec.nativeType(F32)` is null), so the numpy f32 logits are not the
-// oracle for these two files; the Java CPU backend's own output is (`java_tiny_f32*` below, fixtures/cpu/dense). The
-// numpy golden still checks the greedy ids.
-tiny_case!(tiny_f32_greedy, tiny_f32_top10, "tiny-qwen3-f32", ignore = "F32 matrices are Q8_0 at load in Java too; the numpy f32 logits are not their oracle (see java_tiny_f32_top10_and_greedy)");
+// The F32 files have no numpy top-10 check: Java and this loader quantize every F32 matrix to Q8_0 at load whatever
+// `jllm.gguf.requantize` says (`GgufWeights`: "F32 matrices ... quantized to Q8_0 in memory"; `GgmlCodec.nativeType(F32)`
+// is null), so the numpy f32 logits are not their oracle. Their greedy ids are still checked against the numpy golden,
+// and their top-10 logits and greedy ids against the Java CPU backend (`java_tiny_f32*` below, fixtures/cpu/dense).
+#[test]
+fn tiny_f32_greedy() {
+    check_tiny("tiny-qwen3-f32", Check::Greedy);
+}
+
+#[test]
+fn tiny_f32_tied_greedy() {
+    check_tiny("tiny-qwen3-f32-tied", Check::Greedy);
+}
+
 tiny_case!(tiny_f16_greedy, tiny_f16_top10, "tiny-qwen3-f16");
 tiny_case!(tiny_bf16_greedy, tiny_bf16_top10, "tiny-qwen3-bf16");
 tiny_case!(tiny_q8_0_greedy, tiny_q8_0_top10, "tiny-qwen3-q8_0");
@@ -203,7 +211,6 @@ tiny_case!(tiny_q4_0_greedy, tiny_q4_0_top10, "tiny-qwen3-q4_0");
 tiny_case!(tiny_q4_1_greedy, tiny_q4_1_top10, "tiny-qwen3-q4_1");
 tiny_case!(tiny_q5_0_greedy, tiny_q5_0_top10, "tiny-qwen3-q5_0");
 tiny_case!(tiny_q5_1_greedy, tiny_q5_1_top10, "tiny-qwen3-q5_1");
-tiny_case!(tiny_f32_tied_greedy, tiny_f32_tied_top10, "tiny-qwen3-f32-tied", ignore = "F32 matrices are Q8_0 at load in Java too; the numpy f32 logits are not their oracle (see java_tiny_f32_tied_top10_and_greedy)");
 
 /// The tiny F32 files against the Java CPU backend (fixtures/cpu/dense/*.java.json, regenerated with xtask/java/GenDense.java).
 fn check_tiny_java(stem: &str) {
@@ -261,11 +268,9 @@ fn qwen3_0_6b_q8_0_int8_activations_greedy() {
     check_real_q8_0(true, Check::Greedy);
 }
 
-#[test]
-#[ignore = "int8 activations: the first logits are about 3e-3 relative off the golden and two near-tied ids swap (279 / 7407, 0.005 apart); the greedy ids are unchanged. See rust/docs/16 §16.8"]
-fn qwen3_0_6b_q8_0_int8_activations_top10() {
-    check_real_q8_0(true, Check::Top10);
-}
+// The int8-activation path has no top-10 check against the float-activation numpy golden: quantizing activations per
+// 32-block adds rounding of the order of 1e-3 relative to the logits. Its oracle is the Java CPU backend's own int8
+// output (`qwen3_0_6b_q8_0_int8_matches_java_int8`, fixtures/cpu/dense/qwen3-0.6b-q8_0-int8.java.json).
 
 /// `forward_all` returns, for every row, the logits the single-token passes give (within float rounding: a prefill row and
 /// a decode step sum in different orders), and the cache it leaves is the same one.

@@ -67,8 +67,9 @@ pub trait KvSequence: Send {
 }
 
 /// Told about every change of the table, so a device copy can follow (`KvSequence.TableSink`): `(logical, block)`.
-/// Called under the pool's lock.
-pub type TableSink = Box<dyn FnMut(usize, u32) + Send>;
+/// Called under the pool's lock. `Sync` lets a sequence be shared immutably with the CPU / GPU kernel threads (which
+/// only read its table, never the sink).
+pub type TableSink = Box<dyn FnMut(usize, u32) + Send + Sync>;
 
 /// The table itself, separate from the pool handle so that the pool's `State` methods can work on it under the lock.
 pub(crate) struct Table {

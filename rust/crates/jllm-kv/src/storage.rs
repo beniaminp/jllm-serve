@@ -16,9 +16,15 @@
 #![forbid(unsafe_code)]
 
 use crate::codec::{Format, KvBlockCodec};
+use std::any::Any;
 
 /// Where the keys and values of a pool's blocks live.
 pub trait KvStorage: Send + Sync {
+    /// A backend's own storage type (the CPU backend downcasts a pool's storage to `CpuKvStorage`), or `None`.
+    fn as_any(&self) -> Option<&dyn Any> {
+        None
+    }
+
     /// Positions per block.
     fn block_tokens(&self) -> usize;
 

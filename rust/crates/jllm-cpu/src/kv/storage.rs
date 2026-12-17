@@ -51,14 +51,14 @@ const fn round64(x: usize) -> usize {
 /// A block's bytes, with bounds-checked typed access. The caller holds the block under the pool's protocol (private to the
 /// writer, or published-immutable for readers).
 #[derive(Clone, Copy)]
-struct Blk {
+pub(crate) struct Blk {
     p: *mut u8,
     len: usize,
 }
 
 impl Blk {
     #[inline(always)]
-    fn rd<T: Copy>(&self, off: usize) -> T {
+    pub(crate) fn rd<T: Copy>(&self, off: usize) -> T {
         assert!(off + size_of::<T>() <= self.len);
         // SAFETY: in range (asserted); offsets of the layout are aligned for their type (every region starts on 64 bytes and
         // elements are indexed by their size); the memory is initialized (zero-filled slabs).
@@ -67,7 +67,7 @@ impl Blk {
 
     /// `n` consecutive `T`s at byte offset `off`, as a slice.
     #[inline(always)]
-    fn slice<T: Copy>(&self, off: usize, n: usize) -> &[T] {
+    pub(crate) fn slice<T: Copy>(&self, off: usize, n: usize) -> &[T] {
         assert!(off + n * size_of::<T>() <= self.len && off.is_multiple_of(align_of::<T>()));
         // SAFETY: in range and aligned (asserted); initialized memory; nobody writes it while the reader holds the block
         // (the pool's protocol), and the slice is used inside one call.
@@ -75,7 +75,7 @@ impl Blk {
     }
 
     #[inline(always)]
-    fn wr<T: Copy>(&self, off: usize, v: T) {
+    pub(crate) fn wr<T: Copy>(&self, off: usize, v: T) {
         assert!(off + size_of::<T>() <= self.len);
         // SAFETY: as `rd`; exclusive by the pool's protocol (this block is private to the writer).
         unsafe { (self.p.add(off) as *mut T).write(v) }
@@ -239,7 +239,7 @@ impl CpuKvStorage {
         unsafe { s.ptr().add((block & self.slab_mask) as usize * self.block_bytes) }
     }
 
-    fn blk(&self, block: u32) -> Blk {
+    pub(crate) fn blk(&self, block: u32) -> Blk {
         Blk { p: self.block_ptr(block), len: self.block_bytes }
     }
 
@@ -488,6 +488,37 @@ impl CpuKvStorage {
     pub fn view(&self, blocks: usize) -> LinearView<'_> {
         LinearView::new(self, blocks)
     }
+
+    /// Appends one stored row (K or V) of block `block`, position `t` inside it, in the canonical saved-cache layout
+    /// (the same bytes as `KvCache.write`). Used by the paged cache's save.
+    pub(crate) fn put_row_bytes(&self, layer: usize, block: u32, t: usize, values: bool, out: &mut Vec<u8>) {
+        let blk = self.blk(block);
+        let rb = self.dtype.row_bytes(self.kv_dim, self.kv_heads);
+        let mut tmp = vec![0u8; rb];
+        let at = {
+            let mut o = Out { buf: &mut tmp, at: 0 };
+            self.put_row(layer, blk, t, values, &mut o);
+            o.at
+        };
+        out.extend_from_slice(&tmp[..at]);
+    }
+
+    /// Reads one row in the layout of [`CpuKvStorage::put_row_bytes`].
+    pub(crate) fn set_row_bytes(&self, layer: usize, block: u32, t: usize, values: bool, src: &[u8]) {
+        let blk = self.blk(block);
+        let mut inp = In { buf: src, at: 0 };
+        self.get_row(layer, blk, t, values, &mut inp);
+    }
+
+    /// The packed summary words of kv head `g` of `layer` in `block`: all minima, then all maxima
+    /// (two channels per `u32`: channel `2p` in the low half, `2p + 1` in the high half).
+    pub fn summary_words(&self, layer: usize, block: u32, g: usize) -> (Vec<u32>, Vec<u32>) {
+        let blk = self.blk(block);
+        let sb = self.sum_base(layer) + g * 2 * self.pairs * 4;
+        let lo = (0..self.pairs).map(|p| blk.rd::<u32>(sb + p * 4)).collect();
+        let hi = (0..self.pairs).map(|p| blk.rd::<u32>(sb + (self.pairs + p) * 4)).collect();
+        (lo, hi)
+    }
 }
 
 fn max_abs(x: &[f32]) -> f32 {
@@ -504,6 +535,10 @@ fn with_half(word: u32, h: usize, bits: u16) -> u32 {
 }
 
 impl KvStorage for CpuKvStorage {
+    fn as_any(&self) -> Option<&dyn std::any::Any> {
+        Some(self)
+    }
+
     fn block_tokens(&self) -> usize {
         self.b
     }

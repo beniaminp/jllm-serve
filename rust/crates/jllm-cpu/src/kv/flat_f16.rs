@@ -15,6 +15,7 @@ use jllm_formats::halves::{f16_to_f32, f32_to_f16};
 use jllm_base::Result;
 use jllm_kv::KvDtype;
 
+#[derive(Clone)]
 pub(crate) struct F16 {
     g: Geom,
     key: Vec<Vec<u16>>,
@@ -114,6 +115,10 @@ impl Flat for F16 {
 
     fn as_any(&self) -> &dyn Any {
         self
+    }
+
+    fn clone_box(&self) -> Box<dyn Flat> {
+        Box::new(self.clone())
     }
 
     fn write_row(&self, layer: usize, values: bool, s: usize, out: &mut Vec<u8>) {
