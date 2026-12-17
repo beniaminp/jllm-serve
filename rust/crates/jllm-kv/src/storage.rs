@@ -55,11 +55,6 @@ pub trait KvStorage: Send + Sync {
     /// Reads what [`KvStorage::save`] wrote back into the block.
     fn load(&self, block: u32, src: &[u8]);
 
-    /// The concrete storage, for a backend that needs its buffers (`MetalKvStorage`).
-    fn as_any(&self) -> Option<&dyn std::any::Any> {
-        None
-    }
-
     /// Releases the memory (idempotent). The default does nothing: dropping the storage frees it.
     fn close(&self) {}
 }

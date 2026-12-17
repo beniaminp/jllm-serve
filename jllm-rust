@@ -1,0 +1,27 @@
+#!/bin/sh
+# Launcher for the Rust `jllm` binary (work package R2): ./jllm-rust <command> [options]   (see ./jllm-rust --help)
+#
+# The Rust binary takes the same ten commands, flags, help text and exit codes as the Java `./jllm` launcher
+# (rust/docs/31-cli.md), but there is no JVM: it is one native executable.
+# Environment:
+#   JLLM_BIN            binary to run (default: <repo>/rust/target/release/jllm)
+#   JLLM_NO_BUILD       do not build the binary when it is missing (just fail with the build command)
+#   CARGO               cargo used for the optional build when JLLM_BIN/target/release/jllm is missing (default: cargo)
+#   JLLM_XMX            read by the Rust context planner as the flat-cache budget (no JVM heap; default 4g)
+#   JLLM_DIRECT_MEMORY  read by the Rust context planner as the paged-cache budget (no JVM direct-memory option)
+#   JLLM_CONFIG         external properties file, as with ./jllm (--config beats it; ./jllm.properties is probed last)
+# JAVA_OPTS and JLLM_CPU_NATIVE are JVM-launcher switches and have no effect here; Rust's JLLM_* environment
+# variables take the place of Java's -Djllm.* properties (rust/docs/38-release.md has the mapping).
+# Arguments, including -h/--help, are passed through unchanged, so the exit status and streams are the binary's own.
+set -eu
+DIR="$(cd "$(dirname "$0")" && pwd)"
+BIN="${JLLM_BIN:-$DIR/rust/target/release/jllm}"
+if [ ! -x "$BIN" ]; then
+  if [ -n "${JLLM_NO_BUILD:-}" ]; then
+    echo "jllm-rust: $BIN is not built and JLLM_NO_BUILD is set; run: (cd $DIR/rust && cargo build --release -p jllm-cli)" >&2
+    exit 1
+  fi
+  echo "jllm-rust: $BIN is missing; building it (cargo build --release -p jllm-cli)..." >&2
+  (cd "$DIR/rust" && "${CARGO:-cargo}" build --release --locked -p jllm-cli) >&2
+fi
+exec "$BIN" "$@"
