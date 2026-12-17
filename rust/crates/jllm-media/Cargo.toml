@@ -19,6 +19,8 @@ jllm-model.workspace = true
 jllm-engine.workspace = true
 # A3: zlib's deflate for the compression ratio of a segment (Java's Deflater): zlib-rs is zlib's output, bit for bit
 flate2 = { version = "1.1", default-features = false, features = ["zlib-rs"] }
+# D2: NFC of the CLIP tokenizer (java.text.Normalizer.Form.NFC), already a dependency of jllm-tokenizer
+unicode-normalization = "0.1"
 
 # A1: FFT for LogMel (and WavTokenizer later) from the libraries of docs/30 section 30.5
 rustfft = "6.4"

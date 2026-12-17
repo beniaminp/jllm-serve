@@ -8,10 +8,13 @@
 //!   `WhisperWeights`, `WhisperNet`, `WhisperCpu`; `WhisperTranscriber`, `WordAligner`, `Transcript`, `Languages`.
 //! * [`vision`]: `vision/ImageDecoder`, `Preprocess`, `Resize`, `ImageParts`, `ImageFetcher`, `Rgb`, `ClipModel`, `Mat`,
 //!   `Mmproj`, `VMath`, `ClipCpu`, `VisionEncoder`, `VisionContext` and `MediaChat`.
+//! * [`diffusion`]: `diffusion/Ops`, `CpuOps`, `Rng`, `Scheduler`, `ClipTokenizer`, `UnigramTokenizer`, `ClipText`,
+//!   `Umt5Encoder`, `UNet`, `Vae` (work packages D1-D3).
 //!
-//! See `rust/docs/12-media-front-ends.md`.
+//! See `rust/docs/12-media-front-ends.md` and `rust/docs/25-diffusion.md`.
 
 pub mod audio;
+pub mod diffusion;
 mod javamath;
 mod javastr;
 pub mod vision;

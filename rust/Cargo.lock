@@ -728,6 +728,7 @@ dependencies = [
  "rustfft",
  "sha2",
  "tempfile",
+ "unicode-normalization",
  "ureq",
  "zune-jpeg",
 ]
