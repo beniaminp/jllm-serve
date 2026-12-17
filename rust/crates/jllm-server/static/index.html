@@ -1,0 +1,344 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>jllm console</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%235b6cf6'/%3E%3Ctext x='16' y='22' font-family='sans-serif' font-size='16' font-weight='700' fill='white' text-anchor='middle'%3Ej%3C/text%3E%3C/svg%3E">
+<link rel="stylesheet" href="app.css">
+<!-- images: begin --><link rel="stylesheet" href="images.css"><!-- images: end -->
+<!-- video: begin --><link rel="stylesheet" href="video.css"><!-- video: end -->
+<link rel="stylesheet" href="css/vision.css"> <!-- vision: pictures in the chat -->
+<!-- audio:begin --><link rel="stylesheet" href="audio.css"><!-- audio:end -->
+<script>try { const t = localStorage.getItem('jllm.theme'); if (t && t !== '"auto"') document.documentElement.dataset.theme = JSON.parse(t); } catch {}</script>
+</head>
+<body>
+<div class="app">
+  <!-- ============================================================== navigation rail -->
+  <aside class="rail" id="rail">
+    <div class="brand"><span class="logo">j</span><span class="brand-text">jllm <em>console</em></span></div>
+    <nav>
+      <button data-tab="chat" class="active"><svg viewBox="0 0 24 24"><path d="M4 5h16v11H8l-4 4z"/></svg><span>Chat</span></button>
+      <button data-tab="models"><svg viewBox="0 0 24 24"><path d="M12 3 3 8l9 5 9-5zM3 13l9 5 9-5M3 17.5l9 5 9-5"/></svg><span>Models</span></button>
+      <button data-tab="tools"><svg viewBox="0 0 24 24"><path d="M14.7 6.3a4 4 0 0 0-5.4 5.2L3 17.8V21h3.2l6.3-6.3a4 4 0 0 0 5.2-5.4l-2.6 2.6-2.4-.6-.6-2.4z"/></svg><span>Tools</span></button>
+      <button data-tab="settings"><svg viewBox="0 0 24 24"><path d="M4 6h10M18 6h2M4 12h4M12 12h8M4 18h12M20 18h0"/><circle cx="16" cy="6" r="2"/><circle cx="10" cy="12" r="2"/><circle cx="18" cy="18" r="2"/></svg><span>Settings</span></button>
+      <button data-tab="logs"><svg viewBox="0 0 24 24"><path d="M5 4h14v16H5zM8 8h8M8 12h8M8 16h5"/></svg><span>Logs</span></button>
+      <button data-tab="api"><svg viewBox="0 0 24 24"><path d="m8 7-5 5 5 5M16 7l5 5-5 5M14 4l-4 16"/></svg><span>Connect</span></button>
+      <!-- images: begin -->
+      <button data-tab="images"><svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="9" cy="10" r="1.6"/><path d="m21 16-5-5-8 9"/></svg><span>Images</span></button>
+      <!-- images: end -->
+      <!-- video: begin -->
+      <button data-tab="video"><svg viewBox="0 0 24 24"><rect x="3" y="5" width="13" height="14" rx="2"/><path d="m16 10 5-3v10l-5-3"/></svg><span>Video</span></button>
+      <!-- video: end -->
+      <!-- audio:begin -->
+      <button data-tab="audio"><svg viewBox="0 0 24 24"><path d="M3 10v4M7 7v10M11 4v16M15 8v8M19 10v4M22 11v2"/></svg><span>Audio</span></button>
+      <!-- audio:end -->
+    </nav>
+    <div class="rail-foot">
+      <div id="status" class="status"></div>
+      <button id="theme-toggle" class="ghost small" title="Theme">◐ <span id="theme-label">auto</span></button>
+    </div>
+  </aside>
+
+  <main>
+    <!-- ============================================================== chat -->
+    <section id="tab-chat" class="tab active">
+      <aside class="convs" id="convs">
+        <div class="convs-head">
+          <button id="new-chat" class="primary wide">＋ New chat</button>
+          <input id="conv-search" type="search" placeholder="Search chats">
+        </div>
+        <div id="conv-list" class="conv-list"></div>
+      </aside>
+      <div class="chat">
+        <div class="chat-bar">
+          <button id="toggle-convs" class="icon-btn" title="Chats">☰</button>
+          <select id="chat-model" class="model-select" title="Model"></select>
+          <div class="popover-wrap">
+            <button id="tools-btn" class="chip" title="Tools the model may call">🛠 Tools <span id="tools-count" class="count"></span></button>
+            <div id="tools-pop" class="popover hidden"></div>
+          </div>
+          <label class="switch" title="Qwen3 thinking mode"><input type="checkbox" id="chat-think"><span></span> Think</label>
+          <button id="toggle-params" class="chip">⚙ Parameters</button>
+          <div class="spacer"></div>
+          <div id="ctx-meter" class="ctx-meter hidden" title="context used by the last turn"><div class="bar"><div></div></div><span></span></div>
+          <button id="export-chat" class="icon-btn" title="Export as Markdown">⤓</button>
+        </div>
+        <div class="chat-body">
+          <div id="messages" class="messages"></div>
+          <aside id="params" class="drawer hidden">
+            <div class="drawer-head"><h3>Parameters</h3><button class="icon-btn" id="close-params">✕</button></div>
+            <label>System prompt <textarea id="p-system" rows="4" placeholder="(none)"></textarea></label>
+            <div class="grid2">
+              <label>temperature <input id="p-temperature" type="number" step="0.05" min="0" placeholder="default"></label>
+              <label>top_p <input id="p-top_p" type="number" step="0.01" min="0" max="1" placeholder="default"></label>
+              <label>top_k <input id="p-top_k" type="number" step="1" min="0" placeholder="default"></label>
+              <label>min_p <input id="p-min_p" type="number" step="0.01" min="0" max="1" placeholder="default"></label>
+              <label>max_tokens <input id="p-max_tokens" type="number" step="1" min="1" placeholder="default"></label>
+              <label>repetition_penalty <input id="p-repetition_penalty" type="number" step="0.05" min="0" placeholder="default"></label>
+              <label>presence_penalty <input id="p-presence_penalty" type="number" step="0.1" placeholder="default"></label>
+              <label>seed <input id="p-seed" type="number" step="1" placeholder="random"></label>
+            </div>
+            <label title="Who gets the GPU first when several requests wait for it. A background request lets interactive ones go ahead (engine.priority-order); the API takes the same as the priority field or the X-Jllm-Priority header.">priority
+              <select id="p-priority"><option value="interactive">interactive</option><option value="background">background (subagent, batch job)</option></select></label>
+            <p class="hint">Empty fields use the server defaults (<a href="#settings">Settings</a>, <code>sampling.*</code>). Saved in this browser.</p>
+            <button id="reset-params" class="ghost small">Reset to defaults</button>
+          </aside>
+        </div>
+        <form id="composer" class="composer">
+          <div class="composer-box">
+            <textarea id="input" rows="1" placeholder="Message…"></textarea>
+            <div class="composer-row">
+              <span id="composer-hint" class="hint"></span>
+              <button type="button" id="stop" class="danger hidden">■ Stop</button>
+              <button type="submit" id="send" class="primary">Send ↵</button>
+            </div>
+          </div>
+        </form>
+      </div>
+    </section>
+
+    <!-- ============================================================== models -->
+    <section id="tab-models" class="tab page">
+      <header class="page-head"><h1>Models</h1><p class="muted">Download from Hugging Face, load with per-model settings, unload.</p></header>
+      <div class="card">
+        <h2>Add a model</h2>
+        <form id="inspect-form" class="row">
+          <input id="hf-link" placeholder="https://huggingface.co/Qwen/Qwen3-0.6B  ·  unsloth/Qwen3-0.6B-GGUF:Q4_K_M  ·  /path/model.gguf" required>
+          <button class="primary">Inspect</button>
+        </form>
+        <div class="quick" id="quick-picks"></div>
+        <div id="inspect-result"></div>
+      </div>
+      <div class="card"><h2>Loaded <span class="muted small">served on <code>/v1</code> and in the chat</span></h2><div id="loaded-list"></div></div>
+      <div class="card"><h2>Memory <span class="muted small">where each model's weights and KV cache live, and what the planner decided (<code>GET /api/memory</code>)</span></h2><div id="memory-list"></div></div>
+      <div class="card"><h2>Jobs <button id="clear-jobs" class="ghost small">clear finished</button></h2><div id="job-list"></div></div>
+      <div class="card"><h2>On disk <span id="model-dir" class="muted small"></span></h2><div id="local-list"></div></div>
+      <div class="card"><h2>Saved conversations <span class="muted small">KV caches on disk: a restart skips the long first prefill</span>
+        <button id="kv-save" class="ghost small">save now</button> <button id="kv-clear" class="ghost small danger">delete all</button></h2>
+        <div id="kv-list"></div></div>
+    </section>
+
+    <!-- ============================================================== tools -->
+    <section id="tab-tools" class="tab page">
+      <header class="page-head"><h1>Tools</h1><p class="muted">Functions the model can call in the chat: built-in ones and those of MCP servers. Stored in <code id="tools-file"></code>.</p></header>
+      <div class="card">
+        <h2>Built-in tools</h2>
+        <div id="builtin-list" class="tool-grid"></div>
+        <details class="sub" open>
+          <summary>Web search &amp; fetch</summary>
+          <div class="grid">
+            <label>Search provider <select id="ts-provider"><option value="auto">auto</option><option value="duckduckgo">DuckDuckGo (free, no key)</option><option value="searxng">SearXNG (self-hosted)</option><option value="brave">Brave Search API</option></select></label>
+            <label>SearXNG URL <input id="ts-searxng" placeholder="http://localhost:8888"></label>
+            <label>Brave API key <input id="ts-brave" type="password" placeholder="free tier: 2000 queries / month"></label>
+            <label>Results <input id="ts-max" type="number" min="1" max="20"></label>
+            <label>Fetch: max characters <input id="ts-fetch-max" type="number" min="500"></label>
+            <label class="check"><input type="checkbox" id="ts-private"> fetch may reach private / local addresses</label>
+          </div>
+          <p class="hint"><em>auto</em> uses SearXNG when a URL is set, else Brave when a key is set, else DuckDuckGo. DuckDuckGo needs no key but
+            sometimes answers servers with a bot check; a local SearXNG (<code>docker run -p 8888:8080 searxng/searxng</code>, with <code>json</code> in <code>search.formats</code>) is the most reliable free option.</p>
+        </details>
+        <details class="sub">
+          <summary>Agent loop</summary>
+          <div class="grid">
+            <label>Max tool rounds per answer <input id="ts-rounds" type="number" min="1" max="50"></label>
+            <label>Max characters per tool result <input id="ts-result" type="number" min="200"></label>
+            <label>Tool timeout (s) <input id="ts-timeout" type="number" min="1"></label>
+          </div>
+        </details>
+        <div class="row"><button id="ts-save" class="primary">Save tool settings</button><span id="ts-msg"></span></div>
+      </div>
+
+      <div class="card">
+        <h2>MCP servers <span class="muted small">Model Context Protocol: stdio processes, Streamable HTTP or SSE</span></h2>
+        <div id="mcp-list"></div>
+        <details class="sub" id="mcp-add">
+          <summary>＋ Add a server</summary>
+          <div class="tabs-inline" id="mcp-type">
+            <button data-type="stdio" class="active">Command (stdio)</button><button data-type="http">Streamable HTTP</button><button data-type="sse">SSE (legacy)</button><button data-type="json">Paste JSON</button>
+          </div>
+          <form id="mcp-form">
+            <div class="grid">
+              <label>Name <input name="name" placeholder="filesystem" pattern="[A-Za-z0-9_\-]{1,32}" required></label>
+              <label class="t-stdio">Command <input name="command" placeholder="npx"></label>
+              <label class="t-stdio wide2">Arguments (one per line) <textarea name="args" rows="3" placeholder="-y&#10;@modelcontextprotocol/server-filesystem&#10;/home/me/notes"></textarea></label>
+              <label class="t-stdio wide2">Environment (KEY=value per line) <textarea name="env" rows="2" placeholder="API_KEY=..."></textarea></label>
+              <label class="t-http t-sse wide2">URL <input name="url" placeholder="https://example.com/mcp"></label>
+              <label class="t-http t-sse wide2">Headers (Name: value per line) <textarea name="headers" rows="2" placeholder="Authorization: Bearer ..."></textarea></label>
+              <label class="t-json wide3">Claude Desktop / Cursor format <textarea name="json" rows="8" placeholder='{"mcpServers": {"fetch": {"command": "uvx", "args": ["mcp-server-fetch"]}}}'></textarea></label>
+            </div>
+            <div class="row"><button class="primary">Add &amp; connect</button><span id="mcp-msg"></span></div>
+          </form>
+        </details>
+      </div>
+
+      <div class="card">
+        <h2>Try a tool</h2>
+        <div class="grid">
+          <label>Tool <select id="try-tool"></select></label>
+          <label class="wide2">Arguments (JSON) <textarea id="try-args" rows="3" class="mono">{}</textarea></label>
+        </div>
+        <div class="row"><button id="try-run" class="primary">Run</button><span id="try-meta" class="muted small"></span></div>
+        <pre id="try-out" class="code hidden"></pre>
+      </div>
+    </section>
+
+    <!-- ============================================================== settings -->
+    <section id="tab-settings" class="tab page">
+      <header class="page-head"><h1>Engine settings</h1>
+        <p class="muted">The keys of <code>jllm.properties</code>. Changes are stored in <code id="settings-file"></code>.
+          <span class="badge live">live</span> next request · <span class="badge load">load</span> next model load · <span class="badge cli">cli</span> command line tools only.</p></header>
+      <div class="toolbar sticky">
+        <input id="settings-filter" type="search" placeholder="Filter settings…">
+        <span id="settings-dirty" class="muted small"></span>
+        <button id="settings-discard" class="ghost">Discard</button>
+        <button id="settings-save" class="primary">Save changes</button>
+      </div>
+      <div id="settings-msg"></div>
+      <div id="settings-list"></div>
+    </section>
+
+    <!-- ============================================================== logs -->
+    <section id="tab-logs" class="tab page fill">
+      <header class="page-head row"><h1>Log</h1><div class="spacer"></div>
+        <input id="log-filter" type="search" placeholder="Filter…">
+        <label class="switch"><input type="checkbox" id="log-follow" checked><span></span> Follow</label>
+        <button id="log-clear" class="ghost small">Clear view</button></header>
+      <pre id="log" class="log"></pre>
+      <pre id="log-pending" class="log pending"></pre>
+    </section>
+
+    <!-- ============================================================== api -->
+    <section id="tab-api" class="tab page">
+      <header class="page-head"><h1>Connect</h1><p class="muted">Use the loaded models from coding agents and other OpenAI-compatible clients.</p></header>
+      <div class="card">
+        <h2>opencode <a class="small" href="https://opencode.ai" target="_blank" rel="noopener">opencode.ai ↗</a></h2>
+        <ol class="steps">
+          <li>Load a model with the <b>⚡ Coding agent preset</b> (Models page): opencode's instructions and tool definitions alone are ~11k tokens,
+            and a second slot keeps the conversation cached while opencode generates titles. Qwen3 / Qwen2.5-Coder at 4B or larger handle agentic coding best.</li>
+          <li>Save this as <code>opencode.json</code> in your project (or merge it into <code>~/.config/opencode/opencode.json</code>):</li>
+        </ol>
+        <div id="oc-warnings"></div>
+        <pre id="oc-config" class="code">(load a model first)</pre>
+        <div class="row"><button id="oc-copy" class="primary">Copy</button><button id="oc-download">Download opencode.json</button>
+          <span class="muted small">or from a terminal in your project: <code id="oc-curl"></code></span></div>
+        <ol class="steps" start="3">
+          <li>Run <code>opencode</code> in the project and pick the model with <code>/models</code> (it is the default already).
+            Thinking is off for Qwen3 (<code>"enable_thinking": false</code>), which keeps each step fast; switch it on in the file for hard problems.
+            Every request shows up in <a href="#logs">Logs</a> with its prompt size, cached tokens and speed.</li>
+        </ol>
+      </div>
+      <div class="card">
+        <h2>Continue, aider, Cline</h2>
+        <p class="muted">Ready-made settings for the loaded models (the same coding-agent advice applies: a context of 32768 and 2 slots).
+          From a terminal: <code>./jllm-web/agent-config.sh continue|aider|cline</code>.</p>
+        <div class="agent-tabs row" id="agent-tabs">
+          <button data-agent="continue" class="primary">Continue</button><button data-agent="aider">aider</button><button data-agent="cline">Cline</button>
+        </div>
+        <div id="agent-warnings"></div>
+        <div id="agent-body"><p class="muted">(load a model first)</p></div>
+      </div>
+      <div class="card">
+        <h2>OpenAI-compatible API</h2>
+        <p>Base URL <code id="base-url"></code> · the <code>model</code> field picks a loaded model (with a single model loaded, any name works).</p>
+        <p id="api-key-note" class="muted"></p>
+        <h3>curl</h3><pre id="ex-curl" class="code"></pre>
+        <h3>Python (openai)</h3><pre id="ex-python" class="code"></pre>
+        <h3>Function calling</h3><pre id="ex-tools" class="code"></pre>
+        <p class="hint">A <code>&lt;think&gt;</code> block comes back as <code>reasoning_content</code> (DeepSeek style) apart from the answer;
+          send <code>"reasoning_format": "none"</code> to keep it inline. Qwen3 thinking follows <code>enable_thinking</code> (default: the <code>chat.thinking</code> setting).</p>
+        <h3>Endpoints</h3>
+        <table class="table">
+          <tr><td><code>GET /v1/models</code></td><td>loaded models</td></tr>
+          <tr><td><code>POST /v1/chat/completions</code></td><td>chat; <code>stream</code>, <code>tools</code> / <code>tool_choice</code> (calls come back as <code>tool_calls</code>), <code>enable_thinking</code></td></tr>
+          <tr><td><code>POST /v1/completions</code></td><td>raw text completion</td></tr>
+          <tr><td><code>POST /api/chat</code></td><td>chat with server-side tools (<code>"tools": ["web_search", …]</code>), event stream</td></tr>
+          <tr><td><code>GET /api/tools</code>, <code>POST /api/tools/call</code>, <code>POST /api/tools/mcp</code></td><td>tools, a manual call, add MCP servers</td></tr>
+          <tr><td><code>POST /api/models/load</code>, <code>DELETE /api/models/loaded?id=</code></td><td>load / unload</td></tr>
+          <tr><td><code>POST /api/models/download</code>, <code>GET /api/jobs</code></td><td>downloads and their progress</td></tr>
+          <tr><td><code>GET/PUT /api/settings</code>, <code>GET /api/status</code>, <code>GET /api/logs?after=</code></td><td>settings, status, log</td></tr>
+        </table>
+      </div>
+      <div class="card">
+        <h2>API key</h2>
+        <p class="hint">Only needed when the server runs with <code>jllm.web.api-key</code>. Kept in this browser.</p>
+        <div class="row"><input id="api-key" type="password" placeholder="key"><button id="api-key-save" class="primary">Save</button></div>
+      </div>
+    </section>
+    <!-- images: begin -->
+    <section id="tab-images" class="tab page"></section>
+    <!-- images: end -->
+    <!-- video: begin -->
+    <section id="tab-video" class="tab page"></section>
+    <!-- video: end -->
+    <!-- audio:begin -->
+    <section id="tab-audio" class="tab page"></section>
+    <!-- audio:end -->
+  </main>
+</div>
+
+<div id="toasts" class="toasts"></div>
+
+<template id="load-form-tpl">
+  <form class="load-form">
+    <div class="grid">
+      <label>Model id <input name="id" placeholder="(default)"></label>
+      <label>Revision <input name="revision" placeholder="main"></label>
+      <label class="gguf-only">GGUF file <select name="ggufFile"></select></label>
+      <!-- images: begin -->
+      <label class="img-only hidden">Image backend <select name="image.backend"><option value="">(default)</option><option>auto</option><option>cpu</option><option>metal</option></select></label>
+      <label class="img-only hidden">Image precision <select name="image.precision"><option value="">(default)</option><option>auto</option><option>f16</option><option>f32</option></select></label>
+      <!-- images: end -->
+      <!-- video: begin -->
+      <label class="vid-only hidden">Video backend <select name="video.backend"><option value="">(default)</option><option>auto</option><option>cpu</option><option>metal</option></select></label>
+      <label class="vid-only hidden">Video precision <select name="video.precision"><option value="">(default)</option><option>auto</option><option>f16</option><option>f32</option></select></label>
+      <label class="vid-only hidden" title="the Stable Diffusion 1.x model the motion adapter is used with (a Hugging Face repository or folder)">Base model <input name="video.base-model" placeholder="stable-diffusion-v1-5/stable-diffusion-v1-5"></label>
+      <!-- video: end -->
+      <label class="mm-only" title="vision-language models see pictures through a second file, the multimodal projector (mmproj-*.gguf)">Projector (mmproj) <select name="mmprojChoice"></select></label> <!-- vision -->
+      <label>Backend <select name="backend"><option value="">(default)</option><option>auto</option><option>cpu</option><option>metal</option></select></label>
+      <label>Context length <input name="backend.ctx" type="number" min="16" step="256" placeholder="auto (from memory)"></label>
+      <label>KV cache <select name="backend.kv-dtype"><option value="">(default)</option><option>f32</option><option>f16</option><option>q8</option><option>q4</option></select></label>
+      <label class="st-only">Weights <select name="model.quant"><option value="">(default)</option><option value="q4">q4 (Q4_0)</option><option value="q8">q8 (Q8_0)</option><option value="q6k">q6k (Q6_K)</option><option value="q2k">q2k (Q2_K)</option></select></label>
+      <label>Batch <input name="backend.batch" type="number" min="1" placeholder="(default)"></label>
+      <label>Threads <input name="backend.threads" type="number" min="0" placeholder="(default)"></label>
+      <label>Speculative <select name="engine.speculative"><option value="">(default)</option><option>off</option><option>ngram</option><option>draft</option><option>mtp</option></select></label>
+      <label>Draft model <input name="engine.draft-model" placeholder="owner/name"></label>
+      <label title="each slot keeps one conversation's prefix in its own KV cache; requests go to the slot that already holds most of their prompt">Slots <input name="slots" type="number" min="1" max="8" placeholder="1"></label>
+      <label class="check st-only"><input type="checkbox" name="model.low-disk"> low disk</label>
+      <input type="hidden" name="server.queue-timeout-ms">
+    </div>
+    <div class="row">
+      <button type="submit" name="action" value="load" class="primary">Load</button>
+      <button type="button" class="ghost coding-preset" title="context 32768, f16 KV cache, 2 slots: what coding agents such as opencode need">⚡ Coding agent preset</button>
+      <button type="submit" name="action" value="download" class="ghost dl-only">Download only</button>
+    </div>
+  </form>
+</template>
+
+<script src="js/core.js"></script>
+<!-- audio:begin -->
+<script src="js/audio-edit.js"></script>
+<script src="js/audio-io.js"></script>
+<script src="js/audio-editor.js"></script>
+<script src="js/audio.js"></script>
+<script src="js/audio-chat.js"></script>
+<!-- audio:end -->
+<script src="js/markdown.js"></script>
+<script src="js/vision.js"></script> <!-- vision -->
+<script src="js/chat.js"></script>
+<script src="js/models.js"></script>
+<script src="js/tools.js"></script>
+<!-- images: begin -->
+<script src="js/images-store.js"></script>
+<script src="js/images-gen.js"></script>
+<script src="js/images-run.js"></script>
+<script src="js/images-editor.js"></script>
+<script src="js/images.js"></script>
+<!-- images: end -->
+<!-- video: begin -->
+<script src="js/video-store.js"></script>
+<script src="js/video.js"></script>
+<!-- video: end -->
+<script src="js/admin.js"></script>
+</body>
+</html>

@@ -124,6 +124,19 @@ impl Response {
         self.send(status, content_type, body.as_bytes())
     }
 
+    /// A response without a body or `Content-Type` / `Content-Length` (an HTTP 304 from Spring's static resource
+    /// handler, docs/29 section 29.4).
+    pub fn send_status(&mut self, status: u16) -> io::Result<()> {
+        assert!(!self.started, "response already started");
+        self.started = true;
+        self.ended = true;
+        let mut h = format!("HTTP/1.1 {status} {}\r\n", reason(status));
+        self.common_headers(&mut h);
+        let mut out = lock(&self.out);
+        out.write_all(&latin1(&h))?;
+        out.flush()
+    }
+
     /// Sends the headers of a streamed response (chunked on HTTP/1.1, raw bytes until close on HTTP/1.0).
     pub fn start_stream(&mut self, status: u16, content_type: &str) -> io::Result<()> {
         assert!(!self.started, "response already started");
@@ -282,14 +295,19 @@ pub fn reason(status: u16) -> &'static str {
     match status {
         200 => "OK",
         204 => "No Content",
+        304 => "Not Modified",
         400 => "Bad Request",
+        401 => "Unauthorized",
         404 => "Not Found",
         405 => "Method Not Allowed",
         408 => "Request Timeout",
+        409 => "Conflict",
         413 => "Content Too Large",
         415 => "Unsupported Media Type",
         431 => "Request Header Fields Too Large",
         500 => "Internal Server Error",
+        501 => "Not Implemented",
+        502 => "Bad Gateway",
         503 => "Service Unavailable",
         _ => "Status",
     }

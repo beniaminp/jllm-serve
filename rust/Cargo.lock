@@ -763,7 +763,18 @@ dependencies = [
 name = "jllm-server"
 version = "0.1.0"
 dependencies = [
+ "base64 0.22.1",
+ "flate2",
+ "indexmap",
  "jllm-base",
+ "jllm-engine",
+ "jllm-formats",
+ "jllm-kv",
+ "jllm-media",
+ "jllm-model",
+ "jllm-tokenizer",
+ "sha2",
+ "tempfile",
 ]
 
 [[package]]

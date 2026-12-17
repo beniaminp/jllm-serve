@@ -1,0 +1,600 @@
+//! The console's HTTP routes: `/api/*` management endpoints (W1/W2), `/v1/models`, explicit `Unsupported(...)`
+//! stubs for endpoints owned by later console work packages (W3–W6), and the static console files.
+#![forbid(unsafe_code)]
+
+use super::api_key;
+use super::error::ConsoleError;
+use super::job::JobState;
+use super::kv_store::{KvStoreView, SavedView};
+use super::loaded_model::LoadedModel;
+use super::log_buffer::LogBuffer;
+use super::model_manager::{DownloadRequest, LoadRequest, LocalModel, RepoFileView, RepoInfo};
+use super::settings_service::View as SettingsView;
+use super::static_assets;
+use super::ConsoleState;
+use crate::request::Request;
+use crate::response::{error_json, Response};
+use indexmap::IndexMap;
+use jllm_base::javafmt;
+use jllm_base::{Error as BaseError, Value, json};
+use std::io;
+
+fn is_json(content_type: Option<&str>) -> bool {
+    let Some(ct) = content_type else { return false };
+    let media = match ct.find(';') {
+        Some(i) => &ct[..i],
+        None => ct,
+    };
+    javafmt::trim(media).eq_ignore_ascii_case("application/json")
+}
+
+fn percent_decode(s: &str, plus_space: bool) -> String {
+    let bytes = s.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if b == b'%' && i + 2 < bytes.len() {
+            let hex = |c: u8| -> Option<u8> {
+                match c {
+                    b'0'..=b'9' => Some(c - b'0'),
+                    b'a'..=b'f' => Some(c - b'a' + 10),
+                    b'A'..=b'F' => Some(c - b'A' + 10),
+                    _ => None,
+                }
+            };
+            if let (Some(h), Some(l)) = (hex(bytes[i + 1]), hex(bytes[i + 2])) {
+                out.push(h * 16 + l);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(if plus_space && b == b'+' { b' ' } else { b });
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+fn query_pairs(req: &Request) -> Vec<(String, String)> {
+    let Some(q) = &req.query else { return Vec::new() };
+    q.split('&')
+        .filter(|p| !p.is_empty())
+        .map(|p| match p.find('=') {
+            Some(eq) => (percent_decode(&p[..eq], true), percent_decode(&p[eq + 1..], true)),
+            None => (percent_decode(p, true), String::new()),
+        })
+        .collect()
+}
+
+fn query_get(req: &Request, name: &str) -> Option<String> {
+    query_pairs(req).into_iter().find(|(k, _)| k == name).map(|(_, v)| v)
+}
+
+fn send_json(res: &mut Response, status: u16, value: &Value) -> io::Result<()> {
+    res.send_str(status, "application/json", &json::write(value))
+}
+
+fn send_error(res: &mut Response, e: &ConsoleError) -> io::Result<()> {
+    let body = Value::obj([("error", Value::Str(e.message().to_string()))]);
+    send_json(res, e.status(), &body)
+}
+
+fn send_unsupported(res: &mut Response, what: &str, wp: &str) -> io::Result<()> {
+    let msg = format!("Unsupported({what} — WP {wp})");
+    send_error(res, &ConsoleError::unsupported(msg))
+}
+
+fn openai_error(msg: &str, kind: &str, code: Option<&str>) -> Value {
+    let mut e = vec![("message", Value::Str(msg.to_string())), ("type", Value::Str(kind.to_string()))];
+    if let Some(c) = code {
+        e.push(("code", Value::Str(c.to_string())));
+    }
+    Value::obj([("error", Value::obj(e))])
+}
+
+fn send_openai_error(res: &mut Response, status: u16, msg: &str, kind: &str, code: Option<&str>) -> io::Result<()> {
+    send_json(res, status, &openai_error(msg, kind, code))
+}
+
+fn parse_body_object(req: &Request) -> Result<IndexMap<String, Value>, ConsoleError> {
+    let text = req.body_text();
+    json::parse_object(&text).map_err(|e| match e {
+        BaseError::Json(m) | BaseError::InvalidArgument(m) => ConsoleError::bad_request(format!("invalid JSON: {m}")),
+        other => ConsoleError::bad_request(format!("invalid JSON: {other}")),
+    })
+}
+
+fn str_field(o: &IndexMap<String, Value>, key: &str) -> Option<String> {
+    o.get(key).and_then(Value::as_str).map(str::to_string)
+}
+
+fn settings_map(o: &IndexMap<String, Value>, key: &str) -> Option<IndexMap<String, String>> {
+    let m = o.get(key)?.as_object()?;
+    let mut out = IndexMap::new();
+    for (k, v) in m {
+        let s = match v {
+            Value::Str(s) => s.clone(),
+            Value::Null => String::new(),
+            Value::Long(n) => n.to_string(),
+            Value::Double(d) => javafmt::double_to_string(*d),
+            Value::Float(f) => javafmt::float_to_string(*f),
+            Value::Bool(b) => b.to_string(),
+            other => json::write(other),
+        };
+        out.insert(k.clone(), s);
+    }
+    Some(out)
+}
+
+fn parse_load_request(req: &Request) -> Result<LoadRequest, ConsoleError> {
+    let o = parse_body_object(req)?;
+    let slots = match o.get("slots") {
+        Some(Value::Long(n)) => Some(*n as i32),
+        Some(Value::Double(d)) => Some(*d as i32),
+        Some(Value::Float(f)) => Some(*f as i32),
+        Some(Value::Null) | None => None,
+        _ => return Err(ConsoleError::bad_request("'slots' must be an integer")),
+    };
+    Ok(LoadRequest {
+        source: str_field(&o, "source"),
+        id: str_field(&o, "id"),
+        revision: str_field(&o, "revision"),
+        gguf_file: str_field(&o, "ggufFile"),
+        gguf_quant: str_field(&o, "ggufQuant"),
+        settings: settings_map(&o, "settings"),
+        slots,
+    })
+}
+
+fn parse_download_request(req: &Request) -> Result<DownloadRequest, ConsoleError> {
+    let o = parse_body_object(req)?;
+    Ok(DownloadRequest {
+        source: str_field(&o, "source"),
+        revision: str_field(&o, "revision"),
+        gguf_file: str_field(&o, "ggufFile"),
+        gguf_quant: str_field(&o, "ggufQuant"),
+        settings: settings_map(&o, "settings"),
+    })
+}
+
+fn job_value(j: &super::job::JobView) -> Value {
+    Value::obj([
+        ("id", Value::Str(j.id.clone())),
+        ("kind", Value::Str(j.kind.name().into())),
+        ("model", Value::Str(j.model.clone())),
+        ("source", Value::Str(j.source.clone())),
+        ("state", Value::Str(j.state.name().into())),
+        ("phase", Value::Str(j.phase.clone())),
+        ("error", j.error.clone().map(Value::Str).unwrap_or(Value::Null)),
+        ("created", Value::Long(j.created)),
+        ("finished", Value::Long(j.finished)),
+        ("downloadedBytes", Value::Long(j.downloaded_bytes)),
+        ("totalBytes", Value::Long(j.total_bytes)),
+    ])
+}
+
+fn saved_value(s: &SavedView) -> Value {
+    Value::obj([
+        ("model", Value::Str(s.model.clone())),
+        ("tokens", Value::Long(s.tokens as i64)),
+        ("bytes", Value::Long(s.bytes as i64)),
+        ("usedAt", Value::Long(s.used_at)),
+    ])
+}
+
+fn kv_view_value(v: &KvStoreView) -> Value {
+    Value::obj([
+        ("enabled", Value::Bool(v.enabled)),
+        ("dir", Value::Str(v.dir.clone())),
+        ("files", Value::Long(v.files as i64)),
+        ("bytes", Value::Long(v.bytes as i64)),
+        ("maxBytes", Value::Long(v.max_bytes)),
+        ("minTokens", Value::Long(v.min_tokens as i64)),
+        ("saveAfterMs", Value::Long(v.save_after_ms)),
+        ("saved", Value::Array(v.saved.iter().map(saved_value).collect())),
+    ])
+}
+
+fn settings_view_value(v: &SettingsView) -> Value {
+    Value::obj([
+        ("key", Value::Str(v.key.clone())),
+        ("value", Value::Str(v.value.clone())),
+        ("defaultValue", Value::Str(v.default_value.clone())),
+        ("source", Value::Str(v.source.clone())),
+        ("group", Value::Str(v.group.clone())),
+        ("scope", Value::Str(v.scope.name().into())),
+        ("help", Value::Str(v.help.clone())),
+    ])
+}
+
+fn local_model_value(m: &LocalModel) -> Value {
+    Value::obj([
+        ("name", Value::Str(m.name.clone())),
+        ("format", Value::Str(m.format.clone())),
+        ("source", Value::Str(m.source.clone())),
+        ("revision", m.revision.clone().map(Value::Str).unwrap_or(Value::Null)),
+        ("ggufFile", m.gguf_file.clone().map(Value::Str).unwrap_or(Value::Null)),
+        ("path", Value::Str(m.path.clone())),
+        ("bytes", Value::Long(m.bytes as i64)),
+        ("caches", Value::Array(m.caches.iter().cloned().map(Value::Str).collect())),
+        ("loadedAs", Value::Array(m.loaded_as.iter().cloned().map(Value::Str).collect())),
+        ("modelDir", Value::Str(m.model_dir.clone())),
+        ("mmprojs", Value::Array(m.mmprojs.iter().cloned().map(Value::Str).collect())),
+    ])
+}
+
+fn repo_file_value(f: &RepoFileView) -> Value {
+    Value::obj([
+        ("name", Value::Str(f.name.clone())),
+        ("size", Value::Long(f.size)),
+        ("sha256", f.sha256.clone().map(Value::Str).unwrap_or(Value::Null)),
+    ])
+}
+
+fn repo_info_value(r: &RepoInfo) -> Value {
+    Value::obj([
+        ("repo", Value::Str(r.repo.clone())),
+        ("revision", Value::Str(r.revision.clone())),
+        ("file", r.file.clone().map(Value::Str).unwrap_or(Value::Null)),
+        ("quant", r.quant.clone().map(Value::Str).unwrap_or(Value::Null)),
+        ("defaultId", Value::Str(r.default_id.clone())),
+        ("gguf", Value::Bool(r.gguf)),
+        ("files", Value::Array(r.files.iter().map(repo_file_value).collect())),
+        ("ggufFiles", Value::Array(r.gguf_files.iter().map(repo_file_value).collect())),
+        ("diffusers", Value::Bool(r.diffusers)),
+        ("imageFiles", Value::Array(r.image_files.iter().map(repo_file_value).collect())),
+        ("video", Value::Bool(r.video)),
+    ])
+}
+
+fn model_object_value(m: &LoadedModel) -> Value {
+    let v = m.view();
+    Value::obj([
+        ("id", Value::Str(v.id)),
+        ("object", Value::Str("model".into())),
+        ("created", Value::Long(v.loaded_at / 1000)),
+        ("owned_by", Value::Str("jllm-serve".into())),
+        ("kind", Value::Str("text".into())),
+        ("contextLength", Value::Long(v.context_length as i64)),
+        ("backend", Value::Str(v.backend)),
+        ("quant", Value::Str(v.quant)),
+    ])
+}
+
+fn status_value(state: &ConsoleState) -> Value {
+    let loaded = state.models.loaded();
+    let mut weight_bytes = 0i64;
+    let mut thermal = -1i32;
+    for m in &loaded {
+        weight_bytes += m.view().weight_bytes as i64;
+        thermal = thermal.max(m.engine().model().thermal_state());
+    }
+    let running = state.models.jobs().iter().filter(|j| j.state == JobState::Running).count() as i64;
+    let heap_max = jllm_engine::context_budget::ContextBudget::heap_free();
+    let processors = std::thread::available_parallelism().map_or(1, |n| n.get()) as i64;
+    Value::obj([
+        ("uptimeMs", Value::Long(state.started.elapsed().as_millis() as i64)),
+        ("java", Value::Str(format!("Rust {}", env!("CARGO_PKG_VERSION")))),
+        ("processors", Value::Long(processors)),
+        ("heapUsed", Value::Long(0)),
+        ("heapMax", Value::Long(heap_max)),
+        ("weightBytes", Value::Long(weight_bytes)),
+        ("loadedModels", Value::Long(loaded.len() as i64)),
+        ("runningJobs", Value::Long(running)),
+        ("apiKeyRequired", Value::Bool(state.props.api_key_required())),
+        ("settingsFile", Value::Str(state.settings.file().display().to_string())),
+        ("thermalState", Value::Long(thermal as i64)),
+    ])
+}
+
+fn handle_options(req: &Request, res: &mut Response) -> Result<(), crate::HandlerError> {
+    if res.cors() {
+        res.header("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS")
+            .header("Access-Control-Allow-Headers", "Content-Type, Authorization")
+            .header("Access-Control-Max-Age", "86400");
+    }
+    res.send(204, "text/plain", b"")?;
+    let _ = req;
+    Ok(())
+}
+
+/// Entry point of the console's handler (`Handler::handle`).
+pub fn handle(state: &ConsoleState, req: &Request, res: &mut Response) -> Result<(), crate::HandlerError> {
+    if api_key::check(&state.props, req, res)? {
+        return Ok(());
+    }
+    if req.method == "OPTIONS" {
+        return handle_options(req, res);
+    }
+    let path = req.path.as_str();
+    if path.starts_with("/api/") {
+        match handle_api(state, req, res, path) {
+            Ok(()) => {}
+            Err(e) => {
+                if let Err(ioe) = send_error(res, &e) {
+                    return Err(ioe.into());
+                }
+            }
+        }
+        return Ok(());
+    }
+    if path.starts_with("/v1/") {
+        match handle_v1(state, req, res, path) {
+            Ok(()) => {}
+            Err(e) => {
+                if let Err(ioe) = send_error(res, &e) {
+                    return Err(ioe.into());
+                }
+            }
+        }
+        return Ok(());
+    }
+    if static_assets::serve(req, res)? {
+        return Ok(());
+    }
+    res.send_str(
+        404,
+        "application/json",
+        &error_json("invalid_request_error", &format!("not found: {path}")),
+    )?;
+    Ok(())
+}
+
+fn handle_v1(state: &ConsoleState, req: &Request, res: &mut Response, path: &str) -> Result<(), ConsoleError> {
+    if path == "/v1/models" {
+        if req.method != "GET" {
+            res.send_str(405, "application/json", &error_json("invalid_request_error", "use GET"))?;
+            return Ok(());
+        }
+        let data: Vec<Value> = state.models.loaded().iter().map(|m| model_object_value(m)).collect();
+        let body = Value::obj([("object", Value::Str("list".into())), ("data", Value::Array(data))]);
+        send_json(res, 200, &body)?;
+        return Ok(());
+    }
+    if let Some(rest) = path.strip_prefix("/v1/models/") {
+        if req.method != "GET" {
+            res.send_str(405, "application/json", &error_json("invalid_request_error", "use GET"))?;
+            return Ok(());
+        }
+        let name = percent_decode(rest, false);
+        if let Some(m) = state.models.loaded().into_iter().find(|m| m.id() == name) {
+            send_json(res, 200, &model_object_value(&m))?;
+        } else {
+            send_openai_error(
+                res,
+                404,
+                &format!("model '{name}' is not loaded"),
+                "invalid_request_error",
+                Some("model_not_found"),
+            )?;
+        }
+        return Ok(());
+    }
+    if matches!(path, "/v1/chat/completions" | "/v1/completions") {
+        if req.method != "POST" {
+            send_openai_error(res, 405, "use POST", "invalid_request_error", None)?;
+            return Ok(());
+        }
+        if !is_json(req.header("content-type")) {
+            send_openai_error(res, 415, "Content-Type must be application/json", "invalid_request_error", None)?;
+            return Ok(());
+        }
+        let body = parse_body_object(req)?;
+        let model = str_field(&body, "model");
+        match state.models.resolve(model.as_deref()) {
+            Ok(_) => {
+                send_openai_error(
+                    res,
+                    501,
+                    "Unsupported(OpenAI controller / chat loop — WP W3)",
+                    "invalid_request_error",
+                    None,
+                )?;
+            }
+            Err(e) => {
+                send_openai_error(res, 404, e.message(), "invalid_request_error", Some("model_not_found"))?;
+            }
+        }
+        return Ok(());
+    }
+    if path.starts_with("/v1/audio/") || path.starts_with("/v1/images/") || path.starts_with("/v1/videos/") {
+        let msg = format!("Unsupported(media controller for {path} — WP W6)");
+        send_openai_error(res, 501, &msg, "invalid_request_error", None)?;
+        return Ok(());
+    }
+    send_openai_error(res, 404, &format!("not found: {path}"), "invalid_request_error", None)?;
+    Ok(())
+}
+
+fn handle_api(state: &ConsoleState, req: &Request, res: &mut Response, path: &str) -> Result<(), ConsoleError> {
+    match (req.method.as_str(), path) {
+        ("GET", "/api/status") => {
+            send_json(res, 200, &status_value(state))?;
+        }
+        ("GET", "/api/models/loaded") => {
+            let list: Vec<Value> = state.models.loaded().iter().map(|m| m.view_value()).collect();
+            send_json(res, 200, &Value::Array(list))?;
+        }
+        ("DELETE", "/api/models/loaded") => {
+            let id = query_get(req, "id")
+                .ok_or_else(|| ConsoleError::bad_request("Required parameter 'id' is not present"))?;
+            state.models.unload(&id)?;
+            send_json(res, 200, &Value::obj([("unloaded", Value::Str(id))]))?;
+        }
+        ("GET", "/api/memory") => {
+            let mut out = Vec::new();
+            for m in state.models.loaded() {
+                let report = m
+                    .engine()
+                    .with_backend(|b| b.memory_report())
+                    .ok()
+                    .flatten()
+                    .unwrap_or(Value::Null);
+                out.push(Value::obj([
+                    ("model", Value::Str(m.id().to_string())),
+                    ("slots", Value::Long(m.slot_count() as i64)),
+                    ("report", report),
+                ]));
+            }
+            send_json(res, 200, &Value::Array(out))?;
+        }
+        ("POST", "/api/models/load") => {
+            let r = parse_load_request(req)?;
+            let job = state.models.load(r)?;
+            send_json(res, 200, &job_value(&job))?;
+        }
+        ("POST", "/api/models/download") => {
+            let r = parse_download_request(req)?;
+            let job = state.models.download(r)?;
+            send_json(res, 200, &job_value(&job))?;
+        }
+        ("GET", "/api/jobs") => {
+            let jobs: Vec<Value> = state.models.jobs().iter().map(job_value).collect();
+            send_json(res, 200, &Value::Array(jobs))?;
+        }
+        ("DELETE", "/api/jobs") => {
+            state.models.clear_finished_jobs();
+            send_json(res, 200, &Value::obj([("cleared", Value::Bool(true))]))?;
+        }
+        ("GET", "/api/models/local") => {
+            let list: Vec<Value> = state.models.local_models()?.iter().map(local_model_value).collect();
+            send_json(res, 200, &Value::Array(list))?;
+        }
+        ("DELETE", "/api/models/local") => {
+            let path_q = query_get(req, "path")
+                .ok_or_else(|| ConsoleError::bad_request("Required parameter 'path' is not present"))?;
+            state.models.delete_local(&path_q)?;
+            send_json(res, 200, &Value::obj([("deleted", Value::Str(path_q))]))?;
+        }
+        ("GET", "/api/hub/inspect") => {
+            let source = query_get(req, "source")
+                .ok_or_else(|| ConsoleError::bad_request("Required parameter 'source' is not present"))?;
+            let revision = query_get(req, "revision");
+            let info = state.models.inspect(Some(&source), revision.as_deref())?;
+            send_json(res, 200, &repo_info_value(&info))?;
+        }
+        ("GET", "/api/kv-cache") => {
+            send_json(res, 200, &kv_view_value(&state.kv_store.view()))?;
+        }
+        ("POST", "/api/kv-cache/save") => {
+            let loaded = state.models.loaded();
+            for m in &loaded {
+                state.kv_store.save_all(m);
+            }
+            send_json(res, 200, &kv_view_value(&state.kv_store.view()))?;
+        }
+        ("DELETE", "/api/kv-cache") => {
+            let deleted = state.kv_store.clear()?;
+            send_json(res, 200, &Value::obj([("deleted", Value::Long(deleted as i64))]))?;
+        }
+        ("GET", "/api/settings") => {
+            let views: Vec<Value> = state.settings.views().iter().map(settings_view_value).collect();
+            send_json(res, 200, &Value::Array(views))?;
+        }
+        ("PUT", "/api/settings") => {
+            let o = parse_body_object(req)?;
+            let mut changes: Option<IndexMap<String, String>> = None;
+            if let Some(Value::Object(m)) = o.get("changes") {
+                let mut c = IndexMap::new();
+                for (k, v) in m {
+                    let s = match v {
+                        Value::Str(s) => s.clone(),
+                        Value::Null => String::new(),
+                        other => return Err(ConsoleError::bad_request(format!("setting {k} must be a string, got {}", json::write(other)))),
+                    };
+                    c.insert(k.clone(), s);
+                }
+                changes = Some(c);
+            }
+            let reset: Option<Vec<String>> = match o.get("reset") {
+                Some(Value::Array(a)) => Some(
+                    a.iter()
+                        .map(|v| v.as_str().map(str::to_string).ok_or_else(|| ConsoleError::bad_request("reset must be a list of setting names")))
+                        .collect::<Result<Vec<_>, _>>()?,
+                ),
+                Some(Value::Null) | None => None,
+                _ => return Err(ConsoleError::bad_request("reset must be a list of setting names")),
+            };
+            state.settings.update(changes.as_ref(), reset.as_deref())?;
+            let views: Vec<Value> = state.settings.views().iter().map(settings_view_value).collect();
+            send_json(res, 200, &Value::Array(views))?;
+        }
+        ("GET", "/api/logs") => {
+            let after = query_get(req, "after")
+                .map(|s| javafmt::parse_long(&s).ok_or_else(|| ConsoleError::bad_request(format!("after must be an integer, got '{s}'"))))
+                .transpose()?
+                .unwrap_or(0);
+            let b = LogBuffer::global();
+            let lines: Vec<Value> = b
+                .after(after)
+                .iter()
+                .map(|l| {
+                    Value::obj([
+                        ("seq", Value::Long(l.seq)),
+                        ("time", Value::Long(l.time)),
+                        ("stream", Value::Str(l.stream.clone())),
+                        ("text", Value::Str(l.text.clone())),
+                    ])
+                })
+                .collect();
+            let body = Value::obj([
+                ("lines", Value::Array(lines)),
+                ("pending", Value::Str(b.pending())),
+                ("last", Value::Long(b.last_seq())),
+            ]);
+            send_json(res, 200, &body)?;
+        }
+        ("POST", "/api/chat") => {
+            if !is_json(req.header("content-type")) {
+                send_openai_error(res, 415, "Content-Type must be application/json", "invalid_request_error", None)?;
+                return Ok(());
+            }
+            let body = parse_body_object(req)?;
+            let model = str_field(&body, "model");
+            if let Err(e) = state.models.resolve(model.as_deref()) {
+                send_openai_error(res, 404, e.message(), "invalid_request_error", Some("model_not_found"))?;
+                return Ok(());
+            }
+            send_openai_error(res, 501, "Unsupported(console chat loop — WP W3)", "invalid_request_error", None)?;
+        }
+        _ => {
+            if req.method == "POST" && path.starts_with("/api/jobs/") && path.ends_with("/cancel") {
+                let id = percent_decode(&path["/api/jobs/".len()..path.len() - "/cancel".len()], false);
+                state.models.cancel(&id)?;
+                send_json(res, 200, &Value::obj([("cancelled", Value::Str(id))]))?;
+                return Ok(());
+            }
+            if path.starts_with("/api/integrations/") {
+                if state.models.loaded().is_empty() {
+                    return Err(ConsoleError::conflict(
+                        "no model is loaded: load one first (Models page; for coding use a context of 32768 and 2 slots)",
+                    ));
+                }
+                send_unsupported(res, "coding-agent integration configs", "W4")?;
+                return Ok(());
+            }
+            if path == "/api/tools" || path.starts_with("/api/tools/") {
+                if path.contains("/mcp") {
+                    send_unsupported(res, "MCP servers", "W5")?;
+                } else {
+                    send_unsupported(res, "built-in tools", "W4")?;
+                }
+                return Ok(());
+            }
+            if path == "/api/images" {
+                send_unsupported(res, "image upload for chat tools", "W4/W6")?;
+                return Ok(());
+            }
+            if path.starts_with("/api/audio") || path.starts_with("/api/video") {
+                send_unsupported(res, "media controllers", "W6")?;
+                return Ok(());
+            }
+            res.send_str(
+                404,
+                "application/json",
+                &error_json("invalid_request_error", &format!("not found: {path}")),
+            )?;
+        }
+    }
+    Ok(())
+}

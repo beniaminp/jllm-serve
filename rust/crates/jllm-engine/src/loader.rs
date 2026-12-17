@@ -62,7 +62,8 @@ pub struct Source {
 /// order here; [`Loaded::close`] closes the engine (the weights are released when the last `Arc` goes).
 pub struct Loaded {
     pub weights: Arc<ModelWeights>,
-    pub engine: Engine,
+    /// The first slot's engine (`Arc` so that a `SlotPool` and the web console's `LoadedModel` can share it).
+    pub engine: Arc<Engine>,
 }
 
 impl Loaded {
@@ -71,6 +72,10 @@ impl Loaded {
     }
 
     pub fn engine(&self) -> &Engine {
+        &self.engine
+    }
+
+    pub fn engine_arc(&self) -> &Arc<Engine> {
         &self.engine
     }
 
@@ -312,11 +317,13 @@ impl ModelLoader {
             eprintln!("Backend: {}, ctx={}, batch={}, kv={}{}{}", backend.name(), ctx, batch_size, kv, q4, q8);
             let eos = Self::eos_ids(p.dir.as_deref(), &p.tok, &p.arch)?;
             let fmt = Self::chat_format(&p, &p.arch, &p.tok)?;
-            let engine = Engine::builder(backend, p.tok.clone(), p.arch.core(), &eos)
-                .queue_timeout_ms(s.get_long("server.queue-timeout-ms")? as u64)
-                .template(fmt)
-                .build()
-                .map_err(engine_error)?;
+            let engine = Arc::new(
+                Engine::builder(backend, p.tok.clone(), p.arch.core(), &eos)
+                    .queue_timeout_ms(s.get_long("server.queue-timeout-ms")? as u64)
+                    .template(fmt)
+                    .build()
+                    .map_err(engine_error)?,
+            );
             Self::constraints(s, &engine)?;
             let prompt_cache_mb = s.get_long("engine.prompt-cache-mb")?;
             if prompt_cache_mb < 0 {
