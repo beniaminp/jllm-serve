@@ -347,8 +347,14 @@ take about 1 s.
 * **AudioBench** is timing-only; the ignored `audio_bench_whisper_metal_stages` ports its stage loop on the tiny
   fixture, not real audio or real speech models, and its timings on the emulator are meaningless for speed.
 * **Actual performance on Apple Silicon** (the Java real-GPU numbers in docs/21 §21.6/21.13) is not measured.
-* **`WhisperModel`/`AudioSettings` wiring** (`audio.backend = cpu|metal|auto`, `audio.metal.decoder`,
-  `model.audio` selection) is A5/SV; `try_create_with` is the seam it will call.
+* **`WhisperModel`/`AudioSettings` wiring** is now done: media's `WhisperModel::load` and the server's
+  `WhisperModel::load_with` call `whisper_metal_loader::select_net` with Java's backend rules (`cpu`, `metal`, and `auto`
+  falling back to the CPU with `whisper: Metal not used (<error>), falling back to the CPU`), and `AudioModels` passes
+  `audio.backend`, `audio.metal.decoder`, `audio.threads` and `audio.resident-mb` (the last is still ignored because A2
+  keeps resident floats). The model and the Metal net share one `Arc<WhisperWeights>`, so a failed GPU build leaves the
+  CPU fallback's weights intact. `audio.metalExact` remains the `JLLM_AUDIO_METAL_EXACT` environment variable (Java's
+  `-Djllm.audio.metalExact`) and `audio.metal.decoder` is passed to the loader (Java's `-Djllm.audio.metalDecoder`
+  override is `JLLM_AUDIO_METAL_DECODER`). `sessionOf` is wired through `WhisperCpu::session_of` for word timestamps.
 * **f16 or BF16 checkpoint fixtures** are not committed; the `source_f32` branch and the `hf`/`fh` writers are
   checked by the kernel test and the weight-selection table but not against a real f16 Whisper checkpoint on the
   emulator.

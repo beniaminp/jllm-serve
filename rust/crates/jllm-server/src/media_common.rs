@@ -140,25 +140,6 @@ pub(crate) fn jbool(b: &indexmap::IndexMap<String, Value>, key: &str, def: bool)
     }
 }
 
-/// `Json.dbl(body, key, def)`.
-pub(crate) fn jdbl(b: &indexmap::IndexMap<String, Value>, key: &str, def: f64) -> f64 {
-    match b.get(key) {
-        Some(Value::Long(n)) => *n as f64,
-        Some(Value::Double(d)) => *d,
-        Some(Value::Float(f)) => f64::from(*f),
-        _ => def,
-    }
-}
-
-pub(crate) fn jnum(b: &indexmap::IndexMap<String, Value>, key: &str, def: i64) -> i64 {
-    match b.get(key) {
-        Some(Value::Long(n)) => *n,
-        Some(Value::Double(d)) => *d as i64,
-        Some(Value::Float(f)) => *f as i64,
-        _ => def,
-    }
-}
-
 /// `ImageApi.num` / `VideoApi.num`: number or string parsed as Java's `Double.parseDouble(trim(s))`.
 pub(crate) fn num(
     body: &indexmap::IndexMap<String, Value>,

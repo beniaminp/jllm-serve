@@ -22,7 +22,7 @@
 
 #![forbid(unsafe_code)]
 
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use jllm_base::{Error, Result};
@@ -545,6 +545,18 @@ impl WhisperMetal {
         exact: bool,
         gpu_decoder: bool,
     ) -> Result<WhisperMetal> {
+        WhisperMetal::from_shared(Arc::new(w), k, threads, exact, gpu_decoder)
+    }
+
+    /// As [`from_kernels`](Self::from_kernels), sharing the checkpoint's weights with the model (and its CPU fallback
+    /// net). A failed GPU build leaves the caller's `Arc` intact, so `WhisperModel.load` can fall back to the CPU.
+    pub fn from_shared(
+        w: Arc<WhisperWeights>,
+        k: MetalKernels,
+        threads: usize,
+        exact: bool,
+        gpu_decoder: bool,
+    ) -> Result<WhisperMetal> {
         let cfg = w.cfg.clone();
         let state = GpuState::new(k, &w, exact, gpu_decoder)?;
         let device = format!(
@@ -553,7 +565,7 @@ impl WhisperMetal {
             if exact { ", exact" } else { "" },
             if gpu_decoder { "" } else { ", decoder on the CPU" }
         );
-        let cpu = WhisperCpu::new(w, threads);
+        let cpu = WhisperCpu::from_shared(w, threads);
         Ok(WhisperMetal {
             cpu,
             c: cfg,

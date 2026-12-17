@@ -12,6 +12,7 @@ use std::path::Path;
 use std::time::Instant;
 
 use jllm_base::{Error, Result, Settings};
+use jllm_engine::loader::ModelLoader;
 use jllm_model::hub::HuggingFaceHub;
 
 use super::audio_api::WhisperDefaults;
@@ -23,10 +24,7 @@ use super::wav;
 use super::whisper_transcriber::{NoHooks, Options};
 use crate::javastr;
 
-/// Downloads (when missing) and loads the checkpoint named by `repo` as an audio model.
-///
-/// The Java `ModelLoader.download` (WP L1) is not ported; when the folder has no `config.json` this uses the existing
-/// [`HuggingFaceHub::download`] for the repository's metadata and weight shards.
+/// Downloads (when missing) and loads the checkpoint named by `repo` as an audio model (`AudioCli.load`).
 pub fn load(
     s: &Settings,
     hub: &HuggingFaceHub,
@@ -36,7 +34,12 @@ pub fn load(
     let base = Path::new(s.get("model.dir")?);
     let dir = base.join(repo.replace('/', "_"));
     if !dir.join("config.json").is_file() {
-        hub.download(repo, "main", &dir)?;
+        let ls = s.with(&[
+            ("model.repo", repo),
+            ("model.gguf-file", ""),
+            ("model.gguf-quant", ""),
+        ])?;
+        ModelLoader::download(&ls, hub, repo)?;
     }
     models.load(s, hub, repo, repo, &dir)
 }

@@ -1,23 +1,23 @@
 //! Port of `server/AudioRoutes.java` (and the endpoint logic of `audio/AudioApi.java` it calls):
 //! `POST /v1/audio/transcriptions`, `/v1/audio/translations`, `/v1/audio/speech` and `GET /api/audio/models`.
 //!
-//! The audio front end (`AudioDecoder`, `Wav`, `Resampler`), the Whisper transcriber (`WhisperTranscriber` of A3)
-//! and the reply encoding (`AudioEncoder`) already exist in `jllm-media` and are wired here. The text-to-speech models
-//! (`OuteTTS`, `WavTokenizerDecoder`, `TimeStretch`) belong to WP A4; a [`SpeechModel`] is the A4 seam and
-//! [`UnavailableSpeechModel`] returns an explicit WP A4 error at the synthesis boundary after all request validation.
+//! The audio front end (`AudioDecoder`, `Wav`, `Resampler`), the Whisper transcriber (`WhisperTranscriber` of A3),
+//! the text-to-speech pipeline (`OuteTts`, `WavTokenizerDecoder`, `TimeStretch`, `Speech::synthesize_long` of A4) and
+//! the reply encoding (`AudioEncoder`) live in `jllm-media` and are wired here; `/v1/audio/speech` calls the A5
+//! `audio_api::speech` function as Java's route calls `AudioApi.speech`.
 #![forbid(unsafe_code)]
 
-use crate::media_common::{is_blank, jdbl, jnum, jstr};
+use crate::media_common::is_blank;
 use crate::multipart;
 use crate::request::Request;
 use crate::response::Response;
 use jllm_base::{json, Error, Result, Settings, Value};
-use jllm_media::audio::encoder;
+use jllm_media::audio::audio_api;
+use jllm_media::audio::metal_loader;
 use jllm_media::audio::whisper_transcriber::{Cancelled, Options as TranscribeOptions, TranscribeHooks, WhisperTranscriber};
 use jllm_media::audio::transcript::FORMATS as TRANSCRIPT_FORMATS;
-use jllm_media::audio::{
-    wav, AudioDecoder, Segment, Transcript, WhisperCpu, WhisperNet, WhisperWeights,
-};
+use jllm_media::audio::{AudioDecoder, Segment, Transcript, WhisperNet, WhisperWeights};
+pub use jllm_media::audio::{SpeechHooks, SpeechModel, SpeechOptions};
 use jllm_tokenizer::Tokenizer;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -111,11 +111,26 @@ impl WhisperModel {
         WhisperModel { net, tok, dir, backend, description }
     }
 
-    /// Loads a checkpoint directory (`model.safetensors`, `config.json`, `tokenizer.json`), on the CPU.
+    /// Loads a checkpoint directory (`model.safetensors`, `config.json`, `tokenizer.json`) on the CPU (the SV4
+    /// test/helper entry point; settings-driven loading uses [`load_with`](Self::load_with)).
     pub fn load(dir: &Path, threads: usize) -> Result<WhisperModel> {
-        let w = WhisperWeights::load(dir)?;
+        WhisperModel::load_with(dir, "cpu", threads, 0, "auto")
+    }
+
+    /// `WhisperModel.load(dir, backend, threads, residentMb, metalDecoder)`: `"cpu"` builds the CPU net, `"metal"`
+    /// requires [`WhisperMetal`](jllm_media::audio::WhisperMetal)/the A6 loader, and `"auto"` uses Metal when available
+    /// and prints Java's message and falls back to the CPU when Metal cannot be built. `resident_mb` is accepted for
+    /// the Java signature and ignored by the resident-float A2 weights port.
+    pub fn load_with(
+        dir: &Path,
+        backend: &str,
+        threads: usize,
+        _resident_mb: i64,
+        metal_decoder: &str,
+    ) -> Result<WhisperModel> {
+        let weights = Arc::new(WhisperWeights::load(dir)?);
         let tok = Arc::new(Tokenizer::load(&dir.join("tokenizer.json"))?);
-        let net = Arc::new(WhisperCpu::new(w, threads));
+        let net = metal_loader::select_net(weights, backend, threads, metal_decoder)?;
         Ok(WhisperModel::new(net, tok, Some(dir.to_path_buf())))
     }
 }
@@ -135,53 +150,6 @@ impl SpeechToText for WhisperModel {
     ) -> Result<Transcript> {
         let t = WhisperTranscriber::new(self.net.as_ref(), self.tok.as_ref(), self.dir.as_deref())?;
         t.transcribe(audio, o, hooks)
-    }
-}
-
-/// The text-to-speech pipeline seam (`SpeechModel` of A4).
-#[derive(Clone, Debug)]
-pub struct SpeechOptions {
-    pub speed: f64,
-    pub temperature: f64,
-    pub seed: i64,
-    pub max_frames: i32,
-}
-
-impl Default for SpeechOptions {
-    fn default() -> Self {
-        SpeechOptions { speed: 1.0, temperature: 0.1, seed: -1, max_frames: 0 }
-    }
-}
-
-pub trait SpeechModel: Send + Sync {
-    fn sample_rate(&self) -> i32;
-    fn voices(&self) -> Vec<String>;
-    fn describe(&self) -> String;
-    /// `SpeechModel.synthesize`: mono samples in [-1, 1] at `sample_rate()`. `Err(InvalidArgument)` becomes a 400,
-    /// `Err(Other(Cancelled))` a 499, `Err(Unsupported)` names the missing work package.
-    fn synthesize(&self, text: &str, voice: Option<&str>, o: &SpeechOptions) -> Result<Vec<f32>>;
-}
-
-/// Boundary until A4: a metadata-only TTS model whose synthesis fails naming WP A4.
-pub struct UnavailableSpeechModel {
-    pub voices: Vec<String>,
-    pub description: String,
-}
-
-impl SpeechModel for UnavailableSpeechModel {
-    fn sample_rate(&self) -> i32 {
-        24000
-    }
-    fn voices(&self) -> Vec<String> {
-        self.voices.clone()
-    }
-    fn describe(&self) -> String {
-        self.description.clone()
-    }
-    fn synthesize(&self, _text: &str, _voice: Option<&str>, _o: &SpeechOptions) -> Result<Vec<f32>> {
-        Err(Error::Unsupported(
-            "text-to-speech synthesis (OuteTTS / WavTokenizerDecoder) belongs to WP A4".into(),
-        ))
     }
 }
 
@@ -255,9 +223,25 @@ impl AudioModels {
         })
     }
 
-    /// Loads a Whisper checkpoint directory and registers it.
+    /// Loads a Whisper checkpoint directory on the CPU and registers it.
     pub fn load_whisper(&self, id: &str, source: &str, dir: &Path, threads: usize) -> Result<()> {
-        let m = WhisperModel::load(dir, threads)?;
+        self.load_whisper_with(id, source, dir, "cpu", threads, 0, "auto")
+    }
+
+    /// Loads a Whisper checkpoint directory with the Java backend selection (`audio.backend`, `audio.threads`,
+    /// `audio.resident-mb`, `audio.metal.decoder`) and registers it.
+    #[allow(clippy::too_many_arguments)]
+    pub fn load_whisper_with(
+        &self,
+        id: &str,
+        source: &str,
+        dir: &Path,
+        backend: &str,
+        threads: usize,
+        resident_mb: i64,
+        metal_decoder: &str,
+    ) -> Result<()> {
+        let m = WhisperModel::load_with(dir, backend, threads, resident_mb, metal_decoder)?;
         self.add_stt(id, source, Arc::new(m))
     }
 
@@ -664,136 +648,21 @@ impl AudioRoutes {
             }
         };
         let tts = m.tts.expect("resolved text-to-speech model");
-        let r = self.speech_api(tts.as_ref(), &self.decoder, &body, self.settings.tts_max_chars, &req.cancel);
-        send_reply(res, &r)
+        let body = Value::Object(body);
+        let cancel = || req.cancel.is_set();
+        let r = audio_api::speech(
+            tts.as_ref(),
+            &self.decoder,
+            &body,
+            self.settings.tts_max_chars,
+            &cancel,
+        );
+        send_reply(
+            res,
+            &Reply { status: r.status, content_type: r.content_type, body: r.body },
+        )
     }
 
-    fn speech_api(
-        &self,
-        model: &dyn SpeechModel,
-        tools: &AudioDecoder,
-        body: &indexmap::IndexMap<String, Value>,
-        max_chars: usize,
-        cancel: &crate::CancelFlag,
-    ) -> Reply {
-        let input = match body.get("input") {
-            Some(Value::Str(s)) => Some(s.as_str()),
-            _ => None,
-        };
-        let Some(input) = input else {
-            return Reply::bad("'input' (the text to speak) is required");
-        };
-        if is_blank(input) {
-            return Reply::bad("'input' (the text to speak) is required");
-        }
-        let format = jstr(body, "response_format", "wav");
-        if !encoder::FORMATS.contains(&format) {
-            return Reply::bad(&format!("response_format must be one of [{}]", encoder::FORMATS.join(", ")));
-        }
-        let speed = jdbl(body, "speed", 1.0);
-        if !(0.25..=4.0).contains(&speed) {
-            return Reply::bad("speed must be between 0.25 and 4.0");
-        }
-        let voice = match body.get("voice") {
-            Some(Value::Str(s)) => Some(s.as_str()),
-            _ => None,
-        };
-        let voices = model.voices();
-        if let Some(v) = voice
-            && !is_blank(v) && !voices.iter().any(|x| x == v) && v != "default" {
-                return Reply::bad(&format!("unknown voice '{v}'; available: [{}]", voices.join(", ")));
-            }
-        let mut o = SpeechOptions { speed, temperature: 0.1, seed: -1, max_frames: 0 };
-        if body.contains_key("temperature") {
-            o.temperature = jdbl(body, "temperature", 0.1);
-        }
-        if body.contains_key("seed") {
-            o.seed = jnum(body, "seed", -1);
-        }
-        let out = self.synthesize_long(model, input, voice, &o, max_chars, cancel);
-        let pcm = match out {
-            Ok(p) => p,
-            Err(SynthError::Invalid(m)) => return Reply::bad(&m),
-            Err(SynthError::Cancelled) => {
-                return Reply::error(499, "cancelled", "invalid_request_error", Some("cancelled"))
-            }
-            Err(SynthError::Io(m)) => return Reply::bad(&m),
-            Err(SynthError::Unsupported(m)) => {
-                return Reply::error(500, &format!("unsupported: {m}"), "server_error", None)
-            }
-        };
-        match encoder::encode(format, &pcm, model.sample_rate(), tools) {
-            Ok(out) => Reply {
-                status: 200,
-                content_type: encoder::content_type(format)
-                    .replace("rate=24000", &format!("rate={}", model.sample_rate())),
-                body: out,
-            },
-            Err(e) => match e {
-                Error::Unsupported(m) => Reply::error(500, &format!("unsupported: {m}"), "server_error", None),
-                other => Reply::bad(&other.to_string()),
-            },
-        }
-    }
-
-    fn synthesize_long(
-        &self,
-        model: &dyn SpeechModel,
-        text: &str,
-        voice: Option<&str>,
-        o: &SpeechOptions,
-        max_chars: usize,
-        cancel: &crate::CancelFlag,
-    ) -> std::result::Result<Vec<f32>, SynthError> {
-        let len = text.encode_utf16().count();
-        if len > max_chars {
-            return Err(SynthError::Invalid(format!(
-                "input is {len} characters; at most {max_chars} per request (audio.tts.max-chars)"
-            )));
-        }
-        let pieces = speech_split(text, 220);
-        let mut parts: Vec<Vec<f32>> = Vec::new();
-        let mut plain = o.clone();
-        plain.speed = 1.0;
-        let pause = (model.sample_rate() * 25 / 100).max(0) as usize;
-        let voice_param = match voice {
-            Some("default") | None => None,
-            Some(v) if is_blank(v) => None,
-            Some(v) => Some(v),
-        };
-        for (i, piece) in pieces.iter().enumerate() {
-            if cancel.is_set() {
-                return Err(SynthError::Cancelled);
-            }
-            let p = model
-                .synthesize(piece, voice_param, &plain)
-                .map_err(|e| match e {
-                    Error::InvalidArgument(m) => SynthError::Invalid(m),
-                    Error::Unsupported(m) => SynthError::Unsupported(m),
-                    other if is_cancelled(&other) => SynthError::Cancelled,
-                    other => SynthError::Io(other.to_string()),
-                })?;
-            parts.push(p);
-            if i + 1 < pieces.len() {
-                parts.push(vec![0.0; pause]);
-            }
-        }
-        let pcm = wav::concat(&parts);
-        if (o.speed - 1.0).abs() > 0.0 {
-            // TimeStretch is WP A4; it sits after synthesis at the pipeline boundary.
-            return Err(SynthError::Unsupported(
-                "speed adjustment (TimeStretch) belongs to WP A4".into(),
-            ));
-        }
-        Ok(pcm)
-    }
-}
-
-enum SynthError {
-    Invalid(String),
-    Cancelled,
-    Io(String),
-    Unsupported(String),
 }
 
 struct Prepared {
@@ -863,111 +732,5 @@ fn is_cancelled(e: &Error) -> bool {
     match e {
         Error::Other(o) => o.downcast_ref::<Cancelled>().is_some(),
         _ => false,
-    }
-}
-
-/// `Speech.split`: sentence ends, then commas and spaces, into pieces of at most `max` UTF-16 units.
-fn speech_split(text: &str, max: usize) -> Vec<String> {
-    let max = max.max(1);
-    let t: String = jllm_base::javafmt::trim(text)
-        .split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ");
-    let chars: Vec<char> = t.chars().collect();
-    let len = |s: &str| s.encode_utf16().count();
-    let mut out: Vec<String> = Vec::new();
-    let mut cur = String::new();
-    let mut i = 0;
-    while i < chars.len() {
-        let mut end = i;
-        while end < chars.len() {
-            let c = chars[end];
-            end += 1;
-            if matches!(c, '.' | '!' | '?' | '。' | '！' | '？' | '\n')
-                && (end >= chars.len() || chars[end] == ' ')
-            {
-                break;
-            }
-        }
-        let sentence: String = chars[i..end].iter().collect();
-        let sentence = jllm_base::javafmt::trim(&sentence).to_string();
-        i = end;
-        if sentence.is_empty() {
-            continue;
-        }
-        if len(&sentence) > max {
-            if !cur.is_empty() {
-                out.push(std::mem::take(&mut cur));
-            }
-            split_long(&sentence, max, &mut out);
-        } else if !cur.is_empty() && len(&cur) + 1 + len(&sentence) > max {
-            out.push(std::mem::take(&mut cur));
-            cur.push_str(&sentence);
-        } else {
-            if !cur.is_empty() {
-                cur.push(' ');
-            }
-            cur.push_str(&sentence);
-        }
-    }
-    if !cur.is_empty() {
-        out.push(cur);
-    }
-    if out.is_empty() {
-        out.push(t);
-    }
-    out
-}
-
-/// `Speech.splitLong`: cut at `,;:` before `max` (if far enough), else at the last space, else hard at `max`; the
-/// cut punctuation stays in the piece and the rest starts after it. Indices are character indices; for ASCII, where
-/// punctuation and spaces live, UTF-16 units and characters are the same.
-fn split_long(s: &str, max: usize, out: &mut Vec<String>) {
-    let mut rest: Vec<char> = s.chars().collect();
-    let unit_len = |v: &[char]| -> usize { v.iter().map(|c| c.len_utf16()).sum() };
-    while unit_len(&rest) > max {
-        let c = rest.clone();
-        // Java lastIndexBefore(rest, ",;:", max): i < min(max, len)
-        let mut cut: i32 = -1;
-        let mut units = 0usize;
-        for (idx, ch) in c.iter().enumerate() {
-            if idx >= max || units >= max {
-                break;
-            }
-            if matches!(ch, ',' | ';' | ':') {
-                cut = idx as i32;
-            }
-            units += ch.len_utf16();
-        }
-        if cut < (max / 3) as i32 {
-            // Java rest.lastIndexOf(' ', max): the last space at index <= max
-            let mut last = -1i32;
-            let mut u = 0usize;
-            for (idx, ch) in c.iter().enumerate() {
-                if idx > max {
-                    break;
-                }
-                if *ch == ' ' && u <= max {
-                    last = idx as i32;
-                }
-                u += ch.len_utf16();
-            }
-            cut = last;
-        }
-        if cut <= 0 {
-            cut = max as i32;
-        }
-        let cut = (cut as usize).min(c.len());
-        let extra = cut < c.len() && matches!(c[cut], ',' | ';' | ':');
-        let take = (cut + usize::from(extra)).min(c.len());
-        let head: String = c[..take].iter().collect();
-        out.push(jllm_base::javafmt::trim(&head).to_string());
-        let skip = (cut + 1).min(c.len());
-        let tail: String = c[skip..].iter().collect();
-        rest = jllm_base::javafmt::trim(&tail).chars().collect();
-    }
-    if !rest.is_empty() {
-        let s: String = rest.iter().collect();
-        out.push(jllm_base::javafmt::trim(&s).to_string());
     }
 }

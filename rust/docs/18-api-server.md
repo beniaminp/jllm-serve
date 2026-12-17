@@ -44,9 +44,10 @@ The same front desk also serves three media counters:
 * **video** — `POST /v1/videos/generations` and `/v1/videos/encode` (pictures in, a clip out), with the same streaming
   shape plus a frame-decoding event, and `/v1/videos/files/<id>.<ext>`;
 * **audio** — `POST /v1/audio/transcriptions`, `/v1/audio/translations` and `/v1/audio/speech`, plus the model list at
-  `/api/audio/models`. Whisper transcription is already wired; speech synthesis and the diffusion/video pipelines are
-  later work packages, so the counter checks the whole order, parses every field, and only at the kitchen door returns
-  a clear "WP D4 / D6 / A4 not built yet" error instead of pretending.
+  `/api/audio/models`. Whisper transcription (A2/A3, now with the A6 Metal backend and Java's CPU/Metal/auto fallback)
+  and OuteTTS speech synthesis (A4: `OuteTts`, `Speech::synthesize_long`, `TimeStretch`, `AudioEncoder`) are wired
+  through `jllm-media`; only the image and video pipelines still return explicit "WP D4 / D6 not built yet" errors at
+  their kitchen doors.
 
 ## 18.2 The API server and its routes
 
@@ -350,22 +351,27 @@ JSON `{"text":…}`, text with newline, SRT/VTT, verbose JSON with rounded times
 `transcript.progress {type,progress}` after each window, `transcript.text.segment {type,id,start,end,text}` per
 segment, final `transcript.text.done {type,text,language,duration,transcript:<verbose>}`, then `data: [DONE]`; errors in
 the middle become `{"type":"error","error":{"message":…,"type":"invalid_request_error"}}`. Cancellation is 499
-`cancelled` in the non-stream reply. `WhisperModel::load` wires the existing A2/A3 `WhisperCpu`/`WhisperTranscriber`
-and tokenizer; `AudioSettings` supplies `audio.stt.fallback` and `audio.stt.condition-on-previous`.
+`cancelled` in the non-stream reply. `WhisperModel::load_with` wires the A2 `WhisperCpu` / A6 `WhisperMetal` through
+`jllm_media::audio::metal_loader::select_net` with Java's backend rules (`cpu`, `metal` failing with
+`the Metal backend is not available`, `auto` falling back to the CPU with the Java message) and the
+`WhisperTranscriber`/tokenizer; `AudioSettings` supplies `audio.stt.fallback` and `audio.stt.condition-on-previous`.
+`AudioModels::load_whisper_with` takes `backend`, `resident_mb` and `metal_decoder`; the legacy `load_whisper` helper
+uses CPU.
 
 Speech protocol: JSON body; `input` non-blank required; `response_format` default `wav` in
 `wav,pcm,mp3,opus,aac,flac`; `speed` default 1 in [0.25,4]; `voice` blank or `"default"` allowed, otherwise must be in
 the model's voices (400 otherwise); `temperature` default 0.1 and `seed` default -1 if present; `audio.tts.max-chars`
-(settings, default 4096) rejects longer input. `Speech.split` cuts at sentence ends then commas/spaces into 220-char
-pieces joined by 250 ms silence, then the speed change (`TimeStretch`) is applied; `AudioEncoder.encode` writes WAV/PCM
-in Rust or calls ffmpeg for mp3/opus/aac/flac (400 when ffmpeg is unavailable). Content type rate is rewritten from
-24000 to the model's sample rate. Errors: `400` for bad input/format/voice/speed/encoder failure, `500` for the
-unported TTS pipeline, `499` for cancellation.
-
-A4 boundary: `SpeechModel` is the trait; `UnavailableSpeechModel` returns `Unsupported` naming `WP A4` for synthesis;
-`TimeStretch` (speed != 1) also returns an explicit `WP A4` error after synthesis, because WP A4 owns the stretch code.
-All validation, splitting and encoding still run in Rust. Tests use a fake `SpeechModel` (a tone) and a fake
-`SpeechToText` plus the tiny Whisper checkpoint.
+(settings, default 4096) rejects longer input. The route maps the JSON object to `Value::Object` and calls
+`jllm_media::audio::audio_api::speech` exactly as Java's `AudioRoutes` calls `AudioApi.speech`: `Speech.split` cuts at
+sentence ends then commas/spaces into 220-char pieces joined by 250 ms silence, `Speech::synthesize_long` synthesizes
+each piece (real `OuteTts` when loaded, or a test/fake `SpeechModel`), the speed change (`TimeStretch` WSOLA) is
+applied, and `AudioEncoder.encode` writes WAV/PCM in Rust or calls ffmpeg for mp3/opus/aac/flac (400 when ffmpeg is
+unavailable). Content type rate is rewritten from 24000 to the model's sample rate. Errors: `400` for bad
+input/format/voice/speed/encoder failure, `499` for cancellation. There is no `WP A4` boundary or `UnavailableSpeechModel`
+any more; the server `SpeechModel`/`SpeechOptions` are re-exports of the A4 types from `jllm_media`. Tests use a fake
+`SpeechModel` (a tone) to verify the real stretch/synthesis pipeline, a fake `SpeechToText` plus the tiny Whisper
+checkpoint for transcription, and an optional real OuteTTS model test that prints `SKIPPED` when the model/codec are
+absent.
 
 ## 18.5 The shared multipart reader
 
@@ -409,7 +415,7 @@ RIFF\r\n\0\1--x\r\n
 | `server/OpenAiFeatures.java` | `src/openai.rs` | options, parse, priority, logit_bias, format, fim_prompt, select, total, logprob renderers |
 | `server/ImageHttp.java` + `diffusion/ImageApi.java` | `src/image_http.rs` (`ImageHttp`, `ImagePipeline` trait, `UnavailableImagePipeline`) | D4 behind the pipeline trait |
 | `server/VideoHttp.java` + `diffusion/VideoApi.java` | `src/video_http.rs` (`VideoHttp`, `VideoPipeline`, `VideoEncoder` traits, unavailable defaults) | D6 behind the traits |
-| `server/AudioRoutes.java` + endpoint parts of `audio/AudioApi.java` | `src/audio_routes.rs` (`AudioRoutes`, `AudioModels`, `SpeechToText`, `SpeechModel`, `WhisperModel`, `AudioSettings`, `Reply`) | Whisper A2/A3 wired; A4 behind `SpeechModel` |
+| `server/AudioRoutes.java` + endpoint parts of `audio/AudioApi.java` | `src/audio_routes.rs` (`AudioRoutes`, `AudioModels`, `SpeechToText`, `SpeechModel`, `WhisperModel`, `AudioSettings`, `Reply`) | Whisper A2/A3/A6 wired; speech calls `jllm_media::audio::audio_api::speech` with A4 `OuteTts`/`Speech`/`TimeStretch` |
 | `diffusion/Multipart.java`, `audio/Multipart.java` | `src/multipart.rs` | one module, both semantics |
 | `diffusion/ImageStore.java`, `diffusion/VideoStore.java` | `media_common::MediaStore<T>` | bounded LRU by count and bytes, access-order |
 | `audio/Transcript.java` renderings | `jllm-media/src/audio/transcript.rs` (used directly) | exact byte output already checked by A3 |
@@ -432,7 +438,7 @@ in any new module; each module starts with `#![forbid(unsafe_code)]`.
 | Java `Json` numbers: `Long` / `Double`; `Float` for `logprob`, `bytes` ints, `tokens_per_second` | `Value::Long` / `Double` / `Float` with `Json.write` matching `Double.toString`/`Float.toString` | byte-identical JSON output |
 | `ImagePipeline` / `Imaging` | `ImagePipeline` trait + `UnavailableImagePipeline` naming `WP D4` | D4 unported; protocol/validation complete, pipeline seam explicit |
 | `VideoPipeline` / `VideoEncoder` | traits + unavailable implementations naming `WP D6` | D6 unported; encode of different-sized frames uses `Imaging.resize` (D4) so it returns a `WP D4` error |
-| `OuteTts`, `WavTokenizerDecoder`, `TimeStretch` | `SpeechModel` trait + `UnavailableSpeechModel` naming `WP A4`; `speed != 1` names `WP A4` after synthesis | A4 unported; speech validation/encoding complete |
+| `OuteTts`, `WavTokenizerDecoder`, `TimeStretch` | re-exported `jllm_media::audio::{SpeechModel, SpeechOptions, SpeechHooks}`; `audio_api::speech` drives `Speech::synthesize_long` and WSOLA `TimeStretch` | A4 is real; `OuteTts::load` uses `ModelLoader` and Hub codec download; speed 2 returns stretched audio as in Java |
 | `Speech.split` indexes UTF-16 chars | Rust iterates characters; `split` follows the punctuation/space algorithm | ASCII/latin cases match; exotic UTF-16 edge cases around max-length cuts may differ in index arithmetic |
 | Image/Video streaming error after headers were sent: Java catches `ApiException`, calls `res.send`, which throws `IllegalStateException` and cuts the connection | returns `io::Error` after start so SV1 closes the connection (no chunk terminator) | deterministic cut-off, same client-visible result |
 | `ImageStore`/`VideoStore` use `SecureRandom` | 12 bytes from `/dev/urandom` (fallback time/pid/hash) | unguessable ids still; no crypto crate dependency needed |
@@ -447,7 +453,7 @@ A5's `AudioSettings`), and `video.ffmpeg`/`video.format` through `VideoConfig` c
 
 ## 18.8 How it is checked
 
-`cargo test -p jllm-server` (49 tests: 7 unit, 24 connection, 1 differential, 10 `api`, 7 `media`).
+`cargo test -p jllm-server` (51 tests: 7 unit, 24 connection, 1 differential, 10 `api`, 9 `media`).
 
 ### `tests/api.rs` — port of `ServerTest.java`
 
@@ -498,18 +504,27 @@ checks with the same request bodies and assertions:
   file hit, streaming events, `/v1/videos/encode` with two tiny PNG frames, 15 validation cases, no-ffmpeg mp4 refusal and
   webp default, unavailable pipeline/encoder naming `WP D6`.
 * `audio_routes_speech_and_models`: `/api/audio/models`, `/v1/models`, speech wav sample count 6000 and pcm byte count
-  12000 (the `AudioTest.Tone` fake), speed 2 explicit `WP A4` TimeStretch boundary, five validation 400s, mp3 without
-  ffmpeg 400, 405s, model resolution (single model by any name, no STT 404 `model_not_found`, two models unknown name
-  404 naming loaded models), unavailable TTS model naming `WP A4`.
+  12000 (the `AudioTest.Tone` fake), speed 2 succeeds through real A4 WSOLA time stretch (~3000 samples), five validation
+  400s, mp3 without ffmpeg 400, 405s, model resolution (single model by any name, no STT 404 `model_not_found`, two
+  models unknown name 404 naming loaded models).
 * `audio_transcription_protocol_with_fake_stt`: real HTTP multipart with `fixtures/server/media/tiny.wav`, JSON/text/
   verbose_json with `timestamp_granularities[]=word`, srt/vtt, streaming progress/segment/done/[DONE], bad request still
   plain 400 before streaming, format/temperature/no-file/unreadable errors.
 * `audio_whisper_wiring_with_tiny_checkpoint`: loads `src/test/resources/audio/tiny-whisper` (skips if absent), real
   `WhisperModel::load` via `WhisperCpu`, transcribes `tiny.wav` over HTTP, verbose JSON, klingon language 400 and
   English-only translation 400.
+* `whisper_backend_selection_metal_auto_cpu`: on the tiny Whisper checkpoint checks the server `WhisperModel::load_with`
+  and `AudioModels::load_whisper_with` backend rules: `cpu` is CPU, `auto` is Metal when `metal_loader::metal_available()`
+  else CPU, explicit `metal` succeeds on Metal or fails with `the Metal backend is not available`; registers the
+  `auto` model in the registry with the matching backend name.
+* `audio_speech_uses_real_outetts_when_the_model_is_present`: if `JLLM_OUTETTS_DIR` or
+  `models/OuteAI_OuteTTS-0.3-500M` and the codec are present, loads real `OuteTts` through `OuteTts::load`, registers it
+  in the server `AudioModels`, calls `/v1/audio/speech` and asserts a non-empty WAV; otherwise prints a clear `SKIPPED`
+  message and passes.
 * `replay_media_validation_fixture`: reads `fixtures/server/media/replay.json` (16 cases: method/path/content-type/body
   → status + error substring over all three media handlers; plus expected image/video model objects) and replays them;
-  missing fixture skips with a message.
+  missing fixture skips with a message. The former `WP A4` speech case now expects 200 with `speed: 2` through the real
+  stretch path.
 
 Committed tiny fixtures: `fixtures/server/tokenizer.json` (4 KB), `fixtures/server/transcripts/*.json`,
 `fixtures/server/media/tiny.png` (4×4 red, 73 bytes), `tiny.wav` (0.2 s 440 Hz, 16 kHz), `replay.json`.
@@ -517,12 +532,14 @@ Committed tiny fixtures: `fixtures/server/tokenizer.json` (4 KB), `fixtures/serv
 
 ## 18.9 What is not done
 
-* **D4 / D6 / A4 pipelines** — image generation (`ImagePipeline`, `Imaging`, `ImageApi` internals), video generation and
-  encoders (`VideoPipeline`, `VideoEncoder`, `VideoApi` internals), and speech synthesis (`OuteTts`,
-  `WavTokenizerDecoder`, `TimeStretch`) are not ported. The HTTP protocol, multipart/JSON parsing, validation, routing,
-  status codes, SSE events, stores and response shapes are complete; only the pipeline traits return explicit
-  `WP D4` / `WP D6` / `WP A4` errors. Image `mask` decoding currently validates and passes the decoded RGB bytes;
-  computing the inpaint mask pixels and `ImagePipeline.validate` area/strength checks beyond the API checks wait for D4.
+* **D4 / D6 pipelines** — image generation (`ImagePipeline`, `Imaging`, `ImageApi` internals) and video generation and
+  encoders (`VideoPipeline`, `VideoEncoder`, `VideoApi` internals) are not in this tree. The HTTP protocol,
+  multipart/JSON parsing, validation, routing, status codes, SSE events, stores and response shapes are complete; only
+  the image/video pipeline traits return explicit `WP D4` / `WP D6` errors. The speech path is real A4 (`OuteTts`,
+  `Speech::synthesize_long`, `TimeStretch`) through `audio_api::speech`; only loading a real OuteTTS model in the
+  server test skips when its large checkpoint/codec are absent. Image `mask` decoding currently validates and passes
+  the decoded RGB bytes; computing the inpaint mask pixels and `ImagePipeline.validate` area/strength checks beyond the
+  API checks wait for D4.
 * **Vision picture messages** (`engine.vision()`, `ImageParts.extract` + `MediaPrompt` build): the engine has no vision
   projector until WP V2/V3; a request with an `image_url` part is still validated and returns 400 `cannot see images`
   without a projector, and the explicit `WP V2/V3` error when the model claims embeds support.
@@ -533,8 +550,11 @@ Committed tiny fixtures: `fixtures/server/tokenizer.json` (4 KB), `fixtures/serv
   tokenizer instead of downloading the 11 MB Qwen tokenizer. With `fixtures/cache/models/Qwen3-0.6B-Q8_0.gguf` present,
   a later integration test can run the same transcript tests against the real vocabulary.
 * **Web console** (`W1–W7`) reusing `OpenAiFeatures` and `AudioApi`/`ImageApi`/`VideoApi` protocols: not here.
-* **A5 audio settings/loading** (`AudioModels` loader for OuteTTS/Whisper model directories, `AudioSettings` full
-  validation): `AudioModels::load_whisper` is wired for tests; the settings/config loader is A5.
+* **A5 audio settings/loading**: the full typed `audio.*` validation, `AudioModels::load` for Whisper/OuteTTS folders,
+  `OuteTts::load` through `ModelLoader` and `AudioCli` live in `jllm-media` (A5) and are wired to this server's
+  `AudioModels` entries (`load_whisper_with`, `add_tts` with a real `OuteTts`); the SV4 route module keeps its smaller
+  `AudioSettings { stt_fallback, stt_condition_on_previous, tts_max_chars }` for request handling, and the server's
+  startup/config loader (`serve --audio.*`) remains a CLI/server assembly step outside this crate.
 * **Multipart streaming/spooling**: both Java readers keep the body in memory bounded by `server.max-body-bytes`; Rust
   does the same. Large uploads above that limit are rejected by SV1 with 413 before reaching the handler.
 * **No unsafe** in these modules; all new modules are `#![forbid(unsafe_code)]`.

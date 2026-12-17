@@ -9,18 +9,20 @@
 //! `<|space|>\n`. The model continues with the same pattern for the new words; every audio token it emits is a codec
 //! frame.
 //!
-//! `OuteTts.load` needs `ModelLoader` (WP L1), which is not ported yet: the language-model loading half returns
-//! `Error::Unsupported` and says so. Everything after a loaded [`Engine`] is here and can be built with [`OuteTts::new`].
+//! `OuteTts.load` resolves the WavTokenizer codec GGUF (next to the model folder or through the Hub) and loads the
+//! Qwen2 language model through the ordinary `ModelLoader` (work package L1), exactly as Java's `OuteTts.load`; a
+//! caller that already has an [`Engine`] and codec can still use [`OuteTts::new`].
 
 #![forbid(unsafe_code)]
 #![allow(clippy::needless_range_loop)]
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Instant;
 
 use jllm_base::{Error, Result, Settings, Value, json};
 use jllm_engine::engine::{Engine, EngineError, FinishReason};
+use jllm_engine::loader::{Loaded, ModelLoader};
 use jllm_engine::sampling::SamplingParams;
 use jllm_model::hub::HuggingFaceHub;
 
@@ -53,6 +55,9 @@ const SPEAKERS_JSON: &str = include_str!("../../../../fixtures/media/audio/outet
 
 /// OuteTTS text-to-speech over a loaded language-model [`Engine`] and WavTokenizer codec.
 pub struct OuteTts {
+    /// `Some` when the engine came from `OuteTts.load` (closing the model closes the loader's engine, as Java's
+    /// `OuteTts.close` calls `lm.close()`).
+    _lm: Option<Loaded>,
     engine: Arc<Engine>,
     codec: WavTokenizerDecoder,
     speakers: Vec<(String, Speaker)>,
@@ -75,6 +80,20 @@ impl OuteTts {
         lm_name: impl Into<String>,
     ) -> Result<OuteTts> {
         let speakers = load_speakers()?;
+        Self::with_parts(None, engine, codec, speakers, cfg, ctx, lm_arch, lm_name)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn with_parts(
+        lm: Option<Loaded>,
+        engine: Arc<Engine>,
+        codec: WavTokenizerDecoder,
+        speakers: Vec<(String, Speaker)>,
+        cfg: AudioSettings,
+        ctx: usize,
+        lm_arch: impl Into<String>,
+        lm_name: impl Into<String>,
+    ) -> Result<OuteTts> {
         let audio_base = engine.tokenizer().token_id("<|0|>");
         if audio_base < 0 || engine.tokenizer().token_id("<|4099|>") != audio_base + AUDIO_CODES - 1 {
             return Err(Error::invalid(
@@ -82,6 +101,7 @@ impl OuteTts {
             ));
         }
         Ok(OuteTts {
+            _lm: lm,
             engine,
             codec,
             speakers,
@@ -111,12 +131,51 @@ impl OuteTts {
         ok().unwrap_or(false)
     }
 
-    /// `OuteTts.load(s, hub, dir)`: loads the language model and the WavTokenizer GGUF. The language-model half uses
-    /// `ModelLoader` (WP L1), which is not ported yet; this reports that precisely instead of pretending to load.
-    pub fn load(_s: &Settings, _hub: &HuggingFaceHub, _dir: &Path) -> Result<OuteTts> {
-        Err(Error::Unsupported(
-            "OuteTts.load needs ModelLoader (WP L1), which is not ported yet".into(),
-        ))
+    /// `OuteTts.load(s, hub, dir)`: loads the language model from `dir` (a model folder under some `model.dir`) and
+    /// the WavTokenizer GGUF (`audio.codec-repo` / `audio.codec-file`, looked for in the model folders first,
+    /// downloaded when missing).
+    pub fn load(s: &Settings, hub: &HuggingFaceHub, dir: &Path) -> Result<OuteTts> {
+        let a = AudioSettings::of(s)?;
+        let speakers = load_speakers()?;
+        let codec_file = find_codec(s, hub, &a, dir)?;
+        let threads = AudioSettings::cpu_threads(s)?.max(1) as usize;
+        let codec = WavTokenizerDecoder::new(&codec_file, threads)?;
+        let abs = std::path::absolute(dir)?;
+        let parent = abs
+            .parent()
+            .map(Path::to_path_buf)
+            .unwrap_or_else(|| PathBuf::from("."));
+        let name = dir
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .ok_or_else(|| Error::invalid(format!("OuteTTS model folder has no name: {}", dir.display())))?;
+        let parent_text = parent.to_string_lossy().into_owned();
+        let quant = a.tts_quant.clone();
+        let ctx = a.tts_ctx;
+        let ctx_text = ctx.to_string();
+        let ls = s.with(&[
+            ("model.dir", parent_text.as_str()),
+            ("model.repo", name.as_str()),
+            ("model.quant", quant.as_str()),
+            ("backend.ctx", ctx_text.as_str()),
+            ("model.gguf-file", ""),
+            ("model.gguf-quant", ""),
+            ("model.revision", "main"),
+        ])?;
+        let loaded = ModelLoader::load(&ls, hub, &name)?;
+        let arch = loaded.weights().arch.core().architecture.clone();
+        let lm_name = loaded.engine().model().name().to_string();
+        let engine = loaded.engine.clone();
+        Self::with_parts(
+            Some(loaded),
+            engine,
+            codec,
+            speakers,
+            a,
+            ctx.max(0) as usize,
+            arch,
+            lm_name,
+        )
     }
 
     /// The prompt for `text` read by `voice` (`None`: the model's own voice), as the text the tokenizer sees.
@@ -304,6 +363,28 @@ impl SpeechModel for OuteTts {
         hooks.progress(n);
         pcm.ok_or_else(|| Error::format("the model produced no audio for this text"))
     }
+}
+
+/// `OuteTts.findCodec`: `audio.codec-repo` / `audio.codec-file` looked for next to `dir` and under `model.dir` first,
+/// downloaded into the first candidate's repository folder when missing.
+fn find_codec(s: &Settings, hub: &HuggingFaceHub, a: &AudioSettings, dir: &Path) -> Result<PathBuf> {
+    let repo_dir = a.codec_repo.replace('/', "_");
+    let abs = std::path::absolute(dir)?;
+    let parent = abs
+        .parent()
+        .map(Path::to_path_buf)
+        .unwrap_or_else(|| PathBuf::from("."));
+    let first = parent.join(&repo_dir).join(&a.codec_file);
+    let second = Path::new(s.get("model.dir")?).join(&repo_dir).join(&a.codec_file);
+    if first.is_file() {
+        return Ok(first);
+    }
+    if second.is_file() {
+        return Ok(second);
+    }
+    let target = first.parent().unwrap_or(&parent);
+    std::fs::create_dir_all(target)?;
+    hub.ensure(&a.codec_repo, "main", target, &a.codec_file)
 }
 
 /// `OuteTts.prompt`: the OuteTTS interface-v2 prompt for `text` in `voice`.

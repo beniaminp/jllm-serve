@@ -129,7 +129,20 @@ on each word. `prompt_text` joins words with `<|space|>`. Worked example: `Hello
 `NumberWords::of("3.14")` → `three point one four`; `"1234"` → `one thousand, two hundred and thirty-four`;
 `"1010"` → `one thousand and ten`; `"101"` → `one hundred and one`; more than 36 digits are read digit by digit.
 
-**OuteTts prompt and synthesis.** `is_oute_tts` checks `config.json`, `tokenizer_config.json` containing
+**OuteTts load and prompt/synthesis.** `OuteTts::load(s, hub, dir)` follows Java line for line: it validates
+`AudioSettings::of(s)`, loads the 10 embedded speakers (`outetts-speakers.json`, skipping a profile whose words differ
+from `OuteText::process(text)` with the Java message), finds `audio.codec-repo` / `audio.codec-file` first under
+`dir.abs().parent()/<repo with / → _>/` and then under `model.dir/<repo with / → _>/`, downloads it through
+`HuggingFaceHub::ensure` into the first folder when neither exists, opens `WavTokenizerDecoder` with
+`AudioSettings::cpu_threads(s)`, then builds the Qwen2 model through `ModelLoader::load` with the same settings
+overrides as Java (`model.dir = dir.abs().parent()`, `model.repo = dir.file_name()`, `model.quant = audio.tts.quant`,
+`backend.ctx = audio.tts.ctx`, empty `model.gguf-file` / `model.gguf-quant`, `model.revision = main`). The loaded
+engine's description (`lm.weights().arch.core().architecture`, `engine.model().name()`) and the engine's
+`Arc<Engine>` are kept together with the `ModelLoader::Loaded` ownership so dropping `OuteTts` closes the engine as
+Java's `close` closes `lm`; a constructor failure drops both `lm` and the codec. `OuteTts::new` remains for callers
+with an `Arc<Engine>` and codec already built.
+
+`is_oute_tts` checks `config.json`, `tokenizer_config.json` containing
 `<|audio_start|>`, `<|text_start|>`, `<|space|>` and not `<|c1_0|>`, and `tokenizer.json`. The 10 reference voices are
 embedded from `fixtures/media/audio/outetts-speakers.json`; each profile's words must equal `OuteText::process` of its
 text, else it is skipped with the Java message. `prompt(text, voice)` builds
@@ -198,16 +211,32 @@ the model's sample rate. `model_objects` gives `id`, `object: "model"`, `created
 "jllm-serve"`, `kind`, `backend`.
 
 `AudioModels` detects a Whisper folder (`config.json` `model_type = whisper`) or an OuteTTS folder; `load` checks
-settings, loads the model (Whisper CPU, or OuteTTS), rejects duplicate ids with `AudioModelError::AlreadyLoaded`
-(Java's `IllegalStateException`) and resolve / unload misses with `NoSuchModel` (Java's `NoSuchElementException`), so a
-server can downcast and answer 404 `model_not_found`. `resolve(kind, id)` returns the named model of that kind, or the
-only loaded model of that kind when the id is missing or unknown, or the Java error text. `AudioSettings::of` validates
+settings, loads the model (Whisper on the selected backend, or OuteTTS through `OuteTts::load`), rejects duplicate ids
+with `AudioModelError::AlreadyLoaded` (Java's `IllegalStateException`) and resolve / unload misses with `NoSuchModel`
+(Java's `NoSuchElementException`), so a server can downcast and answer 404 `model_not_found`. `resolve(kind, id)`
+returns the named model of that kind, or the only loaded model of that kind when the id is missing or unknown, or the
+Java error text. `AudioSettings::of` validates
 every `audio.*` key with Java's messages (backend / metal decoder / threads / resident MB / max seconds / upload MB
 1..4096 / max chars 16..100000 / quant via `QType::parse` / ctx ≥ 1024 / temperature 0..2 / top-k / top-p /
 repetition penalty / ffmpeg / codec file `.gguf`), resolves `backend=auto` to `cpu` when `backend=cpu`, and computes
 `max_upload_bytes = MB << 20`; `cpu_threads` follows Java's `audio.threads → backend.threads → all processors`.
-`WhisperModel::load` accepts the Java backend names; `"cpu"` and `"auto"` build `WhisperCpu`, `"metal"` fails with
-`the Metal backend is not available` (A6 not ported); `transcriber()` builds the `WhisperTranscriber` on demand.
+`AudioCli::load` computes `model.dir/<repo with / → _>`, and when `config.json` is missing downloads through
+`ModelLoader::download` with the Java overrides `model.repo`, empty `model.gguf-file` and `model.gguf-quant` before
+`AudioModels::load`; `AudioCli::speak` therefore runs the whole `OuteTts::load` → `Speech::synthesize_long` →
+`Wav` pipeline, and `AudioCli::transcribe` loads Whisper through the same `AudioModels::load`.
+
+`WhisperModel::load` accepts the Java backend names and applies Java's exact selection: `"cpu"` builds `WhisperCpu`;
+any other name tries `WhisperMetalLoader` (`jllm_metal::metal::available` with the default options, compiling
+`audio.metal` through the A6 loader, exact from `JLLM_AUDIO_METAL_EXACT`, decoder mode from `audio.metal.decoder` or
+`JLLM_AUDIO_METAL_DECODER`); `"metal"` propagates a Metal build error or fails with `the Metal backend is not
+available` when the loader returns `None`; `"auto"` prints
+`whisper: Metal not used (<error>), falling back to the CPU` and uses `WhisperCpu`. The weights are one
+`Arc<WhisperWeights>` shared by the CPU fallback net and the Metal net (the Rust analogue of Java keeping one
+`WhisperWeights` across a failed `tryCreate` and the CPU net), so `WhisperModel::weights()` is the model's weights
+regardless of backend; `transcriber()` builds the `WhisperTranscriber` on demand over the chosen net. The server
+route module (`jllm-server/src/audio_routes.rs`) uses the same selector for its `WhisperModel::load_with` /
+`AudioModels::load_whisper_with`, calls the real A4 `OuteTts`, `Speech::synthesize_long` and `TimeStretch` through
+`audio_api::speech` for `POST /v1/audio/speech`, and has no `WP A4` boundary left.
 
 ## 22.5 Decisions
 
@@ -221,14 +250,16 @@ repetition penalty / ffmpeg / codec file `.gguf`), resolves `backend=auto` to `c
 * **A4 text processing uses `unicode-normalization` and `unicode-general-category`** for Java's `Normalizer.Form.NFKD`
   and `Character.getType` in `wakati`; the 20-sentence and 420-number Python fixtures are the check.
 * **A5 is HTTP-free.** `AudioApi` returns `Reply` values and takes a `field` closure, exactly the seam both Java servers
-  share; `AudioRoutes` / controllers (SV4, W6) will adapt to their response types.
-* **The transcriber is built when asked.** `WhisperModel` stores the `WhisperCpu` and `Tokenizer` and returns a
-  borrowing `WhisperTranscriber`; no self-referential struct or `unsafe` is needed.
+  share; the server `AudioRoutes` calls `audio_api::speech` directly and adapts its `Reply`.
+* **The transcriber is built when asked.** `WhisperModel` stores `Arc<dyn WhisperNet>`, the tokenizer and the shared
+  `Arc<WhisperWeights>` and returns a borrowing `WhisperTranscriber`; no self-referential struct or `unsafe` is needed.
 * **Registry errors are typed.** `AudioModelError::{NoSuchModel, AlreadyLoaded}` inside `Error::Other`, with
   `AudioModelError::of(&Error)`, preserving Java's distinction between `NoSuchElementException` and
   `IllegalStateException` for the HTTP layer.
-* **Model loading in `AudioCli::load`** checks `model.dir/repo.replace('/', '_')`; if `config.json` is missing it calls
-  the existing `HuggingFaceHub::download` with revision `main` (the Java `ModelLoader.download` is WP L1, not ported).
+* **`OuteTts::load` uses the L1 loader.** `ModelLoader::load` returns `Loaded { weights, engine: Arc<Engine> }` so
+  `OuteTts` can keep the engine shared with its methods and still drop `Loaded` (which closes the engine and forgets
+  the paged decision) when the TTS model is released, matching Java's `OuteTts.close`. `AudioCli::load` calls
+  `ModelLoader::download` with the Java overrides when the local folder has no `config.json`.
 
 ## 22.6 Differences from Java
 
@@ -237,12 +268,14 @@ repetition penalty / ffmpeg / codec file `.gguf`), resolves `backend=auto` to `c
 * **Exceptions are `Result` values/errors.** `Cancelled` is an `Error::Other` wrapping `Cancelled`, recognised by
   `whisper_transcriber::is_cancelled`; invalid arguments are `Error::InvalidArgument` with Java's messages; I/O is
   `Error::Io`; `AudioModelError` distinguishes registry errors.
-* **No `ModelLoader` (L1).** `OuteTts::load` returns `Error::Unsupported("OuteTts.load needs ModelLoader (WP L1), which is
-  not ported yet")`; `OuteTts::new` exists for a caller with an `Arc<Engine>` + `WavTokenizerDecoder`. `AudioCli::load`
-  uses `HuggingFaceHub::download` when needed (safetensors metadata/shards), not the full Java loader's quantized/GGUF
-  selection.
-* **Whisper Metal (`WhisperModel` backend `metal` / `auto` with Metal)** is not ported (A6); `"metal"` fails, `"auto"`
-  uses CPU, `metalDecoder` is accepted and ignored.
+* **`OuteTts::load` error wrapping.** Rust propagates `ModelLoader::load`'s error directly; Java rethrows `IOException`
+  / `RuntimeException` unchanged and wraps other checked exceptions as `cannot load <name>: <message>`. The loader's
+  Rust errors are the workspace `Error` values (`InvalidArgument`, `Io`, `Format`, `Other`) and no extra wrapping is
+  added, so settings, missing files and Hub errors show the same messages.
+* **Whisper Metal (`WhisperModel` backend `metal` / `auto`)** uses the A6 `WhisperMetal` and its loader with Java's
+  fallback rules; the remaining difference is that `audio.resident-mb` is still ignored (A2 keeps all weights as
+  resident floats, with no mapped-file lazy conversion), and `audio.metalExact` is the environment variable
+  `JLLM_AUDIO_METAL_EXACT` rather than a JVM property.
 * **`OuteTts` trace** reads environment variable `JLLM_AUDIO_TRACE` instead of Java system property
   `jllm.audio.trace`; the `Engine::Result.stats()` trace line of Java is not printed (only the frames / codec timing line).
 * **`Speech.split`** works on Unicode `char` counts; Java counts UTF-16 `char` units, so supplementary-plane characters
@@ -277,24 +310,33 @@ repetition penalty / ffmpeg / codec file `.gguf`), resolves `backend=auto` to `c
   `synthesize_long` with a fake tone model (piece split, 250 ms pauses, max chars error); WavTokenizer codec check
   against `codec-ref.wav` with SNR > 60 dB **skipped gracefully** when `WavTokenizer-Large-75-F16.gguf` is not on disk
   (searched via `JLLM_WAVTOKENIZER`, `models/...`, `fixtures/cache/`); wrong-architecture GGUF error message.
-* **`tests/audio_api.rs` (4 tests)**: AudioTest `api()` speech cases with the `Tone` model (wav 6000 samples, raw pcm
+* **`tests/audio_api.rs` (8 tests)**: AudioTest `api()` speech cases with the `Tone` model (wav 6000 samples, raw pcm
   12000 bytes, speed 2 ~3000 samples, five 400 cases, mp3 ffmpeg-or-400, format/content-type, 499 cancellation); the
   tiny-Whisper transcription cases (json default, verbose_json with words gran, srt content type, missing file, unknown
   format, temperature > 1, unreadable file, stream events incl. done/progress/segments and bad-request 400, unknown
   language 400, translate English-only 400, cancellation 499); `AudioModels` detect, resolve missing-kind message,
   local load/description/duplicate/unload/`modelObjects`, `looks_like_audio`; `AudioSettings` defaults and four bad
   settings with `audio.` in the error; `AudioCli::transcribe` on a local `tiny-whisper` folder and its missing `--audio`
-  error.
-* **Library unit tests (34 total)**: new ones cover `NumberWords` examples, `OuteText` known sentences, the 10 built-in
+  error. New A4/A5 path checks: `outetts_load_resolves_a_local_codec_before_the_language_model` copies the committed
+  `tiny-qwen3-f32.gguf` as a fake codec in a temporary model layout and verifies `OuteTts::load` reaches
+  `WavTokenizerDecoder` with the local candidate (and no longer returns the `WP L1` placeholder);
+  `outetts_load_and_cli_speak_end_to_end_when_the_model_is_present` loads a real OuteTTS checkpoint and runs
+  `AudioCli::speak` when `JLLM_OUTETTS_DIR` or a `models/OuteAI_OuteTTS-0.3-500M` folder is present, otherwise prints
+  `SKIPPED: ...` and passes; `audio_cli_speak_validates_the_prompt_and_model_kind` checks the Java `speak needs
+  --prompt "text"` error and the wrong-kind error on the local tiny-whisper folder; and
+  `whisper_model_selects_metal_and_falls_back_like_java` checks CPU, `auto` Metal-or-CPU fallback and `metal`
+  success/`the Metal backend is not available` against the tiny Whisper checkpoint.
+* **Library unit tests (37 total)**: new ones cover `NumberWords` examples, `OuteText` known sentences, the 10 built-in
   voices load and match their text, the prompt for a voice (`en_male_1` and `Hello, world!`), `OuteTts::is_oute_tts`
   false on tiny Whisper, `TimeStretch` speed 1 and tone test,
   `Speech` trim/split, `WavTokenizerDecoder::samples_for` and `im2col` padding, plus the A3 compression-ratio zlib
-  checks.
+  checks and the A6 loader `decoder_on_gpu` threshold test.
 
 Measured counts (this worktree): `tests/transcriber.rs` 6 passed; `tests/audio_speech.rs` 7 passed (codec test skipped
-with its note); `tests/audio_api.rs` 4 passed; library unit tests 34 passed (plus 16 `tests/audio.rs`, 14
-`tests/vision.rs` and 8 `tests/whisper_cpu.rs`): 89 tests passed in all. `cargo clippy -p jllm-media --all-targets` is
-clean. `cargo build --workspace` passes.
+with its note); `tests/audio_api.rs` 8 passed (the real-checkpoint OuteTTS load/speak test skipped with its note);
+library unit tests 37 passed (plus 16 `tests/audio.rs`, 14 `tests/vision.rs` and 9 `tests/whisper_cpu.rs`): 97 tests
+passed in all in those audio/vision groups. `cargo clippy -p jllm-media -p jllm-server --all-targets` is clean.
+`cargo build --workspace` passes.
 
 **Fixtures committed** (`rust/fixtures/media/audio/`): `outetext-ref.json`, `numbers-ref.json`, `codec-codes.json`,
 `codec-ref.wav`, `outetts-speakers.json` (copied verbatim from Java `src/test/resources/audio/` and
@@ -302,17 +344,22 @@ clean. `cargo build --workspace` passes.
 
 ## 22.8 Not done
 
-* **`OuteTts::load` (WP L1)**: needs `ModelLoader` (not started); users can still construct `OuteTts::new` with an
-  `Engine` and a `WavTokenizerDecoder`, and all prompt / sampling / retry / decoding logic is implemented. The real
-  OuteTTS language-model path and `AudioCli::speak` end-to-end are therefore not exercised yet.
+* **Real OuteTTS checkpoint and WavTokenizer GGUF end-to-end**: `OuteTts::load` and `AudioCli::speak` are wired to
+  `ModelLoader::load`, the Hub codec download and the A4 synthesis path; the full fixture is not committed (the
+  WavTokenizer GGUF is 130 MB and OuteTTS weights are separate), so the end-to-end test skips with a clear message
+  unless `JLLM_OUTETTS_DIR` / `models/OuteAI_OuteTTS-0.3-500M` and the codec are present. The deterministic
+  `tiny-qwen3-f32.gguf` test exercises the local codec resolution and decoder construction without needing them.
 * **WavTokenizer against the real GGUF / PyTorch reference**: the test skips because the 130 MB GGUF is not in the
   worktree; the code path is a line-for-line port and the small unit tests cover `im2col`, `samples_for` and the
   architecture error, but no SNR number was reproduced here.
 * **OuteTts prompt token ids against the Hugging Face tokenizer**: needs the OuteTTS model/tokenizer; `OuteText`
   outputs and the 10 speaker profiles are checked against the Python fixtures.
-* **HTTP routes / SSE formatting (`AudioRoutes`, SV4; console controllers W6)**: `AudioApi` returns `Reply` and event
-  `Value`s; the HTTP layer is deliberately not here.
-* **Whisper Metal (A6)**: `WhisperModel` always CPU; `sessionOf` remains `unimplemented!` in chapter 15.
-* **Memory-mapped Whisper weights / `audio.resident-mb`**, `audio.metal.decoder` behavior: accepted settings, ignored.
-* **`OuteTts` stats trace** (`Engine::Stats` timing line) is not printed; `OuteTts::load` download of codec GGUF uses
-  nothing yet because the loader is blocked.
+* **Metadata-only OuteTTS check of `AudioApi`**: the server speech route (`AudioRoutes`) calls `audio_api::speech` and
+  uses the real A4 `OuteTts` / `Speech` / `TimeStretch`; the server test uses the `Tone` fake for the audio bytes and
+  loads a real OuteTTS model only when a checkpoint is present (otherwise skips). Console controllers W6 are still
+  outside this crate.
+* **Memory-mapped Whisper weights / `audio.resident-mb`**: accepted and ignored (A2 keeps all weights resident as
+  floats); `audio.metal.decoder` now selects the A6 GPU decoder (`auto` = `d_model >= 768`), with the JVM property
+  replaced by `JLLM_AUDIO_METAL_DECODER` / `JLLM_AUDIO_METAL_EXACT`.
+* **`OuteTts` stats trace** (`Engine::Stats` timing line) is not printed; only the codec/frame trace line goes to
+  stderr under `JLLM_AUDIO_TRACE`.

@@ -11,7 +11,7 @@
 
 #![forbid(unsafe_code)]
 
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 use jllm_base::{Error, Result};
 use jllm_cpu::{ThreadPool, vector};
@@ -41,13 +41,19 @@ fn check_mel(c: &WhisperConfig, mel: &[Vec<f32>]) -> Result<()> {
 
 /// Whisper on the CPU: the weights and the thread pool.
 pub struct WhisperCpu {
-    w: WhisperWeights,
+    w: Arc<WhisperWeights>,
     pool: ThreadPool,
 }
 
 impl WhisperCpu {
     /// `new WhisperCpu(w, threads)`: `threads` counts the caller too (see [`ThreadPool::new`]).
     pub fn new(w: WhisperWeights, threads: usize) -> WhisperCpu {
+        WhisperCpu::from_shared(Arc::new(w), threads)
+    }
+
+    /// As [`new`](Self::new), with the weights shared with the caller (and with a Metal net built on the same
+    /// checkpoint): Java keeps one `WhisperWeights` for the model and both nets.
+    pub fn from_shared(w: Arc<WhisperWeights>, threads: usize) -> WhisperCpu {
         WhisperCpu {
             w,
             pool: ThreadPool::new(threads),
