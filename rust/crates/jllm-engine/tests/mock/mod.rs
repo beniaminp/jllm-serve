@@ -168,6 +168,9 @@ pub struct MockModel {
     pub hold: AtomicBool,
     /// `supports_prefix_reuse`: false behaves like a recurrent state (Mamba).
     pub reuse: bool,
+    /// Whether `forward_batch` / `forward_mixed` implement a shared pass (false: return `Ok(false)`, the caller's fallback).
+    pub forward_batch_ok: bool,
+    pub forward_mixed_ok: bool,
 }
 
 impl MockModel {
@@ -188,6 +191,8 @@ impl MockModel {
             copies: AtomicUsize::new(0),
             hold: AtomicBool::new(false),
             reuse: true,
+            forward_batch_ok: true,
+            forward_mixed_ok: true,
         }
     }
 
@@ -420,6 +425,58 @@ impl Model for MockModel {
         Ok(())
     }
 
+    fn forward_batch(&self, rows: &mut [BatchRow<'_>]) -> Result<bool> {
+        if !self.forward_batch_ok {
+            return Ok(false);
+        }
+        if rows.is_empty() || rows.len() > self.batch {
+            return Err(Error::invalid(format!("a batch of {} rows does not fit {}", rows.len(), self.batch)));
+        }
+        self.log("forward_batch", rows[0].pos, rows.len(), true);
+        let mode = self.mode.lock().unwrap().clone();
+        let start = self.script_start.load(Ordering::SeqCst);
+        for row in rows.iter_mut() {
+            let r = slot_of(row.slot)?.feed(&[row.token], row.pos)?[0];
+            let l = logits_from(&mode, start, r, row.pos);
+            row.logits[..VOCAB].copy_from_slice(&l);
+        }
+        Ok(true)
+    }
+
+    fn forward_mixed(&self, segments: &mut [Segment<'_>]) -> Result<bool> {
+        if !self.forward_mixed_ok {
+            return Ok(false);
+        }
+        let total: usize = segments.iter().map(|s| s.tokens.len()).sum();
+        if segments.is_empty() || total > self.batch {
+            return Err(Error::invalid(format!("a mixed pass of {total} rows does not fit {}", self.batch)));
+        }
+        let first_pos = segments[0].pos;
+        self.log("forward_mixed", first_pos, total, true);
+        let mode = self.mode.lock().unwrap().clone();
+        let start = self.script_start.load(Ordering::SeqCst);
+        for seg in segments.iter_mut() {
+            let n = seg.tokens.len();
+            let pos = seg.pos;
+            let rows = slot_of(seg.slot)?.feed(seg.tokens, pos)?;
+            match &mut seg.logits {
+                SegmentLogits::None => {}
+                SegmentLogits::Last(out) => {
+                    let l = logits_from(&mode, start, rows[n - 1], pos + n - 1);
+                    out[..VOCAB].copy_from_slice(&l);
+                }
+                SegmentLogits::Rows { out, stride } => {
+                    let stride = *stride;
+                    for (i, r) in rows.iter().enumerate() {
+                        let l = logits_from(&mode, start, *r, pos + i);
+                        out[i * stride..i * stride + VOCAB].copy_from_slice(&l);
+                    }
+                }
+            }
+        }
+        Ok(true)
+    }
+
     fn supports_embeds(&self) -> bool {
         self.embeds
     }
@@ -537,6 +594,10 @@ impl Model for MockModel {
 
 pub fn engine_with(model: Arc<MockModel>, queue_timeout_ms: u64, clock: Option<Arc<dyn jllm_engine::engine::Clock>>) -> jllm_engine::engine::Engine {
     let backend = Backend::new(model).unwrap();
+    engine_from_backend(backend, queue_timeout_ms, clock)
+}
+
+pub fn engine_from_backend(backend: impl Into<jllm_engine::engine::SlotBackend>, queue_timeout_ms: u64, clock: Option<Arc<dyn jllm_engine::engine::Clock>>) -> jllm_engine::engine::Engine {
     let mut b = jllm_engine::engine::Engine::builder(backend, tokenizer(), &core(), &[EOS]).queue_timeout_ms(queue_timeout_ms);
     if let Some(c) = clock {
         b = b.clock(c);

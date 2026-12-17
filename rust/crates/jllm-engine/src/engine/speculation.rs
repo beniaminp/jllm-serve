@@ -1,15 +1,15 @@
 //! The seam to speculative decoding (work package E5: `Speculator`, `NgramIndex`, `DraftModel`).
 //!
 //! `Engine`'s decode loop calls these hooks exactly where `Engine.java` calls the `Speculator`; E5 implements the trait.
-//! Rust difference: the speculator is handed the engine's [`Backend`] in `step` instead of holding one, and it is never
+//! Rust difference: the speculator is handed the engine's [`SlotBackend`] in `step` instead of holding one, and it is never
 //! combined with the pipelined greedy decoding (`GreedyPipe` borrows the slot for its whole life, so a verification pass
 //! could not run in between; the engine uses the pipe only when no speculator is set). Java drains the pipe around a
 //! verification pass; with a CPU backend (no pipe) nothing changes, and on Metal E5 must either drop this restriction
 //! by recreating the pipe per step or accept plain steps while speculating.
 #![forbid(unsafe_code)]
 
+use super::batch_group::SlotBackend;
 use crate::sampling::{Sampler, TokenConstraint};
-use jllm_model::backend::Backend;
 
 pub trait Speculation: Send {
     /// A request starts: `prompt` is the sampler's history.
@@ -27,7 +27,7 @@ pub trait Speculation: Send {
     #[allow(clippy::too_many_arguments)]
     fn step(
         &mut self,
-        backend: &mut Backend,
+        backend: &mut SlotBackend,
         tok: i32,
         pos: usize,
         ctx: usize,

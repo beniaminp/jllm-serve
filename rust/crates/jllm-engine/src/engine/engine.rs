@@ -19,6 +19,7 @@
 //!   owns an `Arc<Tokenizer>` cannot own one without `unsafe`).
 #![forbid(unsafe_code)]
 
+use super::batch_group::SlotBackend;
 use super::cache_file::{self, Header};
 use super::clock::{Clock, SystemClock};
 use super::error::{EngineError, Result};
@@ -28,8 +29,8 @@ use super::pause::PauseControl;
 use super::priority::{self, Priority};
 use super::speculation::Speculation;
 use crate::sampling::{Sampler, SamplingParams, TokenConstraint};
-use jllm_kv::{KvPool, PagedSequence, PoolGuard};
-use jllm_model::backend::{Backend, Model, StateReader, StateSnapshot};
+use jllm_kv::{KvPool, PoolGuard};
+use jllm_model::backend::{Model, StateReader, StateSnapshot};
 use jllm_model::Core as ModelCore;
 use jllm_tokenizer::chat_template::{ChatTemplate, Format, Message};
 use jllm_tokenizer::{PromptCache, StreamDecoder, Tokenizer};
@@ -183,7 +184,7 @@ struct View {
 
 /// Everything under the engine lock.
 struct Core {
-    backend: Backend,
+    backend: SlotBackend,
     /// Tokens whose rows the KV cache holds (valid up to `cached_len`).
     cached: Arc<Vec<i32>>,
     cached_len: usize,
@@ -206,17 +207,12 @@ impl Core {
         self.view.len.store(len, Ordering::Release);
     }
 
-    fn paged(&mut self) -> Option<&mut PagedSequence> {
-        self.backend.slot_mut().kv_sequence_mut().and_then(|s| s.as_paged_mut())
-    }
-
     fn has_kv_sequence(&self) -> bool {
-        self.backend.kv_sequence().is_some()
+        self.backend.is_paged()
     }
 
     fn checkpoint(&mut self, tokens: &dyn Fn() -> Vec<u32>, n: usize, cancelled: &dyn Fn() -> bool) -> Result<usize> {
-        let m = self.backend.model().clone();
-        Ok(m.checkpoint(self.backend.slot_mut(), tokens, n, cancelled)?)
+        Ok(self.backend.checkpoint(tokens, n, cancelled)?)
     }
 }
 
@@ -317,7 +313,7 @@ impl Drop for PendingSave {
 
 /// Configures an [`Engine`] (Java: the constructor overloads).
 pub struct EngineBuilder {
-    backend: Backend,
+    backend: SlotBackend,
     tokenizer: Arc<Tokenizer>,
     vocab_size: usize,
     model_type: String,
@@ -368,8 +364,9 @@ impl EngineBuilder {
             empty = stops.iter().next().copied().unwrap_or(-1);
         }
         let model = self.backend.model().clone();
-        let pool = self.backend.kv_sequence().and_then(|s| s.as_paged()).map(|p| p.pool().clone());
-        let paged = self.backend.kv_sequence().is_some();
+        let pool = self.backend.paged_pool();
+        let paged = self.backend.is_paged();
+        let pause = self.backend.pause_control();
         let view = Arc::new(View { len: AtomicUsize::new(0), tokens: Mutex::new(Arc::new(Vec::new())) });
         let now = self.clock.nanos();
         Ok(Engine {
@@ -393,7 +390,7 @@ impl EngineBuilder {
                 saving_up_to: Mutex::new(0),
                 pin_cv: Condvar::new(),
             }),
-            pause: Mutex::new(None),
+            pause: Mutex::new(pause),
             core: FairMutex::new(Core {
                 backend: self.backend,
                 cached: Arc::new(Vec::new()),
@@ -564,9 +561,9 @@ struct Run<'a> {
 impl Engine {
     /// Starts configuring an engine for `backend` (one slot of a model): `core` is the model's `Architecture::core()`,
     /// `eos_ids` the end-of-sequence ids known from config files.
-    pub fn builder(backend: Backend, tokenizer: Arc<Tokenizer>, core: &ModelCore, eos_ids: &[i32]) -> EngineBuilder {
+    pub fn builder(backend: impl Into<SlotBackend>, tokenizer: Arc<Tokenizer>, core: &ModelCore, eos_ids: &[i32]) -> EngineBuilder {
         EngineBuilder {
-            backend,
+            backend: backend.into(),
             tokenizer,
             vocab_size: core.vocab_size,
             model_type: core.model_type.clone(),
@@ -636,6 +633,62 @@ impl Engine {
         Ok(())
     }
 
+    /// Java `Engine.enableSpeculation(cfg, draft)`: turns on the concrete [`Speculator`] for this slot. Returns false (and
+    /// closes `draft`, with a note) when the mode is off or the backend cannot roll its state back. The engine owns the
+    /// draft model from then on.
+    pub fn enable_speculation(&self, cfg: super::speculator::Config, draft: Option<super::draft::DraftModel>) -> Result<bool> {
+        self.enable_speculation_with(cfg, draft, super::speculator::SpeculatorOptions::default())
+    }
+
+    /// [`enable_speculation`](Self::enable_speculation) with explicit options (tests set adaptive switches without touching
+    /// the process environment).
+    pub fn enable_speculation_with(
+        &self,
+        cfg: super::speculator::Config,
+        mut draft: Option<super::draft::DraftModel>,
+        options: super::speculator::SpeculatorOptions,
+    ) -> Result<bool> {
+        if cfg.mode == super::speculator::Mode::Off {
+            if let Some(mut d) = draft.take() {
+                d.close();
+            }
+            return Ok(false);
+        }
+        let mut h = self.acquire()?;
+        if !super::speculator::supported_mode(&h.backend, cfg.mode) {
+            let what = if cfg.mode == super::speculator::Mode::Mtp {
+                "has no multi-token-prediction head it can run"
+            } else {
+                "cannot roll back its state"
+            };
+            eprintln!(
+                "note: engine.speculative={} is ignored: {} {what}",
+                cfg.mode.as_str().to_lowercase(),
+                h.backend.name()
+            );
+            if let Some(mut d) = draft.take() {
+                d.close();
+            }
+            return Ok(false);
+        }
+        let vocab = self.vocab_size.min(self.tokenizer.vocab_size());
+        let stop_ids: std::collections::HashSet<i32> = self.eos_ids.iter().copied().collect();
+        let spec = super::speculator::Speculator::new_with_options(
+            cfg,
+            &mut h.backend,
+            draft,
+            self.vocab_size,
+            vocab,
+            stop_ids,
+            options,
+        )?;
+        if let Some(mut old) = h.spec.take() {
+            old.close();
+        }
+        h.spec = Some(Box::new(spec));
+        Ok(true)
+    }
+
     /// The batch group's pause protocol for this slot (E3); `SlotPool` pauses background generations through it.
     pub fn set_pause_control(&self, p: Option<Arc<dyn PauseControl>>) {
         *self.pause.lock() = p;
@@ -646,9 +699,22 @@ impl Engine {
     }
 
     /// Runs `f` on the backend under the engine lock (waits for a running request, honouring the queue timeout).
-    pub fn with_backend<R>(&self, f: impl FnOnce(&mut Backend) -> R) -> Result<R> {
+    pub fn with_backend<R>(&self, f: impl FnOnce(&mut SlotBackend) -> R) -> Result<R> {
         let mut h = self.acquire()?;
         Ok(f(&mut h.backend))
+    }
+
+    /// Whether this slot's backend is a member of a batch group (Java `backend() instanceof BatchGroup.Member`).
+    pub fn is_batched(&self) -> bool {
+        self.core.lock().backend.is_member()
+    }
+
+    /// The slot's batch group, if it is a member of one (Java `((BatchGroup.Member) backend()).group()`).
+    pub fn batch_group(&self) -> Option<super::batch_group::BatchGroup> {
+        match &self.core.lock().backend {
+            SlotBackend::Member(m) => Some(m.group()),
+            SlotBackend::Plain(_) => None,
+        }
     }
 
     /// Renders a conversation to prompt ids with the family template (content cannot inject control tokens), through
@@ -691,10 +757,9 @@ impl Engine {
         let mut own = if !reuse && i < len { 0 } else { i };
         if self.paged && reuse && prompt.len() > 1 {
             // a probe is not use of the engine: no `Held`, which would refresh `last_active` and keep the idle sweeper away
-            if let Some(mut g) = self.core.try_lock() {
-                if let Some(ps) = g.paged() {
-                    own = own.max(ps.match_prefix(prompt, prompt.len() - 1)); // blocks of any slot or conversation
-                }
+            if let Some(g) = self.core.try_lock() {
+                let found = g.backend.paged_ref(|ps| ps.map_or(0, |p| p.match_prefix(prompt, prompt.len() - 1)));
+                own = own.max(found); // blocks of any slot or conversation
             }
         }
         own
@@ -848,15 +913,17 @@ impl Engine {
             // a paged cache: blocks other slots computed can be taken over
             let plain = media.is_none() && !core.rope_dirty && prompt_lp.is_none() && !core.backend.rope_positions_custom();
             let mut adopted: Option<usize> = None;
-            if let Some(ps) = core.paged() {
-                ps.set_shareable(plain); // pictures, custom rotary positions: rows are not a function of the token ids alone
-                if plain && prefix_reuse {
-                    let found = ps.match_prefix(prompt, prompt.len() - 1);
-                    if found > reuse {
-                        adopted = Some(ps.adopt(prompt, found)); // shared blocks are retained, not copied
+            core.backend.paged(|ps| {
+                if let Some(ps) = ps {
+                    ps.set_shareable(plain); // pictures, custom rotary positions: rows are not a function of the token ids alone
+                    if plain && prefix_reuse {
+                        let found = ps.match_prefix(prompt, prompt.len() - 1);
+                        if found > reuse {
+                            adopted = Some(ps.adopt(prompt, found)); // shared blocks are retained, not copied
+                        }
                     }
                 }
-            }
+            });
             if let Some(a) = adopted {
                 core.set_len(0);
                 reuse = a;
@@ -880,7 +947,8 @@ impl Engine {
         self.apply_rope_positions(core, media, reuse)?;
         let t0 = self.clock.nanos();
         let mut pos = reuse;
-        let batch = self.model.max_batch();
+        let batch = core.backend.max_batch();
+        let _ = &batch;
         let prompt_u32 = to_u32(prompt);
         let mut logits = logits;
         while pos < prompt.len() {
@@ -895,9 +963,11 @@ impl Engine {
                 // retry after a timeout) continues from here instead of starting over
                 core.set_cache(prompt[..pos].to_vec(), pos);
                 let cached = core.cached.clone();
-                if let Some(ps) = core.paged() {
-                    ps.publish(&cached, pos);
-                }
+                core.backend.paged(|ps| {
+                    if let Some(ps) = ps {
+                        ps.publish(&cached, pos);
+                    }
+                });
                 return Ok(Self::cancelled_result(prompt.len(), reuse, (self.clock.nanos() - t0) as f64 / 1e6));
             }
             if let Some(l) = prompt_lp.as_mut() {
@@ -917,8 +987,7 @@ impl Engine {
                             )));
                         }
                         let last = if sp0.end() == prompt.len() { Some(&mut logits[..]) } else { None };
-                        let model = core.backend.model().clone();
-                        model.forward_embeds_bidirectional(core.backend.slot_mut(), &sp0.embeds, sp0.length, sp0.start, last)?;
+                        core.backend.forward_embeds_bidirectional(&sp0.embeds, sp0.length, sp0.start, last)?;
                         pos = sp0.end();
                         continue;
                     }
@@ -943,9 +1012,11 @@ impl Engine {
             pos += n;
         }
         let t1 = self.clock.nanos();
-        if let Some(ps) = core.paged() {
-            ps.publish(prompt, prompt.len()); // the prompt's blocks are final: other slots may share them from now on
-        }
+        core.backend.paged(|ps| {
+            if let Some(ps) = ps {
+                ps.publish(prompt, prompt.len()); // the prompt's blocks are final: other slots may share them from now on
+            }
+        });
         sink.prefilled(index, prompt_lp.as_deref())?;
 
         let max_tokens = (p.max_tokens as i64).min((ctx - prompt.len()) as i64).max(0) as usize;
@@ -1000,9 +1071,11 @@ impl Engine {
         }
         core.set_cache(cached, fed);
         let cached = core.cached.clone();
-        if let Some(ps) = core.paged() {
-            ps.publish(&cached, fed);
-        }
+        core.backend.paged(|ps| {
+            if let Some(ps) = ps {
+                ps.publish(&cached, fed);
+            }
+        });
         let (dr, ac) = match core.spec.as_ref() {
             Some(sp) if !exact => ((sp.drafted() - drafted0) as usize, (sp.accepted() - accepted0) as usize),
             _ => (0, 0),
@@ -1064,7 +1137,6 @@ impl Engine {
     /// and the speculation hooks.
     fn decode_plain(&self, core: &mut Core, run: &mut Run<'_>, o: &mut Out<'_>, sink: &mut dyn ChoiceSink, mut pos: usize) -> Result<usize> {
         let Core { backend, spec, rope_dirty, .. } = core;
-        let model = backend.model().clone();
         let mut sp: Option<&mut dyn Speculation> = if run.exact { None } else { spec.as_mut().map(|b| &mut **b as &mut dyn Speculation) };
         let prompt = run.prompt;
         let batch = run.batch;
@@ -1079,7 +1151,7 @@ impl Engine {
                 if pos >= prompt.len() && pos - prompt.len() <= o.out.len() {
                     let emitted = &o.out;
                     let upto = pos;
-                    let valid = model.checkpoint(backend.slot_mut(), &|| history_of(prompt, emitted, upto), pos, run.cancelled)?;
+                    let valid = backend.checkpoint(&|| history_of(prompt, emitted, upto), pos, run.cancelled)?;
                     if valid < pos {
                         // the rows that could not be brought back are computed again, from the tokens
                         let history = history_of(prompt, &o.out, pos);
@@ -1207,7 +1279,7 @@ impl Engine {
     #[allow(clippy::too_many_arguments)]
     fn prefill_all(&self, core: &mut Core, prompt: &[i32], pos: usize, logits: &mut [f32], vocab: usize, top: usize, prompt_lp: &mut Vec<Option<TokenLogprob>>) -> Result<usize> {
         let stride = logits.len();
-        let n = 16.min(self.model.max_batch()).min(prompt.len() - pos);
+        let n = 16.min(core.backend.max_batch()).min(prompt.len() - pos);
         let mut rows = vec![0f32; n * stride];
         core.backend.forward_all(&to_u32(&prompt[pos..pos + n]), pos, &mut rows, stride)?;
         for i in 0..n {
@@ -1234,7 +1306,7 @@ impl Engine {
             return Ok(0);
         }
         let this_first = (self as *const Engine as usize) <= (src as *const Engine as usize);
-        let (mut mine, theirs);
+        let (mut mine, mut theirs);
         if this_first {
             mine = self.acquire()?;
             theirs = src.acquire()?;
@@ -1250,8 +1322,7 @@ impl Engine {
         }
         self.await_save(0);
         mine.set_len(0);
-        let src_backend: &Backend = &theirs.backend;
-        mine.backend.copy_state_from(src_backend, n)?;
+        mine.backend.copy_state_from(&mut theirs.backend, n)?;
         let tokens = theirs.cached[..n].to_vec();
         mine.set_cache(tokens, n);
         Ok(n - have)
@@ -1266,9 +1337,8 @@ impl Engine {
         let reuse = self.model.supports_prefix_reuse();
         let mut own = if !reuse && i < core.cached_len { 0 } else { i };
         if reuse && prompt.len() > 1 {
-            if let Some(ps) = core.paged() {
-                own = own.max(ps.match_prefix(prompt, prompt.len() - 1));
-            }
+            let found = core.backend.paged_ref(|ps| ps.map_or(0, |p| p.match_prefix(prompt, prompt.len() - 1)));
+            own = own.max(found);
         }
         own
     }
@@ -1282,9 +1352,8 @@ impl Engine {
         let reuse = self.model.supports_prefix_reuse();
         let mut own = if !reuse && i < core.cached_len { 0 } else { i };
         if reuse && prompt.len() > 1 {
-            if let Some(ps) = core.backend.kv_sequence().and_then(|s| s.as_paged()) {
-                own = own.max(ps.match_prefix(prompt, prompt.len() - 1));
-            }
+            let found = core.backend.paged_ref(|ps| ps.map_or(0, |p| p.match_prefix(prompt, prompt.len() - 1)));
+            own = own.max(found);
         }
         own
     }
@@ -1297,9 +1366,11 @@ impl Engine {
             return;
         }
         h.set_cache(Vec::new(), 0);
-        if let Some(ps) = h.paged() {
-            ps.clear();
-        }
+        h.backend.paged(|ps| {
+            if let Some(ps) = ps {
+                ps.clear();
+            }
+        });
     }
 
     /// Gives back the KV blocks of an idle slot (docs/24): when no request is running and the engine has been idle for at
@@ -1310,16 +1381,18 @@ impl Engine {
             return 0;
         }
         let Some(mut h) = self.try_acquire() else { return 0 };
-        let had = h.paged().map_or(0, |p| p.blocks());
+        let had = h.backend.paged(|ps| ps.map_or(0, |p| p.blocks()));
         if had == 0 || self.clock.nanos() - self.last_active.load(Ordering::Acquire) < (min_idle_ms as i64).saturating_mul(1_000_000) {
             return 0;
         }
         let n = h.cached_len.min(h.cached.len());
         let cached = h.cached.clone();
-        if let Some(ps) = h.paged() {
-            ps.publish(&cached, n);
-            ps.clear();
-        }
+        h.backend.paged(|ps| {
+            if let Some(ps) = ps {
+                ps.publish(&cached, n);
+                ps.clear();
+            }
+        });
         h.set_cache(Vec::new(), 0);
         had
     }
@@ -1328,11 +1401,17 @@ impl Engine {
     /// through `g`. The conversation's full blocks were published when its request ended, so it stays findable.
     pub fn reclaim(&self, g: &mut PoolGuard<'_>) -> bool {
         let Some(mut h) = self.try_acquire() else { return false };
-        let Some(ps) = h.paged() else { return false };
-        if ps.blocks() == 0 {
+        let cleared = h.backend.paged(|ps| {
+            let Some(ps) = ps else { return false };
+            if ps.blocks() == 0 {
+                return false;
+            }
+            g.clear(ps);
+            true
+        });
+        if !cleared {
             return false;
         }
-        g.clear(ps);
         h.set_cache(Vec::new(), 0);
         true
     }
@@ -1379,13 +1458,13 @@ impl Engine {
             }
             let header = Header { fingerprint: fingerprint.to_string(), format, tokens: h.cached[..n].to_vec() };
             let mk = |source| PendingSave { file: file.to_path_buf(), header: header.clone(), source: Some(source), shared: self.saves.clone() };
-            if let Some(snap) = self.model.snapshot_state(h.backend.slot_mut(), n)? {
+            if let Some(snap) = h.backend.snapshot_state(n)? {
                 // paged: the blocks are retained, the rows are written later without pinning anything
                 handed_over = true;
                 return Ok(Some(mk(Source::Snapshot(snap))));
             }
             if self.model.can_save_while_serving() {
-                if let Some(reader) = h.backend.slot().state_reader() {
+                if let Some(reader) = h.backend.state_reader() {
                     *self.saves.saving_up_to.lock() = n;
                     handed_over = true;
                     return Ok(Some(mk(Source::Reader(reader))));
@@ -1429,13 +1508,13 @@ impl Engine {
             }
             self.await_save(0);
             h.set_len(0); // invalid until the whole state is in
-            match self.model.load_state_prefix(h.backend.slot_mut(), n, stored, input) {
+            match h.backend.load_state_prefix(n, stored, input) {
                 Err(jllm_base::Error::Unsupported(_)) => {
                     // nothing read yet: the whole file, if it fits
                     if stored >= ctx {
                         return Err(io::Error::other(format!("the saved cache holds {stored} tokens, the context is {ctx}")).into());
                     }
-                    self.model.load_state(h.backend.slot_mut(), stored, input)?;
+                    h.backend.load_state(stored, input)?;
                     n = stored;
                 }
                 r => r?,
@@ -1445,9 +1524,11 @@ impl Engine {
         })?;
         h.set_cache(header.tokens[..loaded].to_vec(), loaded);
         let cached = h.cached.clone();
-        if let Some(ps) = h.paged() {
-            ps.publish(&cached, loaded); // the restored rows are final: other slots may share them
-        }
+        h.backend.paged(|ps| {
+            if let Some(ps) = ps {
+                ps.publish(&cached, loaded); // the restored rows are final: other slots may share them
+            }
+        });
         Ok(loaded)
     }
 

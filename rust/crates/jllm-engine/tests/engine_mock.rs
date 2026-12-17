@@ -5,7 +5,6 @@ mod mock;
 use jllm_engine::engine::cache_file;
 use jllm_engine::engine::*;
 use jllm_engine::sampling::{SamplingParams, TokenConstraint};
-use jllm_model::backend::Backend;
 use jllm_tokenizer::chat_template::{ChatTemplate, Message};
 use jllm_tokenizer::{PromptCache, Tokenizer};
 use mock::*;
@@ -728,7 +727,7 @@ impl Speculation for OracleSpec {
         self.emitted += 1;
     }
     fn plain_step(&mut self, _nanos: i64) {}
-    fn step(&mut self, backend: &mut Backend, tok: i32, pos: usize, _ctx: usize, remaining: usize, _s: &mut jllm_engine::sampling::Sampler, _c: Option<&mut dyn TokenConstraint>) -> jllm_base::Result<bool> {
+    fn step(&mut self, backend: &mut SlotBackend, tok: i32, pos: usize, _ctx: usize, remaining: usize, _s: &mut jllm_engine::sampling::Sampler, _c: Option<&mut dyn TokenConstraint>) -> jllm_base::Result<bool> {
         let k = 3.min(remaining.saturating_sub(1));
         let mut d: Vec<i32> = self.oracle.iter().skip(self.emitted).take(k).copied().collect();
         if d.is_empty() {
