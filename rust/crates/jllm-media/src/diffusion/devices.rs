@@ -84,14 +84,18 @@ impl Devices {
     /// Opens the selected backend (Java `Devices.open(backend, precision, xl)`): `auto`, `metal` or `cpu`;
     /// `precision` is `auto`, `f16` or `f32`; `xl` keeps the VAE float32 on the GPU. Accepts both `&str` and
     /// `Option<&str>` for the Java null defaults.
-    pub fn open<'a, B: Into<Option<&'a str>>, P: Into<Option<&'a str>>>(
-        backend: B,
-        precision: P,
+    pub fn open(
+        backend: impl AsRef<str>,
+        precision: impl AsRef<str>,
         xl: bool,
     ) -> Result<Devices> {
-        let backend = backend.into();
-        let precision = precision.into();
-        Devices::open_with(&OpenOptions::default(), &MetalOpsConfig::from_env(), backend, precision, xl)
+        Devices::open_with(
+            &OpenOptions::default(),
+            &MetalOpsConfig::from_env(),
+            Some(backend.as_ref()),
+            Some(precision.as_ref()),
+            xl,
+        )
     }
 
     /// [`open`](Self::open) with explicit device selection and tunables.

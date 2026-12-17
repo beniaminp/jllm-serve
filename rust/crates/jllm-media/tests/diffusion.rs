@@ -1633,7 +1633,7 @@ fn metal_config_weights_and_errors() {
     }
 
     // CPU device selection checks
-    let cpu_dev = Devices::open(Some("cpu"), Some("f32"), false).unwrap();
+    let cpu_dev = Devices::open("cpu", "f32", false).unwrap();
     assert_eq!(cpu_dev.description(), "cpu float32");
     assert_eq!(cpu_dev.memory_bytes(), 0);
 

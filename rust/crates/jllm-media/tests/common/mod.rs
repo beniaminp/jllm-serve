@@ -1,6 +1,8 @@
 //! Shared helpers of the integration tests: fixture paths, JSON and little-endian readers.
 #![allow(dead_code)]
 
+pub mod video_webp;
+
 use jllm_base::{json, Value};
 use std::path::PathBuf;
 
