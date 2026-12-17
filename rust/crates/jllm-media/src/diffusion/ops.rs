@@ -110,6 +110,29 @@ pub enum Act {
     GeluTanh,
 }
 
+/// Either a borrowed device (`ClipText::new(&ops, …)`) or one owned through an `Arc` for a self-contained pipeline.
+/// Dereferences to `dyn Ops`, so the network code is unchanged.
+pub(crate) enum OpsRef<'a> {
+    Borrowed(&'a dyn Ops),
+    Owned(Arc<dyn Ops + 'a>),
+}
+
+impl<'a> OpsRef<'a> {
+    pub(crate) fn as_ops(&self) -> &(dyn Ops + 'a) {
+        match self {
+            OpsRef::Borrowed(o) => *o,
+            OpsRef::Owned(a) => &**a,
+        }
+    }
+}
+
+impl<'a> std::ops::Deref for OpsRef<'a> {
+    type Target = dyn Ops + 'a;
+    fn deref(&self) -> &Self::Target {
+        self.as_ops()
+    }
+}
+
 /// The operations the diffusion networks are built from (Java `Ops`).
 ///
 /// Rust errors replace the Java exceptions; `InputStream`-free signatures keep the same order of arguments. Ops never

@@ -716,13 +716,16 @@ name = "jllm-media"
 version = "0.1.0"
 dependencies = [
  "flate2",
+ "fs4",
  "gif",
+ "indexmap",
  "jllm-base",
  "jllm-cpu",
  "jllm-engine",
  "jllm-formats",
  "jllm-model",
  "jllm-tokenizer",
+ "jpeg-encoder",
  "png",
  "realfft",
  "rustfft",
@@ -791,6 +794,12 @@ dependencies = [
  "getrandom 0.4.4",
  "libc",
 ]
+
+[[package]]
+name = "jpeg-encoder"
+version = "0.7.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a0370574b86f7eca156b9f298392b5e69a23f8c86f3f865add60bbc2e79467a6"
 
 [[package]]
 name = "js-sys"

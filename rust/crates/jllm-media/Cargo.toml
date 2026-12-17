@@ -21,6 +21,8 @@ jllm-engine.workspace = true
 flate2 = { version = "1.1", default-features = false, features = ["zlib-rs"] }
 # D2: NFC of the CLIP tokenizer (java.text.Normalizer.Form.NFC), already a dependency of jllm-tokenizer
 unicode-normalization = "0.1"
+# D4: insertion-ordered JSON objects (the Java LinkedHashMap); same version as the other crates
+indexmap = "2.15.0"
 
 # A1: FFT for LogMel (and WavTokenizer later) from the libraries of docs/30 section 30.5
 rustfft = "6.4"
@@ -34,5 +36,9 @@ zune-jpeg = "0.5"
 gif = "0.14"
 ureq = "3.6.0"
 sha2 = "0.10"
+# D4: JPEG encoding for Imaging.jpeg (Java's ImageIO JPEG writer; exact bytes are not a compatibility target)
+jpeg-encoder = "0.7"
+# D4: DiffusersRepo's free-space check before a model download (same crate as the Hub)
+fs4 = "1.1.1"
 
 [dev-dependencies]

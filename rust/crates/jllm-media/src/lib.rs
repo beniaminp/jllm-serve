@@ -9,9 +9,10 @@
 //! * [`vision`]: `vision/ImageDecoder`, `Preprocess`, `Resize`, `ImageParts`, `ImageFetcher`, `Rgb`, `ClipModel`, `Mat`,
 //!   `Mmproj`, `VMath`, `ClipCpu`, `VisionEncoder`, `VisionContext` and `MediaChat`.
 //! * [`diffusion`]: `diffusion/Ops`, `CpuOps`, `Rng`, `Scheduler`, `ClipTokenizer`, `UnigramTokenizer`, `ClipText`,
-//!   `Umt5Encoder`, `UNet`, `Vae` (work packages D1-D3).
+//!   `Umt5Encoder`, `UNet`, `Vae` (D1-D3) and `ImagePipeline`, `Imaging`, `ImageApi`, `ImageCli`, `ImageStore`,
+//!   `Vp8l`, `Devices`, `LatentPreview`, `DiffusionParams`, `DiffusersRepo`, `ImageModels`, `Multipart` (D4).
 //!
-//! See `rust/docs/12-media-front-ends.md` and `rust/docs/25-diffusion.md`.
+//! See `rust/docs/12-media-front-ends.md`, `rust/docs/25-diffusion.md` and `rust/docs/29-image-pipeline.md`.
 
 pub mod audio;
 pub mod diffusion;
