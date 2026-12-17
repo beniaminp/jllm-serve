@@ -1,13 +1,13 @@
-//! Port of the built-in half of `web/tools/ToolRegistry.java`: the built-in tools in Java's order
-//! (`BuiltinTools.all`, `describe_image`, `transcribe_audio`, `speak`, `generate_image`, `edit_image`,
-//! `generate_video`), their `disabledBuiltins` filter and the `video.enabled` switch. MCP tools are W5 (none are
-//! available until then).
+//! Port of `web/tools/ToolRegistry.java`: the built-in tools in Java's order (`BuiltinTools.all`,
+//! `describe_image`, `transcribe_audio`, `speak`, `generate_image`, `edit_image`, `generate_video`), their
+//! `disabledBuiltins` filter and the `video.enabled` switch, followed by the MCP tools of connected servers (W5).
 #![forbid(unsafe_code)]
 
 use super::audio_service::AudioService;
 use super::builtin_tools::builtin_tools;
 use super::image_service::ImageService;
 use super::image_store::ImageStore;
+use super::mcp::McpManager;
 use super::media_tools;
 use super::model_manager::ModelManager;
 use super::settings_service::SettingsService;
@@ -17,11 +17,12 @@ use indexmap::IndexMap;
 use jllm_base::Value;
 use std::sync::Arc;
 
-/// The default tool registry straight out of Java's `ToolRegistry` constructor (built-ins; MCP adds theirs in W5).
+/// The default tool registry straight out of Java's `ToolRegistry` constructor (built-ins followed by MCP tools).
 pub struct BuiltinToolRegistry {
     config: Arc<ToolsConfig>,
     settings: Arc<SettingsService>,
     builtins: Vec<Arc<dyn Tool>>,
+    mcp: Arc<McpManager>,
 }
 
 impl BuiltinToolRegistry {
@@ -34,6 +35,7 @@ impl BuiltinToolRegistry {
         images: Arc<ImageService>,
         videos: Arc<VideoService>,
         audio: Arc<AudioService>,
+        mcp: Arc<McpManager>,
     ) -> BuiltinToolRegistry {
         let mut builtins = builtin_tools(config.clone());
         builtins.push(media_tools::describe_image_tool(
@@ -45,7 +47,7 @@ impl BuiltinToolRegistry {
         builtins.extend(media_tools::audio_tools(audio));
         builtins.extend(media_tools::image_tools(images));
         builtins.push(media_tools::video_tool(videos, settings.clone()));
-        BuiltinToolRegistry { config, settings, builtins }
+        BuiltinToolRegistry { config, settings, builtins, mcp }
     }
 
     fn video_enabled(&self) -> bool {
@@ -57,11 +59,14 @@ impl ToolRegistry for BuiltinToolRegistry {
     fn available(&self) -> Vec<Arc<dyn Tool>> {
         let off = self.config.general().disabled_builtins;
         let video = self.video_enabled();
-        self.builtins
+        let mut out: Vec<Arc<dyn Tool>> = self
+            .builtins
             .iter()
             .filter(|t| !off.iter().any(|n| n == t.name()) && (video || t.name() != "generate_video"))
             .cloned()
-            .collect()
+            .collect();
+        out.extend(self.mcp.tools());
+        out
     }
 
     fn describe(&self) -> Vec<ToolInfo> {
@@ -77,6 +82,15 @@ impl ToolRegistry for BuiltinToolRegistry {
                 description: t.description_dynamic(),
                 source: t.source().to_string(),
                 enabled: !off.iter().any(|n| n == t.name()),
+                parameters: t.parameters(),
+            });
+        }
+        for t in self.mcp.tools() {
+            out.push(ToolInfo {
+                name: t.name().to_string(),
+                description: t.description_dynamic(),
+                source: t.source().to_string(),
+                enabled: true,
                 parameters: t.parameters(),
             });
         }

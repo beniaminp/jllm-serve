@@ -400,7 +400,7 @@ fn no_model_loaded_and_explicit_unsupported_stubs() {
     let tools = c.get("/api/tools");
     check(tools.status == 200 && tools.text().contains("\"name\":\"web_search\"") && tools.text().contains("\"file\":"), "GET /api/tools lists the built-in tools (W4)");
     let mcp = c.post_json("/api/tools/mcp", "{}");
-    check(mcp.status == 501 && mcp.text().contains("WP W5"), "POST /api/tools/mcp -> 501 Unsupported WP W5");
+    check(mcp.status == 400 && mcp.text().contains("no servers given"), "POST /api/tools/mcp {} -> 400 no servers given");
     let audio = c.get("/api/audio/models");
     check(audio.status == 200 && audio.text() == "[]", "GET /api/audio/models -> 200 empty list");
     let img = c.post_json("/v1/images/generations", "{}");

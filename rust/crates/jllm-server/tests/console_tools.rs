@@ -140,13 +140,13 @@ fn web_api_tools_matches_java_web_api_test() {
     assert_eq!(ok.status, 200);
     assert_eq!(tool_ok(&call_tool(&server, "calculator", Value::obj([("expression", Value::Str("1+1".into()))])).1), "1+1 = 2");
 
-    // W5 boundary stays explicit
+    // W5 owns /api/tools/mcp* now; an empty request is the controller's 400
     let mcp = server.post_json("/api/tools/mcp", "{}");
-    assert_eq!(mcp.status, 501);
-    assert!(mcp.text().contains("WP W5"), "{}", mcp.text());
+    assert_eq!(mcp.status, 400);
+    assert_eq!(mcp.json().str("error", ""), "no servers given");
     let mcp2 = server.request("DELETE", "/api/tools/mcp/ghost", None, &[]);
-    assert_eq!(mcp2.status, 501);
-    assert!(mcp2.text().contains("WP W5"));
+    assert_eq!(mcp2.status, 404);
+    assert_eq!(mcp2.json().str("error", ""), "no MCP server ghost");
     let unknown = server.get("/api/tools/nope");
     assert_eq!(unknown.status, 404);
 }
