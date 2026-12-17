@@ -1,0 +1,57 @@
+# Rust jllm-serve binary in a container (work package R2): `crates/jllm-cli` (`jllm serve`), CPU backend only
+# (a Linux container cannot use Apple's Metal GPU). The Rust tree does not have the Spring web console yet (W1-W7):
+# `serve` is the OpenAI-compatible HTTP API plus the minimal page at `/`, not the full console.
+#
+#   scripts/docker-build-rust.sh                      (or `docker build -f Dockerfile.rust -t jllm-serve:rust .`)
+#   docker run -d -p 8090:8090 -v jllm-data:/data --name jllm jllm-serve:rust
+#   curl http://localhost:8090/health
+#   open http://localhost:8090/                       (minimal chat page)
+#
+# Everything the binary writes (downloaded models, converted caches) goes to the /data volume; with WORKDIR /data,
+# model.dir=models (the bundled default) is /data/models. See docs/19-docker.md and rust/docs/38-release.md.
+
+# ---------------------------------------------------------------- build: the binary is architecture specific, so the
+# Rust build stage runs for the target platform (natively on an arm64 builder, under emulation for a foreign target in
+# a buildx multi-platform build). The C/CMake deps build aws-lc-sys (rustls) and libz-sys (flate2's Java-exact zlib).
+ARG RUST_VERSION=1.97
+FROM rust:${RUST_VERSION}-bookworm AS build
+# Optional, for builds behind a TLS-intercepting proxy: `--secret id=extra_ca,src=<pem file>` adds that CA to this
+# build stage's system trust store so apt and cargo can fetch through the proxy. Nothing of it reaches the final image.
+RUN --mount=type=secret,id=extra_ca,required=false \
+    if [ -s /run/secrets/extra_ca ]; then cat /run/secrets/extra_ca >> /etc/ssl/certs/ca-certificates.crt; fi
+RUN apt-get update && apt-get install -y --no-install-recommends \
+      build-essential cmake pkg-config zlib1g-dev ca-certificates nasm \
+    && rm -rf /var/lib/apt/lists/*
+WORKDIR /src
+# The Rust picker: the workspace and its sources. The Java WebUi.java is read by crates/jllm-server/build.rs (it
+# extracts the text block that is embedded as `/`), so it is copied too; no Java build runs.
+COPY rust rust
+COPY src/main/java/org/robomiri/jllm/server/WebUi.java src/main/java/org/robomiri/jllm/server/WebUi.java
+ENV CARGO_PROFILE_RELEASE_STRIP=symbols
+RUN --mount=type=cache,target=/usr/local/cargo/registry \
+    --mount=type=cache,target=/src/rust/target \
+    cargo build --release --locked -p jllm-cli --manifest-path rust/Cargo.toml \
+    && cp rust/target/release/jllm /jllm
+
+# ---------------------------------------------------------------- runtime
+FROM debian:bookworm-slim
+# ca-certificates for Hub downloads, curl for the health check, ffmpeg for non-WAV audio and MP4 video (the Java image
+# leaves ffmpeg out; the Rust binary shells out to it for audio.ffmpeg / video.ffmpeg), zlib1g for libz-sys, passwd for
+# useradd on slim. The CPU kernels are compiled into the binary: there is no native library to copy or look up.
+RUN apt-get update && apt-get install -y --no-install-recommends \
+      ca-certificates curl ffmpeg zlib1g passwd \
+    && rm -rf /var/lib/apt/lists/* \
+    && useradd --create-home --uid 10001 jllm \
+    && mkdir -p /data /opt/jllm && chown jllm:jllm /data
+COPY --from=build /jllm /opt/jllm/jllm
+COPY docker/entrypoint-rust.sh /opt/jllm/entrypoint-rust.sh
+RUN chmod 0755 /opt/jllm/jllm /opt/jllm/entrypoint-rust.sh
+USER jllm
+WORKDIR /data
+VOLUME ["/data"]
+EXPOSE 8090
+ENV JLLM_HOST=0.0.0.0
+ENV JLLM_PORT=8090
+HEALTHCHECK --interval=30s --timeout=5s --start-period=60s --retries=3 \
+    CMD curl -fsS "http://127.0.0.1:${JLLM_PORT:-8090}/health" >/dev/null || exit 1
+ENTRYPOINT ["/opt/jllm/entrypoint-rust.sh"]

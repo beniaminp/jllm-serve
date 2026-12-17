@@ -77,26 +77,58 @@ Settings come from four places, the later one winning ([10 §10.10](10-engine-an
 `./jllm config [--key value ...]` prints the effective value of every key and where it came from. JVM switches
 (`-Djllm.…`, documented as "JVM" below) go in `JAVA_OPTS`.
 
+**Rust binary (work package R2).** The ported binary (`rust/target/release/jllm`, launched by `./jllm-rust`) reads the
+same four layers (`--config`, `$JLLM_CONFIG`, `./jllm.properties`, flags) and takes the same command lines, aliases,
+help text and exit codes as `./jllm` ([rust/docs/31-cli.md](../rust/docs/31-cli.md)). Where this chapter writes
+`./jllm`, `./jllm-rust` runs the Rust binary. It has no JVM: `JAVA_OPTS` and the `-Djllm.*` switches do not exist;
+their Rust equivalents are `JLLM_*` environment variables (examples below and
+[rust/docs/38-release.md](../rust/docs/38-release.md)). The Rust build does not have the web console yet, so
+`jllm-web/run.sh` is Java only, and the `image` / `video` commands and `serve --image-model` / `--video-model` return
+the unported WP D4 / D6 boundaries. The Rust launcher is `jllm-rust`.
+
 **The launchers** set the Java memory, which matters for the CPU backend:
 
 | launcher | Java heap | direct-memory limit (paged CPU KV cache) | other |
 |---|---|---|---|
-| `./jllm` | `-Xmx${JLLM_XMX:-4g}` | the physical memory (`scripts/jvm-memory.sh`), or `JLLM_DIRECT_MEMORY` | `-XX:+UseParallelGC`, `JAVA_OPTS` appended |
+| `./jllm` (Java) | `-Xmx${JLLM_XMX:-4g}` | the physical memory (`scripts/jvm-memory.sh`), or `JLLM_DIRECT_MEMORY` | `-XX:+UseParallelGC`, `JAVA_OPTS` appended |
+| `./jllm-rust` (Rust) | — (native process, no heap) | — (ordinary process memory; the variables only feed the context planner) | runs `rust/target/release/jllm`, builds it with cargo when missing (`JLLM_NO_BUILD` disables), passes every argument through unchanged |
 | `jllm-web/run.sh` | `-XX:MaxRAMPercentage=60`, or `-Xmx$JLLM_XMX`; young generation `-Xmn${JLLM_XMN:-512m}` | the same | `JAVA_OPTS` appended |
-| Docker (`docker/entrypoint.sh`) | `-XX:MaxRAMPercentage=${JLLM_HEAP_PERCENT:-60}` of the container limit | the container's memory limit (cgroup v2 `memory.max`, else v1), or `JLLM_DIRECT_MEMORY` | `JLLM_CPU_NATIVE` sets `-Djllm.cpu.native` |
+| Docker (`docker/entrypoint.sh`, Java) | `-XX:MaxRAMPercentage=${JLLM_HEAP_PERCENT:-60}` of the container limit | the container's memory limit (cgroup v2 `memory.max`, else v1), or `JLLM_DIRECT_MEMORY` | `JLLM_CPU_NATIVE` sets `-Djllm.cpu.native` |
+| Docker (`Dockerfile.rust`, Rust) | — (no heap) | — (process memory limited by the container) | `jllm serve` on port 8090; `JLLM_CONFIG`, `JLLM_XMX`, `JLLM_DIRECT_MEMORY` passed through; no console/API-key yet (docs/19 §19.4) |
 
 🧸 The CPU keeps a one-conversation cache inside Java's own box (the heap) and a shared, paged cache outside it, in a second
 box (direct memory) whose size Java also limits. Java's default for the second box is the size of the first (4 GB with
 `./jllm`), far smaller than what `backend.ctx=auto` plans from the RAM, so the launchers now make the second box as big
 as the RAM and let the context planner decide how much of it a cache really takes ([10 §10.13](10-engine-and-server.md#1013-the-default-context-length-backendctxauto)).
 
+The Rust process has no managed heap, so there is no box to reserve. For command-line compatibility its context planner
+(`rust/crates/jllm-engine/src/context_budget.rs`) still reads **`JLLM_XMX`** (the flat-cache budget, default 4 GiB) and
+**`JLLM_DIRECT_MEMORY`** (the paged-cache budget, default the physical memory) when `backend.ctx=auto` computes the
+context length; the real memory bound is the operating system or container. `JLLM_HEAP_PERCENT`, `JLLM_XMN`,
+`JAVA_OPTS` and `JLLM_CPU_NATIVE` are Java-only.
+
 | environment variable | what it sets | when to change it |
 |---|---|---|
-| `JLLM_XMX` | the Java heap (flat CPU KV cache, vision / audio floats) | a long context on the CPU with one slot: the flat cache must fit in 60 % of the free heap |
-| `JLLM_DIRECT_MEMORY` | `-XX:MaxDirectMemorySize` (`16g`, `8192m`, or `default` = the JVM's own limit) | to keep the paged CPU pool below a size (another program needs the RAM) |
-| `JLLM_XMN` | young generation of `jllm-web/run.sh` | never needed so far |
-| `JLLM_HEAP_PERCENT` | Docker heap share of the container limit | a container that runs only small models and wants more page cache |
-| `JAVA_OPTS` | any JVM switch: `-Djllm.metal.autoBatch=512`, `-Djllm.cpu.fastmath=false`, `-XX:MaxVectorSize=32` ... | A/B tests, exact comparisons |
+| `JLLM_XMX` | Java: the heap (flat CPU KV cache, vision / audio floats). Rust: the `backend.ctx=auto` flat-cache budget (no process cap) | a long context on the CPU with one slot: the flat cache must fit in 60 % of the free heap (Java) / of this budget (Rust) |
+| `JLLM_DIRECT_MEMORY` | Java: `-XX:MaxDirectMemorySize` (`16g`, `8192m`, or `default` = the JVM's own limit). Rust: the `backend.ctx=auto` paged-cache budget | to keep the paged CPU pool below a size (another program needs the RAM) |
+| `JLLM_XMN` | young generation of `jllm-web/run.sh` (Java only) | never needed so far |
+| `JLLM_HEAP_PERCENT` | Docker heap share of the container limit (Java image only) | a container that runs only small models and wants more page cache |
+| `JAVA_OPTS` | any JVM switch: `-Djllm.metal.autoBatch=512`, `-Djllm.cpu.fastmath=false`, `-XX:MaxVectorSize=32` ... (Java only) | A/B tests, exact comparisons |
+| `JLLM_CONFIG` | external properties file, Java and Rust (`--config` wins; `./jllm.properties` is probed last) | a persistent settings file in `/data` or for deployments |
+| `JLLM_NO_BUILD` | Java launcher: skip `mvn compile`; Rust `./jllm-rust`: fail instead of building a missing binary | deployments that must not compile |
+
+Rust equivalents of the JVM switches used in this chapter (environment variables instead of `JAVA_OPTS`):
+
+| Java / JVM | Rust |
+|---|---|
+| `-Djllm.gguf.requantize=none` | `JLLM_GGUF_REQUANTIZE=none` |
+| `-Djllm.ctx.share=0.6` | `JLLM_CTX_SHARE=0.6` |
+| `-Djllm.cpu.fastmath=false` | `JLLM_CPU_FASTMATH=false` |
+| `-Djllm.cpu.deterministic=true` | `JLLM_CPU_DETERMINISTIC=true` |
+| `-Djllm.metal.autoBatch=512` | `JLLM_METAL_AUTO_BATCH=512` |
+| `-Djllm.metal.lib=/path/...` | `JLLM_METAL_LIB=/path/...` |
+| `-Djllm.metal.emulator=true` | `JLLM_METAL_EMULATOR=1` |
+| `-Djllm.vision.debug=true` | `JLLM_VISION_DEBUG=true` |
 
 ---
 
@@ -104,6 +136,10 @@ as the RAM and let the context planner decide how much of it a cache really take
 
 The best measured starting command for each family, and the settings to add for the case in the last column. "auto" means
 leave the default; "—" means the setting does not apply. Speeds are tokens per second on the M1 Pro unless marked.
+The table writes the Java launcher `./jllm`; the Rust binary takes the same flags with `./jllm-rust` (or the release
+binary `rust/target/release/jllm` / the Rust Docker image `jllm-serve:rust`, [rust/docs/38-release.md](../rust/docs/38-release.md)).
+The speeds were measured with the Java build (Rust speed parity is package C8, not re-measured in R2), and in the Rust
+CLI the `image` / `video` rows and `--image-model` / `--video-model` still stop at the unported WP D4 / D6 boundaries.
 
 | model (family) | command | backend | weights | KV cache | context | prefill / decode (measured) | add when |
 |---|---|---|---|---|---|---|---|
@@ -666,6 +702,15 @@ before it, so the rate falls as the prompt grows. A long agent prompt on a 4-cor
 its cache (`docker run -m 8g …`); the heap is `JLLM_HEAP_PERCENT` (60 %) of that limit and the direct memory the whole limit.
 The 30B needs about 24 GB.
 
+**Rust binary (R2).** `./jllm-rust` (or `rust/target/release/jllm`) accepts the same flags on Linux and macOS. The int8
+kernels are compiled into the binary and dispatch at run time (x86-64: AVX2, AVX-VNNI, AVX-512 VNNI; arm64: NEON,
+dotprod), so there is no `libjllm_cpu.so` to build; the start-up line `Backend: cpu (neon-dotprod, int8 activations,
+fastmath, N threads), ...` names the level. `JLLM_XMX` and `JLLM_DIRECT_MEMORY` only feed the context planner as
+described in §28.2; the process is bounded by the OS/container memory limit. For a container use the Rust image
+(`Dockerfile.rust`, `jllm-serve:rust`, built by `scripts/docker-build-rust.sh`; [19 §19.4](19-docker.md#194-rust-binary-image-work-package-r2)),
+which also installs `ffmpeg` for non-WAV audio and MP4 video. The numbers of this section were measured on the Java
+build; Rust speed parity belongs to package C8 and was not re-measured in R2.
+
 ---
 
 ## 28.8 How much memory: the formulas and two worked examples
@@ -736,6 +781,7 @@ positions, at the costs of 28.4.4. The `Context:` start-up line prints the exact
 | a MoE prefill slow | `backend.batch` | leave `auto` (256); `--batch 512` if the scratch fits |
 | a model larger than the GPU working set | the `cpu-moe` start-up note | `backend.metal.cpu-moe=auto` (default); a smaller `--ctx` |
 | greedy text differs between CPU and Metal | int8 activations | `--backend.cpu.int8-activations false` for comparisons ([07 §7.14](07-cpu-backend.md#714-prefill-and-decode-are-not-bit-identical-results-depend-on-history)) |
+| Rust binary: no `native CPU kernels:` line | the Rust build compiles its int8 kernels into the binary | expected; the `Backend: cpu (...)` line names the dispatch level, and `JLLM_CPU_FASTMATH=false` replaces `-Djllm.cpu.fastmath=false` |
 
 ---
 
@@ -773,8 +819,12 @@ The defaults live in `src/main/resources/jllm.properties` (every key with its co
 `src/main/java/org/robomiri/jllm/ModelLoader.java`: `batch` (the prefill chunk of `backend.batch=auto`), `speculation`
 (the proposer of `engine.speculative`), `kvPool` (whether the paged cache applies and why not), `mixedWanted` (the mixed
 scheduler's conditions), `newBackend` (Metal or CPU, the int8 / native probes). `ContextBudget.forModel` computes
-`backend.ctx=auto` and prints its basis. The launchers are `jllm`, `jllm-web/run.sh` and `docker/entrypoint.sh`, with the
-direct-memory limit in `scripts/jvm-memory.sh`.
+`backend.ctx=auto` and prints its basis. The Java launchers are `jllm`, `jllm-web/run.sh` and `docker/entrypoint.sh`, with
+the direct-memory limit in `scripts/jvm-memory.sh`. The Rust port has the launcher `jllm-rust`, the release script
+`scripts/rust-release.sh`, the Docker image `Dockerfile.rust` / `docker/entrypoint-rust.sh` /
+`scripts/docker-build-rust.sh`, and the Rust context planner in `rust/crates/jllm-engine/src/context_budget.rs`; see
+[rust/docs/38-release.md](../rust/docs/38-release.md).
 
 Every number in this chapter is copied from the measured section it links to, with that section's machine and command line;
-when a number changes there, it should change here. `scripts/mac-validate.sh` re-measures the Metal rows on a Mac.
+when a number changes there, it should change here. `scripts/mac-validate.sh` re-measures the Metal rows on a Mac. The
+numbers were measured with the Java build; R2 did not benchmark the Rust binary (package C8 is speed parity).
