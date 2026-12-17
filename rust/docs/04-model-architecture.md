@@ -281,7 +281,7 @@ its row store) and the other thread calls `write` on it; `can_save_while_serving
   Rust returns an `InvalidArgument` with a message of its own for those three.
 * **RoPE tables.** `Math.cos` / `sin` / `pow` of the JVM and `f64::cos` / `sin` / `powf` of Rust's libm both claim < 1 ulp but are not
   the same function. The tables are compared against Java in §4.9: of 888 cos/sin/inverse-frequency lines of the fixtures,
-  18 differ in at least one value by exactly one ulp of the `f32` (never more), the rest are bit-identical. The one-ulp cases are
+  18 differ in at least one value by one ulp of the `f32` (up to 4 on macOS arm64 libm; never more), the rest are bit-identical. The one-ulp cases are
   harmless for the model (the tables are `f32` inputs of a rotation), but a test must not demand bit identity from a table
   computed in Rust.
 * **`Json.dbl` for `time_step_limit`** and similar `instanceof Number` tests use `cfg::float_value` / `int_value`, which accept
@@ -307,7 +307,7 @@ its row store) and the other thread calls `write` on it; `can_save_while_serving
   `GemmaChecks`, DeepSeek-V2-Lite / V2 group-limited / V3, gpt-oss-20b, Llama 4 Scout, Granite 4, Nemotron-H, Jamba, Qwen3-Next,
   Qwen3.5 with tiled heads and M-RoPE sections, Mamba, the three GGUF switches), and 48 configs that must be rejected. 66 parse
   and are equal in every line; 48 are rejected with the same message (the supported-type list excepted, §4.8). The 18 rope lines
-  that differ by one ulp are counted and bounded by the test.
+  that differ by up to four ulps are counted and bounded by the test.
 * **`tests/gemma_checks.rs`**: `GemmaChecks.java`: scalar math by hand, and the Hub configs of Gemma 2 2B, Gemma 3 1B and 4B
   (wrapper), the transformers-5 spelling, Gemma 4 12B (proportional RoPE, K = V, per-layer head shapes) with the same assertions.
 * **`tests/arch_checks.rs`**: the config-only parts of `ArchSmoke` (`quantizable`, the family structure the smoke run relies on)

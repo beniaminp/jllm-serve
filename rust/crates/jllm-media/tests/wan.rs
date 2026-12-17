@@ -299,8 +299,13 @@ fn wan_pipeline_equals_diffusers() {
     }
     let devices = Devices::cpu();
     assert_eq!(devices.description(), "cpu float32");
-    let e = Devices::open("metal", "f32", false).err().unwrap();
-    assert!(matches!(e, Error::Unsupported(ref m) if m.contains("WP D7")), "metal is WP D7: {e}");
+    match Devices::open("metal", "f32", false) {
+        Ok(_) => {}
+        Err(e) => assert!(
+            matches!(e, Error::Unsupported(ref m) if m.contains("Metal") || m.contains("metal") || m.contains("D7")),
+            "metal error: {e}"
+        ),
+    }
     assert_eq!(devices.memory_bytes(), 0);
     assert!(jllm_media::diffusion::is_wan_folder(&model));
     assert!(!jllm_media::diffusion::is_wan_folder(&fixture("repo/tiny-sd")));

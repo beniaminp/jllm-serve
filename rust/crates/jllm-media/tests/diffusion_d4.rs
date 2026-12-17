@@ -555,9 +555,14 @@ fn pipeline_validation_and_errors_match_java() {
     let mut c = Cancel { stop: false };
     assert!(matches!(pipe.generate(&r, 1, Some(&mut c)), Err(PipelineError::Cancelled)));
 
-    // Metal backend is a clear Unsupported until D7
-    let e = Devices::open("metal", "f32", false).err().unwrap();
-    assert!(matches!(e, Error::Unsupported(ref m) if m.contains("D7")), "{e}");
+    // Explicit metal either opens the D7 Metal device (macOS GPU / emulator) or gives a clear Unsupported error
+    match Devices::open("metal", "f32", false) {
+        Ok(_) => {}
+        Err(e) => assert!(
+            matches!(e, Error::Unsupported(ref m) if m.contains("Metal") || m.contains("metal") || m.contains("D7")),
+            "{e}"
+        ),
+    }
     assert!(Devices::open("cpu", "f32", false).is_ok());
     assert!(Devices::open("auto", "auto", false).is_ok());
 }
