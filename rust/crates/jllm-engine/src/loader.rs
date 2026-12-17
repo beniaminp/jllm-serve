@@ -9,7 +9,7 @@
 //! Hub downloader and the auto context sizing (`ContextBudget`). The parts owned by packages not merged in this
 //! tree return a clear `Error::Unsupported` naming the package instead of pretending to work:
 //!
-//! * the Metal backend (`MetalBackend`, WP X3) and the hybrid / Mamba CPU backends (WP C7);
+//! * the Metal backend (`MetalBackend` / the hybrid and Qwen3-Next Metal backends, WP X3/X4);
 //! * the paged / tiered / sparse KV cache wiring on the CPU backend (WP C5, though `CpuKvStorage` and `KvPool`
 //!   exist in `jllm-kv` / `jllm-cpu`, `CpuModel` has no paged slot yet);
 //! * the mixed scheduler / `BatchGroup` (WP E3): `mixed` returns an error, a plain CPU load returns the backend
@@ -772,27 +772,33 @@ impl ModelLoader {
         if mamba && kv_dtype != KvDtype::F32 {
             eprintln!("note: backend.kv-dtype={kv_dtype} is ignored for a Mamba model (it has no KV cache)");
         }
-        if qwen_next {
-            return match backend_name.as_str() {
-                "cpu" => Err(Error::Unsupported(
-                    "Qwen3-Next / Qwen3.5 CPU backend (Qwen3NextCpuBackend) — WP C7".into(),
-                )),
-                "metal" => Err(Error::Unsupported(
-                    "Qwen3-Next / Qwen3.5 Metal backend (Qwen3NextMetalBackend) — WP X4/X3".into(),
-                )),
-                _ => Err(Error::invalid(format!("unknown backend '{backend_name}' (cpu|metal|auto)"))),
+        if qwen_next || hybrid || mamba {
+            if backend_name == "metal" {
+                let what = if qwen_next {
+                    "Qwen3-Next / Qwen3.5 Metal backend (Qwen3NextMetalBackend)"
+                } else if hybrid {
+                    "attention / state-space hybrid Metal backend (HybridMetalBackend)"
+                } else {
+                    "Mamba Metal backend (MambaMetalBackend)"
+                };
+                return Err(Error::Unsupported(format!("{what} — WP X4/X3")));
+            }
+            if backend_name != "cpu" {
+                return Err(Error::invalid(format!("unknown backend '{backend_name}' (cpu|metal|auto)")));
+            }
+            let int8 = Self::int8_activations(s.get("backend.cpu.int8-activations")?)?;
+            let deterministic = std::env::var("JLLM_CPU_DETERMINISTIC")
+                .is_ok_and(|v| v.eq_ignore_ascii_case("true"));
+            let opts = CpuOptions {
+                ctx: usize::try_from(ctx).map_err(|_| Error::invalid(format!("bad context length {ctx}")))?,
+                max_batch: usize::try_from(batch_size).map_err(|_| Error::invalid(format!("bad batch size {batch_size}")))?,
+                threads,
+                kv_dtype,
+                int8,
+                deterministic,
             };
-        }
-        if hybrid {
-            return match backend_name.as_str() {
-                "cpu" => Err(Error::Unsupported(
-                    "attention / state-space hybrid CPU backend (HybridCpuBackend) — WP C7".into(),
-                )),
-                "metal" => Err(Error::Unsupported(
-                    "attention / state-space hybrid Metal backend (HybridMetalBackend) — WP X4/X3".into(),
-                )),
-                _ => Err(Error::invalid(format!("unknown backend '{backend_name}' (cpu|metal|auto)"))),
-            };
+            let model = CpuModel::new(weights.clone(), opts)?;
+            return Ok(Arc::new(model));
         }
         let tier = if member && matches!(arch, Architecture::Decoder(_)) {
             Self::tier_config(s)?
@@ -807,9 +813,6 @@ impl ModelLoader {
         }
         if backend_name != "cpu" {
             return Err(Error::invalid(format!("unknown backend '{backend_name}' (cpu|metal|auto)")));
-        }
-        if mamba {
-            return Err(Error::Unsupported("the Mamba CPU backend (MambaCpuBackend) — WP C7".into()));
         }
         let Architecture::Decoder(dec) = arch else {
             return Err(Error::Unsupported(format!("this architecture ({}) is not supported by CpuModel — WP C6b", arch.core().architecture)));

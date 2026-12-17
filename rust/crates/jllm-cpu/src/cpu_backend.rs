@@ -2,7 +2,7 @@
 //! (with attention sinks, chunked attention, temperature, L2 / value norms, K = V, per-layer head shapes, the cache
 //! formats of chapter 10, and the paged / sparse cache of C5) and DeepSeek's latent attention, mixture-of-experts layers
 //! (with the three routers), images (embeddings, bidirectional spans, deepstack, M-RoPE), batched and mixed passes,
-//! rollback, the greedy pipe, and saved / copied state. The model / slot split is that of docs/30 §30.4: [`CpuModel`]
+//! rollback, the greedy pipe, and saved / copied state. The model / slot split is that of docs/30 §30.4: [`DenseModel`]
 //! (shared, immutable, `Model`) holds the weights, the thread pool, the base rope tables, the absorbed MLA projections
 //! and the batched-pass scratch; [`CpuSlot`] (`SlotState`) holds one conversation's cache, its rope tables and buffers.
 //!
@@ -33,7 +33,7 @@ use crate::moe::{self, MoeScratch};
 use crate::pool::ThreadPool;
 use crate::vector;
 
-/// How a [`CpuModel`] is built (Java: the arguments of `new CpuBackend(w, ctx, maxBatch, threads, kvDtype, int8)`).
+/// How a [`DenseModel`] is built (Java: the arguments of `new CpuBackend(w, ctx, maxBatch, threads, kvDtype, int8)`).
 #[derive(Clone, Debug, PartialEq)]
 pub struct CpuOptions {
     /// Context length: the KV capacity and the length of the rope tables.
@@ -134,7 +134,7 @@ impl KvSlot {
 }
 
 /// The shared half of the CPU backend (see the module comment).
-pub struct CpuModel {
+pub struct DenseModel {
     weights: Arc<ModelWeights>,
     opts: CpuOptions,
     pool: Arc<ThreadPool>,
@@ -162,7 +162,7 @@ pub struct CpuModel {
     batch: Mutex<BatchState>,
 }
 
-/// One conversation's mutable state of a [`CpuModel`] (Java's per-backend fields).
+/// One conversation's mutable state of a [`DenseModel`] (Java's per-backend fields).
 pub struct CpuSlot {
     kv: KvSlot,
     /// The quantized matmul of this slot: its own activation quantizer and int8 scratch, the shared pool.
@@ -240,7 +240,7 @@ fn check_supported(dec: &Decoder) -> Result<()> {
         }
         match &spec.mlp {
             Mlp::Dense(d) if d.act == MlpActivation::Relu2 => {
-                return Err(Error::Unsupported(format!("CpuModel cannot run the relu-squared MLP (layer {l})")));
+                return Err(Error::Unsupported(format!("DenseModel cannot run the relu-squared MLP (layer {l})")));
             }
             Mlp::Dense(_) | Mlp::Moe(_) => {}
         }
@@ -255,21 +255,21 @@ fn mla_spec(dec: &Decoder) -> Result<&jllm_model::attention::Mla> {
     }
 }
 
-impl CpuModel {
+impl DenseModel {
     /// Builds the shared half for `weights` with a flat cache per slot.
-    pub fn new(weights: Arc<ModelWeights>, opts: CpuOptions) -> Result<CpuModel> {
-        CpuModel::new_with_pool(weights, opts, None)
+    pub fn new(weights: Arc<ModelWeights>, opts: CpuOptions) -> Result<DenseModel> {
+        DenseModel::new_with_pool(weights, opts, None)
     }
 
     /// Builds the shared half for `weights`; `kv_pool` makes grouped-query slots use the paged cache (C5).
-    pub fn new_with_pool(weights: Arc<ModelWeights>, opts: CpuOptions, kv_pool: Option<Arc<KvPool>>) -> Result<CpuModel> {
+    pub fn new_with_pool(weights: Arc<ModelWeights>, opts: CpuOptions, kv_pool: Option<Arc<KvPool>>) -> Result<DenseModel> {
         if opts.ctx == 0 || opts.max_batch == 0 || opts.threads == 0 {
             return Err(Error::invalid(format!(
                 "ctx, max_batch and threads must be positive (got {}, {}, {})",
                 opts.ctx, opts.max_batch, opts.threads
             )));
         }
-        let dec = weights.decoder().map_err(|e| Error::Unsupported(format!("CpuModel runs decoder models, and this model is not one ({e}) — WP C7")))?;
+        let dec = weights.decoder().map_err(|e| Error::Unsupported(format!("DenseModel runs decoder models, and this model is not one ({e}) — WP C7")))?;
         check_supported(dec)?;
         let c = &dec.core;
         if c.max_positions > 0 && opts.ctx > c.max_positions as usize {
@@ -384,7 +384,7 @@ impl CpuModel {
             f.push_str(&format!(" layers={} kvDim={} headDim={}", cpu.layers, cpu.kv_dim, cpu.head_dim));
             state_format = Some(format!("kv {f}"));
         }
-        Ok(CpuModel {
+        Ok(DenseModel {
             weights,
             opts,
             pool,
@@ -410,8 +410,8 @@ impl CpuModel {
     }
 
     /// A model over a paged KV pool (`new CpuBackend(w, ctx, maxBatch, threads, kvDtype, int8, kvPool)`).
-    pub fn new_paged(weights: Arc<ModelWeights>, opts: CpuOptions, pool: Arc<KvPool>) -> Result<CpuModel> {
-        CpuModel::new_with_pool(weights, opts, Some(pool))
+    pub fn new_paged(weights: Arc<ModelWeights>, opts: CpuOptions, pool: Arc<KvPool>) -> Result<DenseModel> {
+        DenseModel::new_with_pool(weights, opts, Some(pool))
     }
 
     /// `CpuBackend.newKvPool`: a shared pool of KV blocks for `w`, or `None` for models whose cache cannot be paged
@@ -425,10 +425,10 @@ impl CpuModel {
         pool_tokens: i64,
         rotate_q8: bool,
     ) -> Result<Option<Arc<KvPool>>> {
-        CpuModel::new_kv_pool_with_tier(weights, ctx, slots, kv_dtype, block_tokens, pool_tokens, rotate_q8, None, None)
+        DenseModel::new_kv_pool_with_tier(weights, ctx, slots, kv_dtype, block_tokens, pool_tokens, rotate_q8, None, None)
     }
 
-    /// [`CpuModel::new_kv_pool`] with the SSD tier (`tier.hotBytes()` / `tier.dir()` of docs/26).
+    /// [`DenseModel::new_kv_pool`] with the SSD tier (`tier.hotBytes()` / `tier.dir()` of docs/26).
     #[allow(clippy::too_many_arguments)]
     pub fn new_kv_pool_with_tier(
         weights: &ModelWeights,
@@ -1344,7 +1344,7 @@ impl CpuSlot {
 // The weights identity check for mixed passes needs a field on the slot; the struct is declared above with it.
 // (Included in the struct through this impl block's sibling declaration below — see `CpuSlot` definition.)
 
-impl Model for CpuModel {
+impl Model for DenseModel {
     fn name(&self) -> &str {
         &self.name
     }
@@ -1652,7 +1652,7 @@ impl StateReader for CpuStateReader {
 /// The CPU greedy pipe: synchronous, so it queues the computed argmax per step and feeds the previous step's choice
 /// before it is read (Java's pipelined device path made portable; see `Model::greedy_pipe`).
 struct CpuGreedyPipe<'a> {
-    model: &'a CpuModel,
+    model: &'a DenseModel,
     slot: &'a mut CpuSlot,
     vocab: usize,
     full_vocab: usize,
@@ -1915,6 +1915,377 @@ fn softcap(x: &mut [f32], cap: f32) {
     } else {
         for v in x.iter_mut() {
             *v = gemma_math::softcap(*v, cap);
+        }
+    }
+}
+
+// ------------------------------------------------------------------------------------------------ model selection
+//
+// Java's `ModelLoader.newBackend` picks `CpuBackend`, `MambaCpuBackend`, `HybridCpuBackend` or `Qwen3NextCpuBackend` from
+// the architecture. The model / slot split is the same for all four; [`CpuModel`] is the enum facade the loader and the
+// engine construct (`CpuModel::new`) and downcasts each slot to the backend's own concrete type.
+
+use jllm_model::Architecture;
+
+use crate::hybrid::HybridModel;
+use crate::mamba::MambaModel;
+use crate::qwen3next::Qwen3NextModel;
+
+enum CpuModelInner {
+    Dense(Box<DenseModel>),
+    Mamba(MambaModel),
+    Hybrid(HybridModel),
+    Qwen3Next(Qwen3NextModel),
+}
+
+/// The CPU backend of any architecture the port can run: the dense decoder path of [`DenseModel`], or the Mamba,
+/// hybrid or Qwen3-Next backend selected from `weights.arch`.
+pub struct CpuModel {
+    inner: CpuModelInner,
+}
+
+impl CpuModel {
+    /// Chooses the CPU backend for `weights`' architecture (`ModelLoader.newBackend`'s CPU branch).
+    pub fn new(weights: Arc<ModelWeights>, opts: CpuOptions) -> Result<CpuModel> {
+        let inner = match &weights.arch {
+            Architecture::Decoder(_) => CpuModelInner::Dense(Box::new(DenseModel::new(weights, opts)?)),
+            Architecture::Mamba(_) => CpuModelInner::Mamba(MambaModel::new(weights, opts)?),
+            Architecture::Hybrid(_) => CpuModelInner::Hybrid(HybridModel::new(weights, opts)?),
+            Architecture::Qwen3Next(_) => CpuModelInner::Qwen3Next(Qwen3NextModel::new(weights, opts)?),
+        };
+        Ok(CpuModel { inner })
+    }
+
+    /// Like [`CpuModel::new`] with a paged KV pool; only the dense decoder path has a paged cache (WP C5).
+    pub fn new_with_pool(weights: Arc<ModelWeights>, opts: CpuOptions, kv_pool: Option<Arc<KvPool>>) -> Result<CpuModel> {
+        match &weights.arch {
+            Architecture::Decoder(_) => Ok(CpuModel { inner: CpuModelInner::Dense(Box::new(DenseModel::new_with_pool(weights, opts, kv_pool)?)) }),
+            _ if kv_pool.is_none() => CpuModel::new(weights, opts),
+            _ => Err(Error::Unsupported(
+                "the paged KV cache does not apply to Mamba / hybrid / Qwen3-Next models: a recurrent state cannot be shared per block".into(),
+            )),
+        }
+    }
+
+    /// A dense decoder model over a paged KV pool.
+    pub fn new_paged(weights: Arc<ModelWeights>, opts: CpuOptions, pool: Arc<KvPool>) -> Result<CpuModel> {
+        Ok(CpuModel { inner: CpuModelInner::Dense(Box::new(DenseModel::new_paged(weights, opts, pool)?)) })
+    }
+
+    pub fn new_kv_pool(
+        weights: &ModelWeights,
+        ctx: usize,
+        slots: usize,
+        kv_dtype: KvDtype,
+        block_tokens: usize,
+        pool_tokens: i64,
+        rotate_q8: bool,
+    ) -> Result<Option<Arc<KvPool>>> {
+        DenseModel::new_kv_pool(weights, ctx, slots, kv_dtype, block_tokens, pool_tokens, rotate_q8)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn new_kv_pool_with_tier(
+        weights: &ModelWeights,
+        ctx: usize,
+        slots: usize,
+        kv_dtype: KvDtype,
+        block_tokens: usize,
+        pool_tokens: i64,
+        rotate_q8: bool,
+        hot_bytes: Option<u64>,
+        tier_dir: Option<&std::path::Path>,
+    ) -> Result<Option<Arc<KvPool>>> {
+        DenseModel::new_kv_pool_with_tier(weights, ctx, slots, kv_dtype, block_tokens, pool_tokens, rotate_q8, hot_bytes, tier_dir)
+    }
+
+    pub fn weights(&self) -> &Arc<ModelWeights> {
+        match &self.inner {
+            CpuModelInner::Dense(m) => m.weights(),
+            CpuModelInner::Mamba(m) => m.weights(),
+            CpuModelInner::Hybrid(m) => m.weights(),
+            CpuModelInner::Qwen3Next(m) => m.weights(),
+        }
+    }
+
+    pub fn options(&self) -> &CpuOptions {
+        match &self.inner {
+            CpuModelInner::Dense(m) => m.options(),
+            CpuModelInner::Mamba(m) => m.options(),
+            CpuModelInner::Hybrid(m) => m.options(),
+            CpuModelInner::Qwen3Next(m) => m.options(),
+        }
+    }
+
+    pub fn kv_pool(&self) -> Option<&Arc<KvPool>> {
+        match &self.inner {
+            CpuModelInner::Dense(m) => m.kv_pool(),
+            _ => None,
+        }
+    }
+
+    pub fn configure_batch_int8_rows(rows: usize) {
+        DenseModel::configure_batch_int8_rows(rows)
+    }
+
+    pub fn slab_counts(pool: &KvPool) -> Option<(usize, usize)> {
+        DenseModel::slab_counts(pool)
+    }
+
+    pub fn record_sparse_selection(&self, slot: &mut dyn SlotState) -> Result<()> {
+        match &self.inner {
+            CpuModelInner::Dense(m) => m.record_sparse_selection(slot),
+            _ => Err(Error::Unsupported("sparse attention is only implemented for the dense CPU backend".into())),
+        }
+    }
+
+    pub fn last_sparse_selection<'a>(&self, slot: &'a dyn SlotState) -> Option<&'a [Vec<u32>]> {
+        match &self.inner {
+            CpuModelInner::Dense(m) => m.last_sparse_selection(slot),
+            _ => None,
+        }
+    }
+
+    /// Qwen3-Next's `setRecurrence(chunked, chunk)` switch (Java `Qwen3NextCpuBackend.setRecurrence`); no-op on other
+    /// architectures so tests and benchmarks can call it on any CPU model.
+    pub fn set_recurrence(&self, chunked: bool, chunk: usize) {
+        if let CpuModelInner::Qwen3Next(m) = &self.inner {
+            m.set_recurrence(chunked, chunk);
+        }
+    }
+}
+
+impl Model for CpuModel {
+    fn name(&self) -> &str {
+        match &self.inner {
+            CpuModelInner::Dense(m) => m.name(),
+            CpuModelInner::Mamba(m) => m.name(),
+            CpuModelInner::Hybrid(m) => m.name(),
+            CpuModelInner::Qwen3Next(m) => m.name(),
+        }
+    }
+    fn context_length(&self) -> usize {
+        match &self.inner {
+            CpuModelInner::Dense(m) => m.context_length(),
+            CpuModelInner::Mamba(m) => m.context_length(),
+            CpuModelInner::Hybrid(m) => m.context_length(),
+            CpuModelInner::Qwen3Next(m) => m.context_length(),
+        }
+    }
+    fn max_batch(&self) -> usize {
+        match &self.inner {
+            CpuModelInner::Dense(m) => m.max_batch(),
+            CpuModelInner::Mamba(m) => m.max_batch(),
+            CpuModelInner::Hybrid(m) => m.max_batch(),
+            CpuModelInner::Qwen3Next(m) => m.max_batch(),
+        }
+    }
+    fn new_slot(&self) -> Result<Box<dyn SlotState>> {
+        match &self.inner {
+            CpuModelInner::Dense(m) => m.new_slot(),
+            CpuModelInner::Mamba(m) => m.new_slot(),
+            CpuModelInner::Hybrid(m) => m.new_slot(),
+            CpuModelInner::Qwen3Next(m) => m.new_slot(),
+        }
+    }
+    fn forward(&self, slot: &mut dyn SlotState, tokens: &[u32], pos: usize, logits: Option<&mut [f32]>) -> Result<()> {
+        match &self.inner {
+            CpuModelInner::Dense(m) => m.forward(slot, tokens, pos, logits),
+            CpuModelInner::Mamba(m) => m.forward(slot, tokens, pos, logits),
+            CpuModelInner::Hybrid(m) => m.forward(slot, tokens, pos, logits),
+            CpuModelInner::Qwen3Next(m) => m.forward(slot, tokens, pos, logits),
+        }
+    }
+    fn forward_all(&self, slot: &mut dyn SlotState, tokens: &[u32], pos: usize, logits_out: &mut [f32], stride: usize) -> Result<()> {
+        match &self.inner {
+            CpuModelInner::Dense(m) => m.forward_all(slot, tokens, pos, logits_out, stride),
+            CpuModelInner::Mamba(m) => m.forward_all(slot, tokens, pos, logits_out, stride),
+            CpuModelInner::Hybrid(m) => m.forward_all(slot, tokens, pos, logits_out, stride),
+            CpuModelInner::Qwen3Next(m) => m.forward_all(slot, tokens, pos, logits_out, stride),
+        }
+    }
+    fn supports_embeds(&self) -> bool {
+        match &self.inner {
+            CpuModelInner::Dense(m) => m.supports_embeds(),
+            CpuModelInner::Mamba(m) => m.supports_embeds(),
+            CpuModelInner::Hybrid(m) => m.supports_embeds(),
+            CpuModelInner::Qwen3Next(m) => m.supports_embeds(),
+        }
+    }
+    fn forward_embeds(
+        &self,
+        slot: &mut dyn SlotState,
+        embeds: &[f32],
+        n: usize,
+        pos: usize,
+        deepstack: Option<&[&[f32]]>,
+        logits: Option<&mut [f32]>,
+    ) -> Result<()> {
+        match &self.inner {
+            CpuModelInner::Dense(m) => m.forward_embeds(slot, embeds, n, pos, deepstack, logits),
+            CpuModelInner::Mamba(m) => m.forward_embeds(slot, embeds, n, pos, deepstack, logits),
+            CpuModelInner::Hybrid(m) => m.forward_embeds(slot, embeds, n, pos, deepstack, logits),
+            CpuModelInner::Qwen3Next(m) => m.forward_embeds(slot, embeds, n, pos, deepstack, logits),
+        }
+    }
+    fn supports_bidirectional_span(&self) -> bool {
+        match &self.inner {
+            CpuModelInner::Dense(m) => m.supports_bidirectional_span(),
+            CpuModelInner::Mamba(m) => m.supports_bidirectional_span(),
+            CpuModelInner::Hybrid(m) => m.supports_bidirectional_span(),
+            CpuModelInner::Qwen3Next(m) => m.supports_bidirectional_span(),
+        }
+    }
+    fn forward_embeds_bidirectional(&self, slot: &mut dyn SlotState, embeds: &[f32], n: usize, pos: usize, logits: Option<&mut [f32]>) -> Result<()> {
+        match &self.inner {
+            CpuModelInner::Dense(m) => m.forward_embeds_bidirectional(slot, embeds, n, pos, logits),
+            CpuModelInner::Mamba(m) => m.forward_embeds_bidirectional(slot, embeds, n, pos, logits),
+            CpuModelInner::Hybrid(m) => m.forward_embeds_bidirectional(slot, embeds, n, pos, logits),
+            CpuModelInner::Qwen3Next(m) => m.forward_embeds_bidirectional(slot, embeds, n, pos, logits),
+        }
+    }
+    fn set_rope_positions(&self, slot: &mut dyn SlotState, from: usize, p: Option<&jllm_model::rope::RopePositions>) -> Result<bool> {
+        match &self.inner {
+            CpuModelInner::Dense(m) => m.set_rope_positions(slot, from, p),
+            CpuModelInner::Mamba(m) => m.set_rope_positions(slot, from, p),
+            CpuModelInner::Hybrid(m) => m.set_rope_positions(slot, from, p),
+            CpuModelInner::Qwen3Next(m) => m.set_rope_positions(slot, from, p),
+        }
+    }
+    fn forward_batch(&self, rows: &mut [jllm_model::backend::BatchRow<'_>]) -> Result<bool> {
+        match &self.inner {
+            CpuModelInner::Dense(m) => m.forward_batch(rows),
+            CpuModelInner::Mamba(m) => m.forward_batch(rows),
+            CpuModelInner::Hybrid(m) => m.forward_batch(rows),
+            CpuModelInner::Qwen3Next(m) => m.forward_batch(rows),
+        }
+    }
+    fn forward_mixed(&self, segments: &mut [jllm_model::backend::Segment<'_>]) -> Result<bool> {
+        match &self.inner {
+            CpuModelInner::Dense(m) => m.forward_mixed(segments),
+            CpuModelInner::Mamba(m) => m.forward_mixed(segments),
+            CpuModelInner::Hybrid(m) => m.forward_mixed(segments),
+            CpuModelInner::Qwen3Next(m) => m.forward_mixed(segments),
+        }
+    }
+    fn supports_prefix_reuse(&self) -> bool {
+        match &self.inner {
+            CpuModelInner::Dense(m) => m.supports_prefix_reuse(),
+            CpuModelInner::Mamba(m) => m.supports_prefix_reuse(),
+            CpuModelInner::Hybrid(m) => m.supports_prefix_reuse(),
+            CpuModelInner::Qwen3Next(m) => m.supports_prefix_reuse(),
+        }
+    }
+    fn has_mtp(&self) -> bool {
+        match &self.inner {
+            CpuModelInner::Dense(m) => m.has_mtp(),
+            CpuModelInner::Mamba(m) => m.has_mtp(),
+            CpuModelInner::Hybrid(m) => m.has_mtp(),
+            CpuModelInner::Qwen3Next(m) => m.has_mtp(),
+        }
+    }
+    fn enable_mtp(&self, slot: &mut dyn SlotState, on: bool) -> Result<()> {
+        match &self.inner {
+            CpuModelInner::Dense(m) => m.enable_mtp(slot, on),
+            CpuModelInner::Mamba(m) => m.enable_mtp(slot, on),
+            CpuModelInner::Hybrid(m) => m.enable_mtp(slot, on),
+            CpuModelInner::Qwen3Next(m) => m.enable_mtp(slot, on),
+        }
+    }
+    fn mtp_draft(&self, slot: &mut dyn SlotState, token: u32, logits: &mut [f32]) -> Result<()> {
+        match &self.inner {
+            CpuModelInner::Dense(m) => m.mtp_draft(slot, token, logits),
+            CpuModelInner::Mamba(m) => m.mtp_draft(slot, token, logits),
+            CpuModelInner::Hybrid(m) => m.mtp_draft(slot, token, logits),
+            CpuModelInner::Qwen3Next(m) => m.mtp_draft(slot, token, logits),
+        }
+    }
+    fn supports_rollback(&self) -> bool {
+        match &self.inner {
+            CpuModelInner::Dense(m) => m.supports_rollback(),
+            CpuModelInner::Mamba(m) => m.supports_rollback(),
+            CpuModelInner::Hybrid(m) => m.supports_rollback(),
+            CpuModelInner::Qwen3Next(m) => m.supports_rollback(),
+        }
+    }
+    fn checkpoint_state(&self, slot: &mut dyn SlotState) -> Result<()> {
+        match &self.inner {
+            CpuModelInner::Dense(m) => m.checkpoint_state(slot),
+            CpuModelInner::Mamba(m) => m.checkpoint_state(slot),
+            CpuModelInner::Hybrid(m) => m.checkpoint_state(slot),
+            CpuModelInner::Qwen3Next(m) => m.checkpoint_state(slot),
+        }
+    }
+    fn rollback_state(&self, slot: &mut dyn SlotState, keep: usize) -> Result<()> {
+        match &self.inner {
+            CpuModelInner::Dense(m) => m.rollback_state(slot, keep),
+            CpuModelInner::Mamba(m) => m.rollback_state(slot, keep),
+            CpuModelInner::Hybrid(m) => m.rollback_state(slot, keep),
+            CpuModelInner::Qwen3Next(m) => m.rollback_state(slot, keep),
+        }
+    }
+    fn state_format(&self) -> Option<String> {
+        match &self.inner {
+            CpuModelInner::Dense(m) => m.state_format(),
+            CpuModelInner::Mamba(m) => m.state_format(),
+            CpuModelInner::Hybrid(m) => m.state_format(),
+            CpuModelInner::Qwen3Next(m) => m.state_format(),
+        }
+    }
+    fn save_state(&self, slot: &dyn SlotState, n: usize, out: &mut dyn Write) -> Result<()> {
+        match &self.inner {
+            CpuModelInner::Dense(m) => m.save_state(slot, n, out),
+            CpuModelInner::Mamba(m) => m.save_state(slot, n, out),
+            CpuModelInner::Hybrid(m) => m.save_state(slot, n, out),
+            CpuModelInner::Qwen3Next(m) => m.save_state(slot, n, out),
+        }
+    }
+    fn load_state(&self, slot: &mut dyn SlotState, n: usize, input: &mut dyn Read) -> Result<()> {
+        match &self.inner {
+            CpuModelInner::Dense(m) => m.load_state(slot, n, input),
+            CpuModelInner::Mamba(m) => m.load_state(slot, n, input),
+            CpuModelInner::Hybrid(m) => m.load_state(slot, n, input),
+            CpuModelInner::Qwen3Next(m) => m.load_state(slot, n, input),
+        }
+    }
+    fn load_state_prefix(&self, slot: &mut dyn SlotState, n: usize, stored: usize, input: &mut dyn Read) -> Result<()> {
+        match &self.inner {
+            CpuModelInner::Dense(m) => m.load_state_prefix(slot, n, stored, input),
+            CpuModelInner::Mamba(m) => m.load_state_prefix(slot, n, stored, input),
+            CpuModelInner::Hybrid(m) => m.load_state_prefix(slot, n, stored, input),
+            CpuModelInner::Qwen3Next(m) => m.load_state_prefix(slot, n, stored, input),
+        }
+    }
+    fn can_save_while_serving(&self) -> bool {
+        match &self.inner {
+            CpuModelInner::Dense(m) => m.can_save_while_serving(),
+            CpuModelInner::Mamba(m) => m.can_save_while_serving(),
+            CpuModelInner::Hybrid(m) => m.can_save_while_serving(),
+            CpuModelInner::Qwen3Next(m) => m.can_save_while_serving(),
+        }
+    }
+    fn snapshot_state(&self, slot: &mut dyn SlotState, n: usize) -> Result<Option<Box<dyn jllm_model::backend::StateSnapshot>>> {
+        match &self.inner {
+            CpuModelInner::Dense(m) => m.snapshot_state(slot, n),
+            CpuModelInner::Mamba(m) => m.snapshot_state(slot, n),
+            CpuModelInner::Hybrid(m) => m.snapshot_state(slot, n),
+            CpuModelInner::Qwen3Next(m) => m.snapshot_state(slot, n),
+        }
+    }
+    fn copy_state_from(&self, dst: &mut dyn SlotState, src: &dyn SlotState, n: usize) -> Result<()> {
+        match &self.inner {
+            CpuModelInner::Dense(m) => m.copy_state_from(dst, src, n),
+            CpuModelInner::Mamba(m) => m.copy_state_from(dst, src, n),
+            CpuModelInner::Hybrid(m) => m.copy_state_from(dst, src, n),
+            CpuModelInner::Qwen3Next(m) => m.copy_state_from(dst, src, n),
+        }
+    }
+    fn greedy_pipe<'a>(&'a self, slot: &'a mut dyn SlotState, vocab: usize) -> Option<Box<dyn jllm_model::backend::GreedyPipe + 'a>> {
+        match &self.inner {
+            CpuModelInner::Dense(m) => m.greedy_pipe(slot, vocab),
+            CpuModelInner::Mamba(m) => m.greedy_pipe(slot, vocab),
+            CpuModelInner::Hybrid(m) => m.greedy_pipe(slot, vocab),
+            CpuModelInner::Qwen3Next(m) => m.greedy_pipe(slot, vocab),
         }
     }
 }
