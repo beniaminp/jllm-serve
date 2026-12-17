@@ -4,15 +4,46 @@
 #![allow(clippy::needless_range_loop)]
 mod mock;
 
+use jllm_base::settings::BUNDLED;
+use jllm_base::Settings;
 use jllm_engine::engine::batch_group::{BatchGroup, Member, MixedConfig, SlotBackend};
 use jllm_engine::engine::*;
+use jllm_engine::loader::ModelLoader;
 use jllm_engine::sampling::SamplingParams;
 use jllm_model::backend::{Backend, Model, SegmentLogits};
+use jllm_model::hub::HuggingFaceHub;
 use mock::*;
 use std::collections::HashMap;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Barrier, Condvar as StdCondvar, Mutex as StdMutex};
 use std::time::{Duration, Instant};
+
+fn fixtures() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../fixtures")
+}
+
+/// The tiny committed llama GGUF (tokenizer + weights loadable through `ModelLoader`; the Java checks use
+/// `models/Qwen_Qwen3-0.6B`, whose weights are not in the cache here).
+fn tiny_qwen3_gguf() -> Option<PathBuf> {
+    let p = fixtures().join("golden/gguf-families/llama.gguf");
+    if p.is_file() {
+        Some(p)
+    } else {
+        eprintln!("SKIPPED: BatchDecodeTest real CPU check needs {} (tiny fixture absent)", p.display());
+        None
+    }
+}
+
+fn settings(args: &[&str]) -> Settings {
+    let mut all = vec!["run"];
+    all.extend_from_slice(args);
+    Settings::load_from(BUNDLED, &all, None, Path::new("/nonexistent/jllm.properties")).expect("settings")
+}
+
+fn offline_hub() -> HuggingFaceHub {
+    HuggingFaceHub::with(Some("http://127.0.0.1:9"), None, 100).expect("hub")
+}
 
 fn prompt_of(n: usize, seed: i32) -> Vec<i32> {
     (0..n as i32).map(|i| 2 + (i * 7 + seed) % 26).collect()
@@ -125,10 +156,159 @@ fn forward_batch_logits_equal_lone_forward_bit_for_bit_on_the_mock() {
     assert!(!refused);
 }
 
+/// `BatchDecodeTest.int8Rows` on the real CPU backend loaded through `ModelLoader`: with `batch-int8-rows` 3 both
+/// rows of a batched step have their lone step's logits bit for bit; with 0 the float multi-row kernels differ by the
+/// int8 activation rounding. Also checks the loader applies the setting process-wide (`ModelLoader::batch_int8_rows`).
 #[test]
-fn int8_batched_rows_need_the_real_cpu_backend() {
-    // BatchDecodeTest.int8Rows needs C6b's CpuModel::forward_batch with int8 activations and the native kernels.
-    eprintln!("SKIPPED: BatchDecodeTest.int8Rows needs the C6b CPU backend with int8 batched rows (not yet present)");
+fn int8_batched_rows_match_lone_steps_on_the_real_cpu_backend() {
+    assert_eq!(ModelLoader::batch_int8_rows(&settings(&["--backend.cpu.batch-int8-rows", "auto"])).unwrap(), 3);
+    assert_eq!(ModelLoader::batch_int8_rows(&settings(&["--backend.cpu.batch-int8-rows", "0"])).unwrap(), 0);
+    assert!(ModelLoader::batch_int8_rows(&settings(&["--backend.cpu.batch-int8-rows", "65"])).is_err());
+    let Some(path) = tiny_qwen3_gguf() else { return };
+    let hub = offline_hub();
+    let name = path.to_str().unwrap();
+    for rows in ["3", "0"] {
+        let st = settings(&[
+            "--backend", "cpu", "--backend.ctx", "256", "--backend.batch", "16", "--backend.kv-paged", "false",
+            "--engine.speculative", "off", "--backend.cpu.int8-activations", "true", "--backend.cpu.batch-int8-rows",
+            rows, "--backend.threads", "2",
+        ]);
+        let loaded = ModelLoader::load(&st, &hub, name).unwrap_or_else(|e| panic!("rows={rows} load: {e}"));
+        assert_eq!(loaded.engine().model().context_length(), 256);
+        let model = loaded.engine().model().clone();
+        let vocab = loaded.weights().arch.core().vocab_size;
+        let mut b0 = Backend::new(model.clone()).unwrap();
+        let mut b1 = Backend::new(model.clone()).unwrap();
+        // establish a prompt in each slot before the measured decode rows (as BatchDecodeTest.int8Rows generates first)
+        let prefill: Vec<u32> = (0..24).map(|i| 2 + (i * 7 + 3) % 120).collect();
+        for b in [&mut b0, &mut b1] {
+            b.forward(&prefill[..16], 0, None).unwrap();
+            b.forward(&prefill[16..24], 16, None).unwrap();
+        }
+        let pos = 20usize;
+        let mut lone0 = vec![0f32; vocab];
+        let mut lone1 = vec![0f32; vocab];
+        b0.forward(&[100], pos, Some(&mut lone0)).unwrap();
+        b1.forward(&[200], pos + 1, Some(&mut lone1)).unwrap();
+        let mut batched0 = vec![0f32; vocab];
+        let mut batched1 = vec![0f32; vocab];
+        let ran = {
+            let mut members = [&mut b0, &mut b1];
+            let mut outs: [&mut [f32]; 2] = [&mut batched0, &mut batched1];
+            Backend::forward_batch(&mut members, &[100, 200], &[pos, pos + 1], &mut outs).unwrap()
+        };
+        assert!(ran, "rows={rows}: the real CPU model ran a batched pass");
+        let mut differ = 0usize;
+        for (lone, batched) in [(&lone0, &batched0), (&lone1, &batched1)] {
+            for i in 0..vocab {
+                differ += usize::from(lone[i].to_bits() != batched[i].to_bits());
+            }
+        }
+        if rows == "3" {
+            assert_eq!(differ, 0, "batch-int8-rows 3: both rows have their lone step's logits bit for bit ({differ} differ)");
+        } else {
+            assert!(differ > 0, "batch-int8-rows 0: the float multi-row kernels differ by the int8 rounding ({differ} of {} logits differ)", 2 * vocab);
+        }
+    }
+}
+
+/// `BatchDecodeTest.run` through `ModelLoader` on the committed tiny Qwen3 GGUF: three slots generating together give
+/// the answers they give alone and their decode steps share forward passes.
+#[test]
+fn batch_decode_test_on_real_cpu_backend_through_the_loader() {
+    let Some(path) = tiny_qwen3_gguf() else { return };
+    let hub = offline_hub();
+    let st = settings(&[
+        "--backend", "cpu", "--backend.ctx", "256", "--backend.batch", "16", "--backend.kv-paged", "false",
+        "--engine.speculative", "off", "--backend.cpu.int8-activations", "false", "--backend.threads", "2",
+    ]);
+    let loaded = ModelLoader::load(&st, &hub, path.to_str().unwrap()).unwrap_or_else(|e| panic!("load: {e}"));
+    let e1 = loaded.engine_arc();
+    let e2 = Arc::new(ModelLoader::extra_engine(&st, &loaded).unwrap_or_else(|e| panic!("extra 2: {e}")));
+    let e3 = Arc::new(ModelLoader::extra_engine(&st, &loaded).unwrap_or_else(|e| panic!("extra 3: {e}")));
+    let engines = [e1, e2, e3];
+    for e in &engines {
+        assert!(e.is_batched(), "the slots' backends are members of a batch group");
+        assert_eq!(e.batch_group().unwrap().member_count(), 3);
+    }
+    let prompts: Vec<Vec<i32>> = ["The capital of France is", "Write a haiku about autumn leaves.", "def fibonacci(n):"]
+        .iter()
+        .map(|s| {
+            let p = engines[0].tokenizer().encode(s);
+            assert!(!p.is_empty(), "the tiny tokenizer encodes {s:?}");
+            p
+        })
+        .collect();
+    let alone: Vec<Vec<i32>> = (0..3).map(|i| run(&engines[i], &prompts[i], 24).tokens).collect();
+    let group = engines[0].batch_group().unwrap();
+    let before = group.stats();
+    let barrier = Arc::new(Barrier::new(3));
+    let mut threads = Vec::new();
+    for i in 0..3 {
+        let e = engines[i].clone();
+        let p = prompts[i].clone();
+        let b = barrier.clone();
+        threads.push(std::thread::spawn(move || {
+            b.wait();
+            run(&e, &p, 24).tokens
+        }));
+    }
+    for (i, t) in threads.into_iter().enumerate() {
+        let together = t.join().unwrap();
+        assert_eq!(together, alone[i], "slot {i} gives the same answer alone and batched");
+    }
+    let after = group.stats();
+    assert!(
+        after[1] - before[1] > 0,
+        "decode steps were computed together ({} steps in {} shared passes)",
+        after[1] - before[1],
+        after[0] - before[0]
+    );
+    drop(engines);
+    drop(loaded);
+}
+
+/// `AgentDefaultsTest.deviceOrder`: with `priority-order` on, an interactive request waiting later takes the device
+/// before an earlier background request; with it off, first come first served. (A slow mock forward is enough to
+/// observe the order; the real backend runs it through the same `BatchGroup` queue.)
+#[test]
+fn device_order_honours_priority_order_like_agent_defaults_test() {
+    for ordered in [true, false] {
+        let mm = MockModel::new(Mode::Hash);
+        mm.delay_ms.store(300, Ordering::Release);
+        let model = Arc::new(mm);
+        let group = BatchGroup::with_timing(ordered, 20_000_000, 2_000);
+        let m_run = group.join(Backend::new(model.clone()).unwrap());
+        let m_bg = group.join(Backend::new(model.clone()).unwrap());
+        let m_ia = group.join(Backend::new(model.clone()).unwrap());
+        let e_run = Arc::new(engine_from_backend(m_run.clone(), 0, None));
+        let e_bg = Arc::new(engine_from_backend(m_bg.clone(), 0, None));
+        let e_ia = Arc::new(engine_from_backend(m_ia.clone(), 0, None));
+        let first_call = |e: &Arc<Engine>, n: usize| {
+            e.with_backend(|b| b.forward(&vec![1u32; n], 0, None)).unwrap().unwrap();
+        };
+        let r = e_run.clone();
+        let t_run = std::thread::spawn(move || first_call(&r, 8));
+        std::thread::sleep(Duration::from_millis(50));
+        let b = e_bg.clone();
+        let t_bg = std::thread::spawn(move || {
+            let _p = jllm_engine::engine::priority::enter(Priority::Background);
+            first_call(&b, 6);
+        });
+        std::thread::sleep(Duration::from_millis(30));
+        let i = e_ia.clone();
+        let t_ia = std::thread::spawn(move || first_call(&i, 4));
+        t_run.join().unwrap();
+        t_bg.join().unwrap();
+        t_ia.join().unwrap();
+        let calls = model.calls();
+        let pos_of = |n: usize| calls.iter().position(|c| c.kind == "forward" && c.n == n).unwrap();
+        if ordered {
+            assert!(pos_of(4) < pos_of(6), "the interactive request takes the device before the background one that waited first: {calls:?}");
+        } else {
+            assert!(pos_of(6) < pos_of(4), "engine.priority-order=false: first come, first served: {calls:?}");
+        }
+    }
 }
 
 fn reset_mixed(e: &Engine, unrelated: &[i32]) {

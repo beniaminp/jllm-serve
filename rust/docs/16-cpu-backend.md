@@ -172,9 +172,10 @@ ignored:
 
 ## 16.9 Not done
 
-The dense backend is complete; the remaining work is the hybrid / Mamba families (WP C7: `HybridCpuBackend`,
-`MambaCpuBackend`, `Qwen3NextCpuBackend` and MTP). C6b and C5 are described in
-[chapter 21](21-cpu-moe-mla-paged.md), including what the synthetic special-family tests do and do not verify. Dense
-families other than Qwen3 still have no numerical oracle here: `llama`, `glm`, `mistral3` and `phi3` run and give finite
-logits, and `deepseek-v3.gguf` now runs MLA + MoE prefill, but their numbers are not compared with an independent
-reference in this checkout.
+The dense backend is complete; the hybrid / Mamba families are implemented in chapter 35
+(`HybridCpuBackend`, `MambaCpuBackend`, `Qwen3NextCpuBackend` and MTP on the C7 tiny fixtures), while their Metal
+backends remain X4. C6b and C5 are described in [chapter 21](21-cpu-moe-mla-paged.md), including the real-backend
+loader/engine/HTTP checks and what the synthetic special-family tests do not verify. Dense families other than Qwen3
+still have no numerical oracle here: `llama`, `glm`, `mistral3` and `phi3` run and give finite logits, and
+`deepseek-v3.gguf` runs MLA + MoE prefill, but their numbers are not compared with an independent reference in this
+checkout. No large checkpoints (`fixtures/cache/models`) were available here, and the 24 h soak was not run.

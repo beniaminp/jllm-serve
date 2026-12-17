@@ -1,8 +1,7 @@
 //! Work package E5 (`Speculator`, `NgramIndex`, `DraftModel`): `SpeculationTest`, `DraftSpecTest` and `NgramIndexCheck`
-//! re-expressed against the position-chained fake backend and the same mocked inputs; the real Qwen3-0.6B draft test
-//! skips with a clear message until C6b provides the CPU multi-token verification path.
+//! re-expressed against the position-chained fake backend and the same mocked inputs; the real-CPU n-gram, self-draft
+//! and misleading-draft checks live in `tests/real_backend.rs`.
 #![allow(clippy::needless_range_loop)]
-mod common;
 mod mock;
 
 use jllm_engine::engine::*;
@@ -640,10 +639,8 @@ fn draft_speculation_misleading_and_self_draft_equal_plain() {
     }
 }
 
-#[test]
-fn draft_spec_on_real_model_requires_c6b() {
-    common::skip("DraftSpecTest on Qwen3-0.6B needs the C6b CPU backend with deterministic multi-token verification (not yet present)");
-}
+// The real-model draft checks (`DraftSpecTest`, including the misleading draft) run on the committed tiny model in
+// `tests/real_backend.rs`.
 
 /// Java `GgufQwenNextTest`'s MTP support check: a backend without a head refuses the MTP mode.
 #[test]

@@ -8,6 +8,7 @@ use common::{Rng, bits};
 use jllm_cpu::kv::{AttnOpts, CpuKvStorage, HeadShape, KvCache, PagedKv};
 use jllm_cpu::ThreadPool;
 use jllm_kv::{KvDtype, KvPool, KvSparse, KvStorage};
+use jllm_model::backend::Model;
 use std::io::Cursor;
 use std::sync::{Arc, Mutex};
 
@@ -441,6 +442,105 @@ fn sparse_selection_and_attention_match_the_reference() {
     sparse_scenario(KvDtype::Q8, 64, 2, 2, 16, 0.0, true);
     sparse_scenario(KvDtype::Q8, 128, 4, 2, 32, 30.0, true);
     KvSparse::set(KvSparse::OFF);
+}
+
+/// `SparseKvTest` through `CpuModel::new_kv_pool` / `CpuModel::new_with_pool` (the loader's route): a 6-block
+/// sequence above a 3-block sparse budget selects sink + best + window blocks per kv head, records them, and decodes.
+#[test]
+fn sparse_attention_through_cpu_model_new_with_pool() {
+    let _g = lock();
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/golden/gguf-families/llama.gguf");
+    if !root.is_file() {
+        eprintln!("SKIP: {} is absent", root.display());
+        return;
+    }
+    let policy = jllm_formats::codec::RequantizePolicy::from_property(Some("none")).unwrap();
+    let gm = jllm_model::gguf::GgufModel::open_with(&root, policy).unwrap();
+    let weights = Arc::new(gm.weights().unwrap());
+    let vocab = weights.arch.core().vocab_size;
+    let opts = jllm_cpu::cpu_backend::CpuOptions { ctx: 128, max_batch: 16, threads: 2, kv_dtype: KvDtype::F32, int8: false, deterministic: true };
+    let cfg = KvSparse::new(true, 1, 16, 16, 0).unwrap(); // 1 sink + 1 chosen + 1 window = 3 blocks at B=16
+    KvSparse::set(cfg);
+    let pool = jllm_cpu::cpu_backend::CpuModel::new_kv_pool(&weights, 128, 1, KvDtype::F32, 16, 256, false).unwrap().expect("sparse paged pool");
+    let model = jllm_cpu::cpu_backend::CpuModel::new_with_pool(weights.clone(), opts.clone(), Some(pool)).unwrap();
+    assert!(model.kv_pool().is_some(), "new_with_pool built the paged cache");
+    let prompt: Vec<u32> = (0..80).map(|i| ((i * 13 + 5) as u32) % vocab as u32).collect();
+    let mut slot = model.new_slot().unwrap();
+    model.record_sparse_selection(&mut *slot).unwrap();
+    for (i, chunk) in prompt.chunks(16).enumerate() {
+        model.forward(&mut *slot, chunk, i * 16, None).unwrap();
+    }
+    let mut logits = vec![0f32; vocab];
+    model.forward(&mut *slot, &[prompt[0]], 80, Some(&mut logits)).unwrap();
+    assert!(logits.iter().all(|v| v.is_finite()), "sparse decode gives finite logits");
+    let sel = model.last_sparse_selection(&*slot).expect("selection recorded");
+    assert_eq!(sel.len(), 2, "one selection per kv head");
+    for (g, s) in sel.iter().enumerate() {
+        assert_eq!(s.len(), 3, "head {g}: sink 1 + chosen 1 + window 1 blocks selected, got {s:?}");
+        assert_eq!(s[0], 0, "head {g}: sink block first");
+        assert_eq!(s[2], 5, "head {g}: latest window block last (pos 80 is block 5)");
+    }
+    // the dense flat model on the same weights gives a (lossy) different answer only when a block is skipped; with
+    // the same cfg the sparse selected output must be finite and deterministic on a repeat
+    let mut slot2 = model.new_slot().unwrap();
+    model.record_sparse_selection(&mut *slot2).unwrap();
+    for (i, chunk) in prompt.chunks(16).enumerate() {
+        model.forward(&mut *slot2, chunk, i * 16, None).unwrap();
+    }
+    let mut logits2 = vec![0f32; vocab];
+    model.forward(&mut *slot2, &[prompt[0]], 80, Some(&mut logits2)).unwrap();
+    assert_eq!(bits(&logits), bits(&logits2), "repeat sparse decode is bit-identical");
+    KvSparse::set(KvSparse::OFF);
+}
+
+/// The tiered CPU cache through `CpuModel::new_kv_pool_with_tier` / `CpuModel::new_with_pool`: a 1-byte hot budget maps
+/// the slabs as cold files (`slab_counts`), and the tiered paged model still matches the flat cache bit for bit.
+#[test]
+fn tiered_cpu_pool_through_cpu_model_matches_flat() {
+    let _g = lock();
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/golden/gguf-families/llama.gguf");
+    if !root.is_file() {
+        eprintln!("SKIP: {} is absent", root.display());
+        return;
+    }
+    let policy = jllm_formats::codec::RequantizePolicy::from_property(Some("none")).unwrap();
+    let gm = jllm_model::gguf::GgufModel::open_with(&root, policy).unwrap();
+    let weights = Arc::new(gm.weights().unwrap());
+    let vocab = weights.arch.core().vocab_size;
+    let opts = jllm_cpu::cpu_backend::CpuOptions { ctx: 128, max_batch: 16, threads: 2, kv_dtype: KvDtype::F32, int8: false, deterministic: true };
+    let dir = std::env::temp_dir().join(format!("jllm-tier-cpu-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let pool = jllm_cpu::cpu_backend::CpuModel::new_kv_pool_with_tier(
+        &weights,
+        128,
+        1,
+        KvDtype::F32,
+        16,
+        0,
+        false,
+        Some(1),
+        Some(&dir),
+    )
+    .unwrap()
+    .expect("tiered paged pool");
+    let paged = jllm_cpu::cpu_backend::CpuModel::new_with_pool(weights.clone(), opts.clone(), Some(pool.clone())).unwrap();
+    let flat = jllm_cpu::cpu_backend::CpuModel::new(weights.clone(), opts).unwrap();
+    let tokens: Vec<u32> = (0..48).map(|i| ((i * 37 + 11) as u32) % vocab as u32).collect();
+    let mut ps = paged.new_slot().unwrap();
+    let mut fs = flat.new_slot().unwrap();
+    let mut pl = vec![0f32; vocab];
+    let mut fl = vec![0f32; vocab];
+    for (i, chunk) in tokens[..40].chunks(16).enumerate() {
+        paged.forward(&mut *ps, chunk, i * 16, None).unwrap();
+        flat.forward(&mut *fs, chunk, i * 16, None).unwrap();
+    }
+    paged.forward(&mut *ps, &tokens[40..48], 40, Some(&mut pl)).unwrap();
+    flat.forward(&mut *fs, &tokens[40..48], 40, Some(&mut fl)).unwrap();
+    assert_eq!(bits(&pl), bits(&fl), "tiered paged model equals flat bit for bit");
+    let (hot, cold) = jllm_cpu::cpu_backend::CpuModel::slab_counts(&pool).expect("CpuKvStorage slab counts");
+    assert!(cold > 0, "the cold SSD tier mapped {cold} slab(s) (hot {hot})");
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
