@@ -1,5 +1,6 @@
-//! The console's HTTP routes: `/api/*` management endpoints (W1/W2), `/v1/models`, explicit `Unsupported(...)`
-//! stubs for endpoints owned by later console work packages (W3–W6), and the static console files.
+//! The console's HTTP routes: `/api/*` management endpoints (W1/W2), `/v1/models`, the W3–W5 controllers' routes
+//! (`/api/chat`, `/api/tools*`, `/api/images`, integrations) and explicit `Unsupported(...)` stubs for endpoints
+//! owned by W6, plus the static console files.
 #![forbid(unsafe_code)]
 
 use super::api_key;
@@ -94,6 +95,19 @@ fn parse_body_object(req: &Request) -> Result<IndexMap<String, Value>, ConsoleEr
         BaseError::Json(m) | BaseError::InvalidArgument(m) => ConsoleError::bad_request(format!("invalid JSON: {m}")),
         other => ConsoleError::bad_request(format!("invalid JSON: {other}")),
     })
+}
+
+fn deep_copy_object(m: &IndexMap<String, Value>) -> IndexMap<String, Value> {
+    m.iter()
+        .map(|(k, v)| {
+            let copied = match v {
+                Value::Object(mm) => Value::Object(deep_copy_object(mm)),
+                Value::Array(l) => Value::Array(l.clone()),
+                other => other.clone(),
+            };
+            (k.clone(), copied)
+        })
+        .collect()
 }
 
 fn str_field(o: &IndexMap<String, Value>, key: &str) -> Option<String> {
@@ -226,8 +240,10 @@ fn tools_overview(state: &ConsoleState) -> Value {
     Value::obj([
         ("tools", Value::Array(tools)),
         ("settings", general_value(&state.tools_config.general())),
-        // MCP server views are filled in by W5; the registry has no MCP servers yet.
-        ("servers", Value::Array(Vec::new())),
+        (
+            "servers",
+            Value::Array(state.mcp.list().iter().map(|s| s.to_value()).collect()),
+        ),
         ("file", Value::Str(state.tools_config.file().display().to_string())),
     ])
 }
@@ -556,6 +572,28 @@ fn handle_api(state: &ConsoleState, req: &Request, res: &mut Response, path: &st
             state.tools_config.set_general(&input)?;
             send_json(res, 200, &tools_overview(state))?;
         }
+        ("POST", "/api/tools/mcp") => {
+            let body = parse_body_object(req)?;
+            let entries = match body.get("mcpServers") {
+                Some(Value::Object(m)) => m.clone(),
+                _ => body.clone(),
+            };
+            if entries.is_empty() {
+                return Err(ConsoleError::bad_request("no servers given"));
+            }
+            let mut out = Vec::new();
+            for (name, v) in entries {
+                let Value::Object(entry) = v else {
+                    return Err(ConsoleError::bad_request(format!(
+                        "{name}: the entry must be an object"
+                    )));
+                };
+                let copy = deep_copy_object(&entry);
+                let view = state.mcp.put(&name, copy)?;
+                out.push(view.to_value());
+            }
+            send_json(res, 200, &Value::Array(out))?;
+        }
         ("POST", "/api/tools/call") => {
             let o = parse_body_object(req)?;
             let name = match o.get("name") {
@@ -650,9 +688,46 @@ fn handle_api(state: &ConsoleState, req: &Request, res: &mut Response, path: &st
                 send_integration(res, reply)?;
                 return Ok(());
             }
-            if path == "/api/tools/mcp" || path.starts_with("/api/tools/mcp/") {
-                send_unsupported(res, "MCP servers", "W5")?;
-                return Ok(());
+            if let Some(rest) = path.strip_prefix("/api/tools/mcp/") {
+                if let Some(name_enc) = rest.strip_suffix("/reconnect")
+                    && req.method == "POST"
+                {
+                    let name = percent_decode(name_enc, false);
+                    let view = state.mcp.reconnect(&name)?;
+                    send_json(res, 200, &view.to_value())?;
+                    return Ok(());
+                }
+                if let Some(name_enc) = rest.strip_suffix("/enabled")
+                    && req.method == "POST"
+                {
+                    let name = percent_decode(name_enc, false);
+                    let o = parse_body_object(req)?;
+                    let mut entry = state
+                        .tools_config
+                        .mcp_servers()
+                        .get(&name)
+                        .cloned()
+                        .unwrap_or_default();
+                    if entry.is_empty() {
+                        return Err(ConsoleError::not_found(format!(
+                            "no MCP server {name}"
+                        )));
+                    }
+                    if matches!(o.get("enabled"), Some(Value::Bool(true))) {
+                        entry.shift_remove("disabled");
+                    } else {
+                        entry.insert("disabled".to_string(), Value::Bool(true));
+                    }
+                    let view = state.mcp.put(&name, entry)?;
+                    send_json(res, 200, &view.to_value())?;
+                    return Ok(());
+                }
+                if req.method == "DELETE" {
+                    let name = percent_decode(rest, false);
+                    state.mcp.remove(&name)?;
+                    send_json(res, 200, &Value::obj([("removed", Value::Str(name))]))?;
+                    return Ok(());
+                }
             }
             if path == "/api/tools" || path.starts_with("/api/tools/") {
                 res.send_str(

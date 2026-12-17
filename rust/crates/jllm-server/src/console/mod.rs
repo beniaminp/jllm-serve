@@ -12,6 +12,8 @@
 //! [`describe_image`], [`audio_tools`], [`video_tool`], [`builtin_registry`] (the default [`ToolRegistry`]), and
 //! [`integrations`] (the Continue / aider / Cline / opencode configs). The chapter of W1/W2 is
 //! `rust/docs/32-console.md`; W3 is `rust/docs/39-console-chat.md`; W4 is `rust/docs/41-console-tools.md`.
+//! W5: [`mcp`] (the MCP manager), [`mcp_transport`] (JSON-RPC 2.0), [`mcp_stdio`], [`mcp_http`] and [`mcp_sse`]
+//! (the three transports), wired into `/api/tools/mcp*` and the tool registry; chapter `rust/docs/44-console-mcp.md`.
 #![forbid(unsafe_code)]
 
 pub mod api_key;
@@ -32,6 +34,11 @@ pub mod job;
 pub mod kv_store;
 pub mod loaded_model;
 pub mod log_buffer;
+pub mod mcp;
+pub mod mcp_http;
+pub mod mcp_sse;
+pub mod mcp_stdio;
+pub mod mcp_transport;
 pub mod model_manager;
 pub mod openai_controller;
 pub mod reasoning;
@@ -55,6 +62,7 @@ pub use job::{JobKind, JobState, JobView};
 pub use kv_store::{KvStore, KvStoreView, SavedView};
 pub use loaded_model::{Lease, LoadedModel, LoadedModelView};
 pub use log_buffer::LogBuffer;
+pub use mcp::McpManager;
 pub use model_manager::{DownloadRequest, LoadRequest, LocalModel, ModelManager, RepoFileView, RepoInfo};
 pub use reasoning::ReasoningSplitter;
 pub use settings_service::{Scope, SettingsService, View as SettingsView};
@@ -85,6 +93,7 @@ pub struct ConsoleState {
     pub video_service: Arc<VideoService>,
     pub audio_service: Arc<AudioService>,
     pub chat_images: Arc<ChatImageStore>,
+    pub mcp: Arc<McpManager>,
     tools: RwLock<Arc<dyn ToolRegistry>>,
     pub(crate) openai_counter: AtomicU64,
     pub(crate) thinking_noted: AtomicBool,
@@ -147,6 +156,7 @@ impl ConsoleServer {
         let image_service = Arc::new(ImageService::new());
         let video_service = Arc::new(VideoService::new());
         let audio_service = Arc::new(AudioService::new(settings.clone()));
+        let mcp = Arc::new(McpManager::new(tools_config.clone()));
         let registry = Arc::new(BuiltinToolRegistry::new(
             tools_config.clone(),
             settings.clone(),
@@ -155,6 +165,7 @@ impl ConsoleServer {
             image_service.clone(),
             video_service.clone(),
             audio_service.clone(),
+            mcp.clone(),
         ));
         let state = Arc::new(ConsoleState {
             props,
@@ -166,11 +177,13 @@ impl ConsoleServer {
             video_service,
             audio_service,
             chat_images,
+            mcp,
             tools: RwLock::new(registry),
             openai_counter: AtomicU64::new(0),
             thinking_noted: AtomicBool::new(false),
             started: Instant::now(),
         });
+        state.mcp.start();
         if let Err(e) = state.models.autoload() {
             log_buffer::err(format!("autoload: {e}"));
         }
@@ -228,6 +241,10 @@ impl ConsoleServer {
         &self.state.chat_images
     }
 
+    pub fn mcp(&self) -> &Arc<McpManager> {
+        &self.state.mcp
+    }
+
     pub fn port(&self) -> u16 {
         self.http.port()
     }
@@ -244,5 +261,6 @@ impl ConsoleServer {
 impl Drop for ConsoleServer {
     fn drop(&mut self) {
         self.close();
+        self.state.mcp.shutdown();
     }
 }

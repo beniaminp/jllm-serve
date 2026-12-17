@@ -2,8 +2,7 @@
 //! settings file (`jllm.web.tools-file`), the `Tool` / `ToolRegistry` seams, the timeout / truncation helper of
 //! `ToolRegistry.call`, and the full settings editing API (`set_general`, `mcp_servers`, `pretty`). The built-in tools
 //! themselves live in `builtin_tools.rs`, `image_tools.rs`, `describe_image.rs`, `audio_tools.rs` and `video_tool.rs`;
-//! the MCP client is W5 (its routes answer `Unsupported(... WP W5)`), but the `mcpServers` entries of the file are
-//! already readable and writable here as Java does.
+//! the MCP client (W5) lives in `mcp.rs` and its transports, and uses the `mcpServers` entries stored here.
 #![forbid(unsafe_code)]
 
 use super::chat_support::{java_string_of_value, jbool};
