@@ -1,8 +1,9 @@
 //! Port of `ArchRefCheck.java`: the engine against the transformers reference of `scripts/hf-arch-ref.py` on a tiny
 //! random model of one of the long-context families.
 //!
-//! `ArchRefCheck <model-dir> <metal-lib | -> [quant]`. The CPU backend path runs for models `CpuModel` supports; the
-//! long-context/hybrid families wait for WP C6b / C7, and the Metal backend for WP X3.
+//! `ArchRefCheck <model-dir> <metal-lib | -> [quant]`. Runs the CPU backend (`CpuModel`, which selects the dense,
+//! Mamba, hybrid or Qwen3-Next CPU backend) and, with a Metal library argument, the Metal backend with an F32 and an
+//! F16 KV cache (`MetalBackend` / `HybridMetalBackend` / the family backends).
 #![forbid(unsafe_code)]
 
 use jllm_base::{json, Value};
@@ -18,6 +19,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 const TOL_CPU: f32 = 5e-5;
+const TOL_GPU: f32 = 1e-4;
 
 fn ints(v: &Value) -> Vec<i32> {
     v.as_array().unwrap().iter().map(|x| x.as_i64().unwrap_or(0) as i32).collect()
@@ -172,25 +174,45 @@ pub fn main(args: &[String]) -> Result<(), (i32, String)> {
     println!("{}: {arch}", dir.file_name().map(|s| s.to_string_lossy()).unwrap_or_default());
     let mut failures = 0usize;
     let shards = LocalShards::new(dir);
-    let w = ModelWeights::load(dir, &arch, quant, &shards, &ModelConverter).map_err(|e| (1, e.to_string()))?;
+    let w = Arc::new(ModelWeights::load(dir, &arch, quant, &shards, &ModelConverter).map_err(|e| (1, e.to_string()))?);
     let ctx = 64;
     let opts = CpuOptions { ctx, max_batch: 16, threads: 4, kv_dtype: KvDtype::F32, int8: false, deterministic: false };
-    match CpuModel::new(Arc::new(w), opts) {
+    match CpuModel::new(w.clone(), opts) {
         Ok(cpu) => {
             let mut b = Backend::new(Arc::new(cpu) as Arc<dyn Model>).map_err(|e| (1, e.to_string()))?;
             failures += check("cpu", &mut b, &prompt, &ids, &want, vocab, TOL_CPU).map_err(|e| (1, e))?;
         }
         Err(e) => {
             let msg = e.to_string();
-            if msg.contains("Unsupported") || msg.contains("WP ") {
-                return Err((1, format!("Unsupported: {msg}")));
-            }
             println!("  {:<16} FAIL: {msg}", "cpu");
             failures += 1;
         }
     }
-    if lib.is_some() {
-        return Err((1, "Unsupported: ArchRefCheck Metal backend (MetalBackend / HybridMetalBackend) — WP X3".to_string()));
+    if let Some(lib_path) = lib {
+        let open = jllm_metal::OpenOptions { emulator: None, lib: Some(std::path::PathBuf::from(lib_path)) };
+        for (label, kvd, tol) in [("metal", KvDtype::F32, TOL_GPU), ("metal f16 cache", KvDtype::F16, 1e-2)] {
+            let model: Arc<dyn Model> = match &arch {
+                Architecture::Hybrid(_) => Arc::new(
+                    jllm_metal::HybridMetalBackend::new(w.clone(), ctx, 16, &open, kvd)
+                        .map_err(|e| (1, format!("{label}: {e}")))?,
+                ),
+                Architecture::Mamba(_) => Arc::new(
+                    jllm_metal::MambaMetalBackend::new(w.clone(), ctx, 16, &open)
+                        .map_err(|e| (1, format!("{label}: {e}")))?,
+                ),
+                Architecture::Qwen3Next(_) => Arc::new(
+                    jllm_metal::Qwen3NextMetalBackend::new(w.clone(), ctx, 16, &open, kvd)
+                        .map_err(|e| (1, format!("{label}: {e}")))?,
+                ),
+                Architecture::Decoder(_) => {
+                    let mut mo = jllm_metal::MetalOptions::new(ctx, 16, kvd);
+                    mo.open = open.clone();
+                    Arc::new(jllm_metal::MetalBackend::new(w.clone(), mo).map_err(|e| (1, format!("{label}: {e}")))?)
+                }
+            };
+            let mut b = Backend::new(model).map_err(|e| (1, format!("{label}: {e}")))?;
+            failures += check(label, &mut b, &prompt, &ids, &want, vocab, tol).map_err(|e| (1, e))?;
+        }
     }
     println!("{}", if failures == 0 { "arch ref check passed".to_string() } else { format!("arch ref check FAILED: {failures}") });
     if failures > 0 {

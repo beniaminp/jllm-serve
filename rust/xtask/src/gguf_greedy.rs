@@ -1,8 +1,8 @@
 //! Port of `GgufGreedy.java`: greedy decoding of a Qwen3-Next / Qwen3.5 GGUF straight from the weights.
 //!
-//! The Java class runs `Qwen3NextCpuBackend` / `Qwen3NextMetalBackend`, both ported here (C7, X4). This port keeps the
-//! exact command line and prints the prompt ids, the top-5 log-probabilities of the first position, the greedy ids and
-//! (with `--mtp`) the MTP draft statistics.
+//! The Java class runs `Qwen3NextCpuBackend` / `Qwen3NextMetalBackend` (C7, X4); `CpuModel::new` selects the
+//! Qwen3-Next CPU backend from the architecture. This port keeps the exact command line and prints the prompt ids,
+//! the top-5 log-probabilities of the first position, the greedy ids and (with `--mtp`) the MTP draft statistics.
 #![forbid(unsafe_code)]
 
 use jllm_cpu::cpu_backend::{CpuModel, CpuOptions};
@@ -188,4 +188,38 @@ fn top(logits: &[f32], tok: Option<&Tokenizer>, k: usize) {
         sb.push_str(&format!("\n  {}  {:.4}  {:.4}  {}", i, logits[i], f64::from(logits[i]) - lse, piece));
     }
     println!("{sb}");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn argmax_keeps_the_first_of_equal_logits() {
+        assert_eq!(argmax(&[1.0, 3.0, 3.0, 2.0]), 1);
+        assert_eq!(argmax(&[-1.0, -1.0, -2.0]), 0);
+    }
+
+    #[test]
+    fn greedy_on_the_tiny_qwen3next_fixture() {
+        let p = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../fixtures/model/gguf/tiny-qwen3nextmoe.gguf");
+        if !p.is_file() {
+            eprintln!("SKIP: {} is missing", p.display());
+            return;
+        }
+        let args: Vec<String> = vec![
+            p.to_string_lossy().into_owned(),
+            "cpu".into(),
+            "-n".into(),
+            "3".into(),
+            "--ctx".into(),
+            "64".into(),
+            "--batch".into(),
+            "64".into(),
+            "--kv".into(),
+            "f32".into(),
+            "ids:1,7,42".into(),
+        ];
+        main(&args).expect("gguf-greedy on the tiny Qwen3-Next fixture");
+    }
 }

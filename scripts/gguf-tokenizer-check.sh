@@ -32,9 +32,8 @@
 #   java ... org.robomiri.jllm.GgufTokenizerLlamaCpp record src/test/resources/gguf/vocab/synthetic-llama-cpp.txt.gz
 set -euo pipefail
 cd "$(dirname "$0")/.."
-[ -x /opt/homebrew/opt/openjdk@26/bin/java ] && [ -z "${JAVA_HOME:-}" ] && export JAVA_HOME=/opt/homebrew/opt/openjdk@26
-export JAVA_HOME="${JAVA_HOME:?set JAVA_HOME to a JDK 26}"
-MVN="${MVN:-mvn}"
+RUST=0
+if [ "${1:-}" = "--rust" ]; then RUST=1; shift; fi
 
 LT="${LLAMA_TOKENIZE:-$(command -v llama-tokenize || true)}"
 if [ -z "$LT" ] && [ -x /opt/homebrew/bin/llama-tokenize ]; then LT=/opt/homebrew/bin/llama-tokenize; fi
@@ -43,6 +42,17 @@ if [ -z "$LT" ]; then
   exit 0
 fi
 export LLAMA_TOKENIZE="$LT"
+
+if [ "$RUST" = 1 ]; then
+  export PATH="$HOME/.cargo/bin:$PATH"
+  SUB="check"
+  case "${1:-}" in gen|check|record|verify|stress) SUB="$1"; shift ;; esac
+  exec cargo run --manifest-path rust/Cargo.toml --release -q -p xtask -- gguf-tokenizer-llama-cpp "$SUB" "$@"
+fi
+
+[ -x /opt/homebrew/opt/openjdk@26/bin/java ] && [ -z "${JAVA_HOME:-}" ] && export JAVA_HOME=/opt/homebrew/opt/openjdk@26
+export JAVA_HOME="${JAVA_HOME:?set JAVA_HOME to a JDK 26}"
+MVN="${MVN:-mvn}"
 
 if [ ! -d target/classes ] || [ ! -d target/test-classes ] || [ -n "$(find src/main src/test -newer target/test-classes/org/robomiri/jllm/GgufTokenizerLlamaCpp.class -name '*.java' 2>/dev/null | head -1)" ]; then
   "$MVN" -q -o test-compile

@@ -21,3 +21,5 @@ tempfile = "3"
 [dev-dependencies]
 jllm-engine.workspace = true
 jllm-tokenizer.workspace = true
+# R1: the Metal backend option of the kv_study / gguf_profile examples
+jllm-metal.workspace = true

@@ -18,6 +18,13 @@
 # llama-debug it runs the jllm-only part.
 set -euo pipefail
 cd "$(dirname "$0")/.."
+RUST=0
+if [ "${1:-}" = "--rust" ]; then RUST=1; shift; fi
+if [ "$RUST" = 1 ]; then
+  export PATH="$HOME/.cargo/bin:$PATH"
+  export JLLM_CONFIG="${JLLM_CONFIG:-/dev/null}"
+  exec cargo run --manifest-path rust/Cargo.toml --release -q -p xtask -- gguf-families-check --llama-cpp "$@"
+fi
 [ -x /opt/homebrew/opt/openjdk@26/bin/java ] && export JAVA_HOME=/opt/homebrew/opt/openjdk@26
 export JAVA_HOME="${JAVA_HOME:?set JAVA_HOME to a JDK 26}"
 mvn -q -o compile test-compile

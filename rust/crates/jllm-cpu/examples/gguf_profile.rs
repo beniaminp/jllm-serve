@@ -36,10 +36,7 @@ fn run() -> Result<(), String> {
     let g = jllm_model::gguf::GgufModel::open(std::path::Path::new(&args[0])).map_err(|e| e.to_string())?;
     let tok = g.tokenizer().map_err(|e| e.to_string())?;
     let arch = g.architecture().clone();
-    if args[1] == "metal" {
-        return Err("Unsupported: GgufProfile needs Qwen3NextMetalBackend (Qwen3NextMetalBackend / Qwen3NextCpuBackend — WP X4/X3)".into());
-    }
-    if args[1] != "cpu" {
+    if args[1] != "metal" && args[1] != "cpu" {
         return Err(format!("unknown backend '{}'", args[1]));
     }
     let vocab = arch.core().vocab_size;
@@ -49,19 +46,24 @@ fn run() -> Result<(), String> {
         .map(|v| v as u32)
         .collect();
     let w = g.weights().map_err(|e| e.to_string())?;
-    let threads = std::thread::available_parallelism().map_or(1, |v| v.get());
-    let opts = CpuOptions { ctx: 1024, max_batch: 512, threads, kv_dtype: KvDtype::F32, int8: false, deterministic: false };
-    let model = CpuModel::new(Arc::new(w), opts).map_err(|e| e.to_string())?;
+    let model: Arc<dyn Model> = if args[1] == "metal" {
+        let open = jllm_metal::OpenOptions::default();
+        Arc::new(jllm_metal::Qwen3NextMetalBackend::new(Arc::new(w), 1024, 512, &open, KvDtype::F32).map_err(|e| e.to_string())?)
+    } else {
+        let threads = std::thread::available_parallelism().map_or(1, |v| v.get());
+        let opts = CpuOptions { ctx: 1024, max_batch: 512, threads, kv_dtype: KvDtype::F32, int8: false, deterministic: false };
+        Arc::new(CpuModel::new(Arc::new(w), opts).map_err(|e| e.to_string())?)
+    };
     let mut slot = model.new_slot().map_err(|e| e.to_string())?;
     let mut logits = vec![0f32; vocab];
     let mut rows = vec![0f32; 2 * vocab];
     for n in [8usize, 32, 128, 512] {
         let ids: Vec<u32> = (0..n).map(|i| prompt[i % prompt.len()]).collect();
         let mut t = [0u128; 3];
-        for r in 0..3 {
+        for cell in &mut t {
             let t0 = Instant::now();
             model.forward(&mut *slot, &ids, 0, Some(&mut logits)).map_err(|e| e.to_string())?;
-            t[r] = t0.elapsed().as_nanos();
+            *cell = t0.elapsed().as_nanos();
         }
         let med = median(&mut t);
         println!("prefill {n} tokens: {med:.0} ms = {:.1} tok/s", n as f64 / (med / 1e3));
@@ -80,21 +82,21 @@ fn run() -> Result<(), String> {
             next = argmax(&logits);
         }
         let mut plain = vec![0u128; reps];
-        for i in 0..reps {
+        for cell in &mut plain {
             let t0 = Instant::now();
             model.forward(&mut *slot, &[next as u32], pos, Some(&mut logits)).map_err(|e| e.to_string())?;
-            plain[i] = t0.elapsed().as_nanos();
+            *cell = t0.elapsed().as_nanos();
             pos += 1;
             next = argmax(&logits);
         }
         let mut two = vec![0u128; reps];
-        for i in 0..reps {
+        for cell in &mut two {
             if model.supports_rollback() {
                 model.checkpoint_state(&mut *slot).map_err(|e| e.to_string())?;
             }
             let t0 = Instant::now();
             model.forward_all(&mut *slot, &[next as u32, 7], pos, &mut rows, vocab).map_err(|e| e.to_string())?;
-            two[i] = t0.elapsed().as_nanos();
+            *cell = t0.elapsed().as_nanos();
             if model.supports_rollback() {
                 model.rollback_state(&mut *slot, 1).map_err(|e| e.to_string())?;
             }
@@ -111,10 +113,10 @@ fn run() -> Result<(), String> {
         if mtp {
             let mut draft = vec![0u128; reps];
             let mut head = vec![0f32; vocab];
-            for i in 0..reps {
+            for cell in &mut draft {
                 let t0 = Instant::now();
                 model.mtp_draft(&mut *slot, next as u32, &mut head).map_err(|e| e.to_string())?;
-                draft[i] = t0.elapsed().as_nanos();
+                *cell = t0.elapsed().as_nanos();
             }
             println!("head draft (one row + logits): {:.1} ms", median(&mut draft));
         }

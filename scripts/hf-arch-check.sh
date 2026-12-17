@@ -17,12 +17,43 @@
 # (default /tmp/jllm-hf), JAVA_HOME. METAL_EMU=1 runs the Metal side on the CPU emulator of the kernels.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-[ -x /opt/homebrew/opt/openjdk@26/bin/java ] && [ -z "${JAVA_HOME:-}" ] && export JAVA_HOME=/opt/homebrew/opt/openjdk@26
-export JAVA_HOME="${JAVA_HOME:?set JAVA_HOME to a JDK 26}"
+RUST=0
+if [ "${1:-}" = "--rust" ]; then RUST=1; shift; fi
 PY="${REF_PYTHON:-python3}"
 WORK="${REF_WORK:-/tmp/jllm-hf}"
 FAMILIES=("$@")
 [ ${#FAMILIES[@]} -gt 0 ] || FAMILIES=(gptoss gptoss-mxfp4 llama4 llama4-mix granite granite-rope nemotronh jamba)
+
+if [ "$RUST" = 1 ]; then
+  export PATH="$HOME/.cargo/bin:$PATH"
+  export JLLM_CONFIG="${JLLM_CONFIG:-/dev/null}"
+  if ! "$PY" -I -c 'import torch, transformers, numpy' >/dev/null 2>&1; then
+    echo "hf-arch-check: $PY lacks torch/transformers/numpy (set REF_PYTHON): skipped"
+    exit 0
+  fi
+  LIB="-"
+  if [ -n "${METAL_EMU:-}" ]; then
+    LIB="$(./scripts/build-metal-emu.sh 2>/dev/null | tail -1)"
+    export JLLM_METAL_EMULATOR=1 JLLM_METAL_EMU_LIB="$LIB"
+  elif [ "$(uname)" = Darwin ]; then
+    LIB="target/native/libjllm_metal.dylib"
+  fi
+  rc=0
+  for f in "${FAMILIES[@]}"; do
+    d="$WORK/$f"
+    rm -rf "$d"
+    "$PY" -I scripts/hf-arch-ref.py "$f" "$d" 2>&1 | grep -v 'Warning\|NOTE:\|transformers\]' || true
+    if [ ! -f "$d/ref/ref.json" ]; then
+      echo "hf-arch-check: $f: reference was not written by $PY (skipped)"; continue
+    fi
+    cargo run --manifest-path rust/Cargo.toml --release -q -p xtask -- arch-ref-check "$d" "$LIB" q8 2>&1 \
+      | grep -v '^WARNING\|^Converting\|^Mapped' || rc=1
+  done
+  exit $rc
+fi
+
+[ -x /opt/homebrew/opt/openjdk@26/bin/java ] && [ -z "${JAVA_HOME:-}" ] && export JAVA_HOME=/opt/homebrew/opt/openjdk@26
+export JAVA_HOME="${JAVA_HOME:?set JAVA_HOME to a JDK 26}"
 
 mvn -q compile test-compile
 LIB=""

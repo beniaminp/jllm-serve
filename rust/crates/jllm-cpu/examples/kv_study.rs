@@ -2,8 +2,10 @@
 //! (docs/27) and the needle-in-a-haystack / decode perplexity / decode speed checks.
 //!
 //! `kv_study accuracy|needle|decodeppl|decodespeed|sparsecheck model=<dir> backend=cpu|metal variants=f32,f16,q8,q4:0,q4:128 ...`
-//! Runs on the flat CPU caches (f32, f16, q8, q8r, q4:R) through `CpuModel`. Paged / sparse variants need the paged CPU
-//! backend (WP C6b), the Metal backend (WP X3) and `recordSparseSelection` (WP C8); those return `Unsupported(... WP ...)`.
+//! Runs on the flat and paged CPU caches (f32, f16, q8, q8r, q4:R, `base+p`, `base+sK[:sink[:window[:dense]]]`) through
+//! `CpuModel`, and on the Metal backend (`MetalBackend`) when `backend=metal`. `decodespeed` and `needle share=true`
+//! use the shared paged pool (`copy_state_from`); `sparsecheck` needs the Metal backend's sparse selection recording,
+//! which is not wired in the Rust Metal backend (dense paged attention only).
 #![allow(clippy::needless_range_loop, clippy::too_many_arguments, clippy::type_complexity)]
 use jllm_base::Settings;
 use jllm_cpu::cpu_backend::{CpuModel, CpuOptions};
@@ -11,11 +13,13 @@ use jllm_engine::loader::ModelLoader;
 use jllm_engine::engine::Engine;
 use jllm_kv::dtype;
 use jllm_kv::dtype::KvDtype;
+use jllm_kv::{KvPool, KvSparse};
+use jllm_metal::{MetalBackend, MetalOptions, OpenOptions as MetalOpenOptions};
 use jllm_model::backend::{Backend, Model};
 use jllm_model::model_weights::ModelWeights;
 use jllm_tokenizer::{Message, Tokenizer};
 use std::collections::{HashMap, HashSet};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -65,6 +69,7 @@ struct Study<'a> {
     weights: Arc<ModelWeights>,
     tok: Arc<Tokenizer>,
     backend_name: String,
+    lib: Option<String>,
     ctx: usize,
     batch: usize,
     vocab: usize,
@@ -78,12 +83,57 @@ fn median(mut v: Vec<f64>) -> f64 {
 }
 
 impl<'a> Study<'a> {
-    fn open(&self, variant: &str) -> R<Backend> {
-        if variant.contains('+') {
-            return Err(format!("Unsupported: paged/sparse KV variant '{variant}' needs the paged CPU backend (WP C6b)"));
+    fn metal_open(&self) -> MetalOpenOptions {
+        let mut o = MetalOpenOptions::default();
+        if let Some(lib) = &self.lib {
+            o.lib = Some(PathBuf::from(lib));
         }
-        if self.backend_name == "metal" {
-            return Err("Unsupported: MetalBackend (kv_study backend=metal) — WP X3".to_string());
+        o
+    }
+
+    fn parse_sparse_mode(mode: &str) -> R<KvSparse> {
+        if let Some(rest) = mode.strip_prefix('s') {
+            let a: Vec<&str> = rest.split(':').collect();
+            let blocks: i32 = a[0].parse().map_err(|_| format!("sparse blocks: {}", a[0]))?;
+            let sink: i32 = a.get(1).map(|s| s.parse().map_err(|_| format!("sparse sink: {s}"))).transpose()?.unwrap_or(16);
+            let window: i32 = a.get(2).map(|s| s.parse().map_err(|_| format!("sparse window: {s}"))).transpose()?.unwrap_or(256);
+            let dense: i32 = a.get(3).map(|s| s.parse().map_err(|_| format!("sparse dense layers: {s}"))).transpose()?.unwrap_or(2);
+            KvSparse::new(true, blocks, sink, window, dense).map_err(|e| e.to_string())
+        } else {
+            Ok(KvSparse::OFF)
+        }
+    }
+
+    fn cpu_opts(&self, dt: KvDtype, int8: bool) -> CpuOptions {
+        CpuOptions {
+            ctx: self.ctx,
+            max_batch: self.batch,
+            threads: std::thread::available_parallelism().map_or(1, |n| n.get()),
+            kv_dtype: dt,
+            int8,
+            deterministic: false,
+        }
+    }
+
+    fn cpu_pool(&self, dt: KvDtype, slots: usize, rot: bool) -> R<Arc<KvPool>> {
+        CpuModel::new_kv_pool(&self.weights, self.ctx, slots, dt, 16, 0, rot)
+            .map_err(|e| e.to_string())?
+            .ok_or_else(|| "the paged KV cache is not supported for this model / cache type".to_string())
+    }
+
+    /// A slot of `model` built while `sparse` is the process-wide `KvSparse` setting (the paged cache snapshots it
+    /// when the slot is created), then restores the setting to OFF as Java's `openPaged` does in its `finally`.
+    fn slot_with_sparse(model: &Arc<dyn Model>, sparse: KvSparse) -> R<Backend> {
+        KvSparse::set(sparse);
+        let r = Backend::new(model.clone()).map_err(|e| e.to_string());
+        KvSparse::set(KvSparse::OFF);
+        r
+    }
+
+    fn open(&self, variant: &str) -> R<Backend> {
+        let plus: Vec<&str> = variant.split('+').collect();
+        if plus.len() > 1 {
+            return self.open_paged(plus[0], plus[1], 1);
         }
         let mut p = variant.split(':');
         let base = p.next().unwrap_or("");
@@ -94,16 +144,45 @@ impl<'a> Study<'a> {
             let recent = p.next().map(|s| s.parse::<i32>().map_err(|_| format!("q4 recent: {s}"))).transpose()?.unwrap_or(dtype::Q4_RECENT_DEFAULT);
             dtype::set_q4_recent(recent).map_err(|e| e.to_string())?;
         }
-        let opts = CpuOptions {
-            ctx: self.ctx,
-            max_batch: self.batch,
-            threads: std::thread::available_parallelism().map_or(1, |n| n.get()),
-            kv_dtype: dt,
-            int8: false,
-            deterministic: false,
-        };
-        let cpu = CpuModel::new(self.weights.clone(), opts).map_err(|e| e.to_string())?;
+        if self.backend_name == "metal" {
+            let mut mo = MetalOptions::new(self.ctx, self.batch, dt);
+            mo.open = self.metal_open();
+            let m = MetalBackend::new(self.weights.clone(), mo).map_err(|e| e.to_string())?;
+            return Backend::new(Arc::new(m) as Arc<dyn Model>).map_err(|e| e.to_string());
+        }
+        let cpu = CpuModel::new(self.weights.clone(), self.cpu_opts(dt, false)).map_err(|e| e.to_string())?;
         Backend::new(Arc::new(cpu) as Arc<dyn Model>).map_err(|e| e.to_string())
+    }
+
+    fn open_paged(&self, base: &str, mode: &str, slots: usize) -> R<Backend> {
+        let rot = base == "q8r";
+        let dt = KvDtype::parse(if rot { "q8" } else { base }).map_err(|e| e.to_string())?;
+        dtype::set_q8_rotate(rot);
+        let sparse = Self::parse_sparse_mode(mode)?;
+        if self.backend_name == "metal" {
+            if sparse.enabled {
+                return Err("Unsupported: sparse decode attention selection is not wired in the Rust Metal backend (dense paged attention only; CPU supports it)".to_string());
+            }
+            let open = self.metal_open();
+            let pool = MetalBackend::new_kv_pool(&self.weights, self.ctx, slots, dt, 16, 0, &open, None)
+                .map_err(|e| e.to_string())?
+                .ok_or_else(|| "the paged KV cache is not supported for this model / cache type".to_string())?;
+            let mut mo = MetalOptions::new(self.ctx, self.batch, dt);
+            mo.open = open;
+            mo.pool = Some(pool);
+            let m = MetalBackend::new(self.weights.clone(), mo).map_err(|e| e.to_string())?;
+            return Backend::new(Arc::new(m) as Arc<dyn Model>).map_err(|e| e.to_string());
+        }
+        KvSparse::set(sparse);
+        let r = (|| -> R<Backend> {
+            let pool = self.cpu_pool(dt, slots, rot)?;
+            let cpu = CpuModel::new_with_pool(self.weights.clone(), self.cpu_opts(dt, false), Some(pool)).map_err(|e| e.to_string())?;
+            let model: Arc<dyn Model> = Arc::new(cpu);
+            let b = Backend::new(model.clone()).map_err(|e| e.to_string())?;
+            Ok(b)
+        })();
+        KvSparse::set(KvSparse::OFF);
+        r
     }
 
     fn prefill(&self, b: &mut Backend, prompt: &[i32], logits: &mut [f32]) -> R<()> {
@@ -413,7 +492,18 @@ impl<'a> Study<'a> {
                 let mut b = self.open(v)?;
                 let saved_tail = self.tail;
                 let head: Vec<i32> = text[..pre].to_vec();
-                let s = Study { engine: self.engine, weights: self.weights.clone(), tok: self.tok.clone(), backend_name: self.backend_name.clone(), ctx: self.ctx, batch: self.batch, vocab: self.vocab, ban: self.ban.clone(), tail: 0 };
+                let s = Study {
+                    engine: self.engine,
+                    weights: self.weights.clone(),
+                    tok: self.tok.clone(),
+                    backend_name: self.backend_name.clone(),
+                    lib: self.lib.clone(),
+                    ctx: self.ctx,
+                    batch: self.batch,
+                    vocab: self.vocab,
+                    ban: self.ban.clone(),
+                    tail: 0,
+                };
                 s.prefill(&mut b, &head, &mut logits)?;
                 let _ = saved_tail;
                 for t in 0..tail_tokens {
@@ -538,30 +628,219 @@ impl<'a> Study<'a> {
         Ok(())
     }
 
-    fn needle_shared(&self, variants: &[String], _lens: &[usize], _trials: usize, _depths: usize, _check: bool) -> R<()> {
+    fn shared_variants<'v>(&self, variants: &'v [String], what: &str) -> R<(&'v str, Vec<KvSparse>, i32)> {
         let base = variants[0].split('+').next().unwrap_or("");
+        let mut modes = Vec::with_capacity(variants.len());
+        let mut dense = i32::MAX;
         for v in variants {
             let plus: Vec<&str> = v.split('+').collect();
             if plus.len() != 2 || plus[0] != base {
-                return Err(format!("share=true needs paged variants of one cache type, such as f16+p,f16+s64: {v}"));
+                return Err(format!("{what} needs paged variants of one cache type, such as f16+p,f16+s64: {v}"));
             }
+            let m = Self::parse_sparse_mode(plus[1])?;
+            if m.enabled {
+                dense = dense.min(m.dense_layers);
+            }
+            modes.push(m);
         }
-        Err("Unsupported: needle with share=true uses paged KV pools and copyStateFrom — WP C6b".to_string())
+        Ok((base, modes, dense))
     }
 
-    fn decode_speed(&self, variants: &[String], _lens: &[usize], _steps: usize, _warm: usize, _rounds: usize, _int8: bool) -> R<()> {
-        let base = variants[0].split('+').next().unwrap_or("");
-        for v in variants {
-            let plus: Vec<&str> = v.split('+').collect();
-            if plus.len() != 2 || plus[0] != base {
-                return Err(format!("decodespeed needs paged variants of one cache type, such as f16+p,f16+s64: {v}"));
+    fn needle_shared(&self, variants: &[String], lens: &[usize], trials: usize, depths: usize, check: bool) -> R<()> {
+        let (base, modes, dense) = self.shared_variants(variants, "share=true")?;
+        // the prefilling backend keeps the summaries of every layer a variant selects in; its chunks attend densely
+        let writer = KvSparse::new(true, 64, 16, 256, if dense == i32::MAX { 0 } else { dense }).map_err(|e| e.to_string())?;
+        let rot = base == "q8r";
+        let dt = KvDtype::parse(if rot { "q8" } else { base }).map_err(|e| e.to_string())?;
+        dtype::set_q8_rotate(rot);
+        println!("\n| context (tokens) | cache | found the key | by depth (start .. end) |");
+        println!("|---|---|---|---|");
+        let mut r0 = JavaRandom::new(7);
+        let per = self.tok.encode(&self.filler(&mut JavaRandom::new(1), 200)).len() / 200;
+        for &len in lens {
+            let (prompts, keys, depth_idx) = self.haystacks(&mut r0, per, len, trials, depths)?;
+            let mut found = vec![0usize; variants.len()];
+            let mut by_depth = vec![vec![0usize; depths]; variants.len()];
+            let mut prompt_len = 0usize;
+            for i in 0..prompts.len() {
+                let p = &prompts[i];
+                prompt_len = p.len();
+                if p.len() + 24 > self.ctx {
+                    return Err(format!("prompt of {} tokens does not fit ctx {}", p.len(), self.ctx));
+                }
+                let toks: Vec<u32> = p.iter().map(|&x| x as u32).collect();
+                KvSparse::set(writer);
+                let pool = match self.cpu_pool(dt, 2, rot) {
+                    Ok(pool) => pool,
+                    Err(e) => {
+                        KvSparse::set(KvSparse::OFF);
+                        return Err(e);
+                    }
+                };
+                KvSparse::set(KvSparse::OFF);
+                let cpu = CpuModel::new_with_pool(self.weights.clone(), self.cpu_opts(dt, false), Some(pool)).map_err(|e| e.to_string())?;
+                let model: Arc<dyn Model> = Arc::new(cpu);
+                let mut pre = Self::slot_with_sparse(&model, KvSparse::OFF)?;
+                let batch = pre.max_batch();
+                let prefix = (p.len().saturating_sub(1) / batch) * batch;
+                let pre_t0 = Instant::now();
+                for off in (0..prefix).step_by(batch) {
+                    pre.forward(&toks[off..off + batch], off, None).map_err(|e| e.to_string())?;
+                }
+                let pre_s = pre_t0.elapsed().as_secs_f64();
+                for v in 0..variants.len() {
+                    let t1 = Instant::now();
+                    let mut b = Self::slot_with_sparse(&model, modes[v])?;
+                    b.copy_state_from(&pre, prefix).map_err(|e| e.to_string())?;
+                    let mut logits = vec![0f32; self.vocab];
+                    for off in (prefix..p.len()).step_by(batch) {
+                        let n = batch.min(p.len() - off);
+                        let last = off + n == p.len();
+                        b.forward(&toks[off..off + n], off, if last { Some(&mut logits) } else { None })
+                            .map_err(|e| e.to_string())?;
+                    }
+                    let mut out = vec![0i32; 14];
+                    for t in 0..out.len() {
+                        out[t] = self.argmax_ban(&logits) as i32;
+                        if t + 1 < out.len() {
+                            b.forward(&[out[t] as u32], p.len() + t, Some(&mut logits)).map_err(|e| e.to_string())?;
+                        }
+                    }
+                    let ans = self.tok.decode(&out);
+                    let ok = ans.contains(&keys[i]);
+                    if check && i == 0 {
+                        let mut alone = self.open(&variants[v])?;
+                        let reference = self.generate(&mut alone, p, 14, None)?;
+                        println!(
+                            "# check {}: shared prefill {}",
+                            variants[v],
+                            if reference == out {
+                                "== a run of its own".to_string()
+                            } else {
+                                format!("DIFFERS from a run of its own: {}", self.tok.decode(&reference))
+                            }
+                        );
+                    }
+                    println!(
+                        "# {} len {} trial {} (depth {}, key {}): {} in {:.1} s (shared prefill of {} tokens {:.1} s): {}",
+                        variants[v],
+                        len,
+                        i,
+                        depth_idx[i],
+                        keys[i],
+                        if ok { "found" } else { "missed" },
+                        t1.elapsed().as_secs_f64(),
+                        prefix,
+                        pre_s,
+                        ans.trim().replace('\n', " ")
+                    );
+                    if ok {
+                        found[v] += 1;
+                        by_depth[v][depth_idx[i]] += 1;
+                    }
+                }
+            }
+            for v in 0..variants.len() {
+                let bd: Vec<String> = by_depth[v].iter().map(|c| format!("{c}/{trials}")).collect();
+                println!("| {len} ({prompt_len}) | {} | {}/{} | {} |", variants[v], found[v], prompts.len(), bd.join(" / "));
             }
         }
-        Err("Unsupported: decodespeed uses paged KV pools with shared prefill and sparse decode — WP C6b".to_string())
+        Ok(())
+    }
+
+    #[allow(clippy::too_many_lines)]
+    fn decode_speed(&self, variants: &[String], lens: &[usize], steps: usize, warm: usize, rounds: usize, int8: bool) -> R<()> {
+        let (base, modes, dense) = self.shared_variants(variants, "decodespeed")?;
+        let writer = KvSparse::new(true, 64, 16, 256, if dense == i32::MAX { 0 } else { dense }).map_err(|e| e.to_string())?;
+        let rot = base == "q8r";
+        let dt = KvDtype::parse(if rot { "q8" } else { base }).map_err(|e| e.to_string())?;
+        dtype::set_q8_rotate(rot);
+        let per = self.tok.encode(&self.filler(&mut JavaRandom::new(1), 200)).len() / 200;
+        let feed = self.tok.encode(&self.filler(&mut JavaRandom::new(3), 4 * (warm + steps) / per.max(1) + 4));
+        if feed.len() < warm + steps {
+            return Err(format!("filler of {} tokens for {} steps", feed.len(), warm + steps));
+        }
+        println!(
+            "\n| context (tokens) | cache | decode tok/s (median of {}, {} activations) | ms per step |",
+            rounds,
+            if int8 { "int8" } else { "float" }
+        );
+        println!("|---|---|---|---|");
+        for &len in lens {
+            let mut r0 = JavaRandom::new(7);
+            let (mut prompts, _keys, _depths) = self.haystacks(&mut r0, per, len, 1, 1)?;
+            let p = prompts.pop().ok_or("no haystack")?;
+            if p.len() + warm + steps + 1 > self.ctx {
+                return Err(format!("prompt of {} tokens and {} steps do not fit ctx {}", p.len(), warm + steps, self.ctx));
+            }
+            let toks: Vec<u32> = p.iter().map(|&x| x as u32).collect();
+            let mut tps = vec![vec![0f64; rounds]; variants.len()];
+            KvSparse::set(writer);
+            let pool = match self.cpu_pool(dt, 2, rot) {
+                Ok(pool) => pool,
+                Err(e) => {
+                    KvSparse::set(KvSparse::OFF);
+                    return Err(e);
+                }
+            };
+            KvSparse::set(KvSparse::OFF);
+            let pre_cpu = CpuModel::new_with_pool(self.weights.clone(), self.cpu_opts(dt, false), Some(pool.clone())).map_err(|e| e.to_string())?;
+            let pre_model: Arc<dyn Model> = Arc::new(pre_cpu);
+            // Direct model/slot calls (not Backend::copy_state_from, which requires the same Arc): Java's
+            // copyStateFrom checks the ModelWeights identity, as DenseModel::copy_state_from does; the prefilling
+            // model and a variant model may differ in `int8` flag.
+            let mut pre_slot = {
+                KvSparse::set(KvSparse::OFF);
+                let r = pre_model.new_slot().map_err(|e| e.to_string());
+                r?
+            };
+            let batch = pre_model.max_batch();
+            let prefix = (p.len().saturating_sub(1) / batch) * batch;
+            let t0 = Instant::now();
+            for off in (0..prefix).step_by(batch) {
+                pre_model.forward(&mut *pre_slot, &toks[off..off + batch], off, None).map_err(|e| e.to_string())?;
+            }
+            println!("# len {len}: prompt {} tokens, shared prefill of {prefix} in {:.1} s", p.len(), t0.elapsed().as_secs_f64());
+            let mut logits = vec![0f32; self.vocab];
+            for r in 0..rounds {
+                for (v, mode) in modes.iter().enumerate() {
+                    let cpu = CpuModel::new_with_pool(self.weights.clone(), self.cpu_opts(dt, int8), Some(pool.clone())).map_err(|e| e.to_string())?;
+                    let vm: Arc<dyn Model> = Arc::new(cpu);
+                    let mut slot = {
+                        KvSparse::set(*mode);
+                        let r = vm.new_slot().map_err(|e| e.to_string());
+                        KvSparse::set(KvSparse::OFF);
+                        r?
+                    };
+                    vm.copy_state_from(&mut *slot, &*pre_slot, prefix).map_err(|e| e.to_string())?;
+                    for off in (prefix..p.len()).step_by(batch) {
+                        let n = batch.min(p.len() - off);
+                        vm.forward(&mut *slot, &toks[off..off + n], off, None).map_err(|e| e.to_string())?;
+                    }
+                    let mut t1: Option<Instant> = None;
+                    for t in 0..warm + steps {
+                        if t == warm {
+                            t1 = Some(Instant::now());
+                        }
+                        vm.forward(&mut *slot, &[feed[t] as u32], p.len() + t, Some(&mut logits)).map_err(|e| e.to_string())?;
+                    }
+                    let secs = t1.expect("warm <= steps").elapsed().as_secs_f64();
+                    tps[v][r] = steps as f64 / secs.max(1e-9);
+                    println!("# {} len {} round {}: {:.2} tok/s", variants[v], len, r, tps[v][r]);
+                }
+            }
+            for v in 0..variants.len() {
+                let mut x = tps[v].clone();
+                x.sort_by(|a, b| a.partial_cmp(b).unwrap());
+                let med = x[x.len() / 2];
+                println!("| {len} ({}) | {} | {:.2} | {:.1} |", p.len(), variants[v], med, 1000.0 / med.max(1e-9));
+            }
+        }
+        Ok(())
     }
 
     fn sparse_check(&self, _text: Option<&String>, _len: usize, _v: &str) -> R<()> {
-        Err("Unsupported: sparsecheck compares CPU and Metal sparse decode attention with recordSparseSelection — WP C6b/C8/X3".to_string())
+        Err("Unsupported: sparsecheck compares CPU and Metal sparse decode attention with recordSparseSelection; the Rust Metal backend records no sparse selection (dense paged attention only)".to_string())
     }
 }
 
@@ -618,6 +897,7 @@ fn run() -> R<()> {
         weights: l.weights().clone(),
         tok: engine.tokenizer().clone(),
         backend_name: backend.clone(),
+        lib: o.get("lib").cloned(),
         ctx,
         batch,
         vocab: l.weights().arch.core().vocab_size,

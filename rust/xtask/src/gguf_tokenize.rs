@@ -42,4 +42,36 @@ mod tests {
         assert_eq!(java_int_array(&[1, 2, 3]), "[1, 2, 3]");
         assert_eq!(java_int_array(&[-5, 0, 17]), "[-5, 0, 17]");
     }
+
+    #[test]
+    fn missing_model_is_an_error() {
+        let err = main(&["/nonexistent-model.gguf".into()]);
+        assert!(err.is_err());
+    }
+
+    #[test]
+    fn tokenizes_a_prompt_with_the_tiny_fixture_tokenizer() {
+        let model = Path::new(env!("CARGO_MANIFEST_DIR")).join("../fixtures/model/gguf/tiny-qwen35moe.gguf");
+        if !model.is_file() {
+            eprintln!("SKIP: {} is missing", model.display());
+            return;
+        }
+        let f = match GgufFile::open(&model) {
+            Ok(f) => f,
+            Err(e) => {
+                eprintln!("SKIP: {}: {e}", model.display());
+                return;
+            }
+        };
+        if jllm_model::gguf::GgufModel::tokenizer_of(&f).is_err() {
+            eprintln!("SKIP: {} has no byte-level tokenizer", model.display());
+            return;
+        }
+        let prompt = std::env::temp_dir().join(format!("gguf-tokenize-test-{}.txt", std::process::id()));
+        std::fs::write(&prompt, "Hello world").unwrap();
+        let args: Vec<String> = vec![model.to_string_lossy().into_owned(), prompt.to_string_lossy().into_owned()];
+        let r = main(&args);
+        let _ = std::fs::remove_file(&prompt);
+        r.expect("gguf-tokenize on tiny fixture");
+    }
 }

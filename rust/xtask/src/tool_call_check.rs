@@ -1,8 +1,8 @@
 //! Port of `ToolCallCheck.java`: real-model check that speculation does not change constrained greedy output.
 //!
 //! `ToolCallCheck --backend metal --dir models --model Qwen/Qwen3-0.6B [--check-draft A,B] [--check-max 64]
-//! [--check-rounds 1] [--check-table] [settings...]`. In this tree the speculation modes (ngram / draft) return
-//! `Unsupported(... WP E5)` from the model loader; the off mode and the output format are wired.
+//! [--check-rounds 1] [--check-table] [settings...]`. Modes: warm-up, off, ngram (prompt lookup) and one `draft <repo>`
+//! per `--check-draft` item; the speculation modes use the engine's E5 `Speculator` / `DraftModel`.
 #![allow(clippy::needless_range_loop)]
 #![forbid(unsafe_code)]
 

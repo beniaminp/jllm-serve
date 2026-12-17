@@ -567,3 +567,27 @@ pub fn main(args: &[String]) -> Result<(), (i32, String)> {
     println!("wrote {}", args[1]);
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tiny_qwen35_q8_file_opens_as_a_qwen3next_model() {
+        let out = std::env::temp_dir().join(format!("gguf-tiny-write-test-{}.gguf", std::process::id()));
+        let _ = std::fs::remove_file(&out);
+        let args: Vec<String> = vec!["qwen35".into(), out.to_string_lossy().into_owned(), "q8".into(), "ba".into()];
+        main(&args).expect("gguf-tiny-write");
+        let g = jllm_model::gguf::GgufModel::open(&out).expect("written GGUF opens");
+        assert!(g.architecture().core().architecture.contains("Qwen3Next") || g.architecture().core().architecture.contains("Qwen3.5"), "{}", g.architecture().core().architecture);
+        let bytes = std::fs::metadata(&out).map(|m| m.len()).unwrap_or(0);
+        let _ = std::fs::remove_file(&out);
+        assert!(bytes > 100_000, "tiny qwen35 q8 GGUF has tensor data ({bytes} bytes)");
+    }
+
+    #[test]
+    fn bad_arguments_return_an_error() {
+        let err = main(&["qwen35".into(), "/nonexistent-dir/out.gguf".into(), "q8".into()]);
+        assert!(err.is_err());
+    }
+}

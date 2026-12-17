@@ -34,6 +34,10 @@
 # Keep the Mac plugged in and idle; the table notes the thermal state, since a hot GPU runs slower.
 set -euo pipefail
 cd "$(dirname "$0")/.."
+if [ "${1:-}" = "--rust" ]; then
+  shift
+  exec ./scripts/mac-validate-rust.sh "$@"
+fi
 [ "$(uname)" = "Darwin" ] || { echo "run this on a Mac (Apple Silicon): it measures the Metal backend" >&2; exit 2; }
 DENSE=Qwen/Qwen3-0.6B
 MOE=""

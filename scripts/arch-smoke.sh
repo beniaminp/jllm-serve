@@ -88,6 +88,10 @@
 # (-Djllm.metal.hmmaKQuants=true) and not part of this test; scripts/metal-emu/kernel_tests.py checks all of them.
 set -euo pipefail
 cd "$(dirname "$0")/.."
+if [ "${1:-}" = "--rust" ]; then
+  shift
+  exec ./scripts/rust-arch-smoke.sh "$@"
+fi
 [ -x /opt/homebrew/opt/openjdk@26/bin/java ] && export JAVA_HOME=/opt/homebrew/opt/openjdk@26
 export JAVA_HOME="${JAVA_HOME:?set JAVA_HOME to a JDK 26}"
 M="${ARCH_MODELS:-/tmp/jllm-arch-models}"
