@@ -30,3 +30,5 @@ sha2 = "0.10"
 
 [dev-dependencies]
 tempfile = "3"
+# E9 integration/soak tests: the paged deterministic fake model uses the real KV pool's RowStorage.
+jllm-kv.workspace = true

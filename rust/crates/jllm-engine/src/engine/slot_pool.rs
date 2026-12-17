@@ -114,6 +114,12 @@ impl Ops<usize> for PoolOps {
         true
     }
 
+    fn clear_pause(&self, slot: &usize) {
+        if let Some(pc) = self.engines[*slot].pause_control() {
+            pc.resume();
+        }
+    }
+
     fn resume(&self, slot: &usize) {
         if let Some(pc) = self.engines[*slot].pause_control() {
             pc.resume();

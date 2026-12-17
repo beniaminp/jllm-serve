@@ -5,6 +5,7 @@
 //! compared with the flat cache.
 #![allow(clippy::needless_range_loop, clippy::manual_inspect)]
 use jllm_base::Settings;
+use jllm_engine::engine::batch_group::SlotBackend;
 use jllm_engine::loader::ModelLoader;
 use std::path::Path;
 
@@ -33,7 +34,7 @@ fn softmax(l: &[f32]) -> Vec<f64> {
     p
 }
 
-fn greedy(b: &mut jllm_engine::engine::SlotBackend, l: &[f32], n: usize, vocab: usize) -> Result<Vec<i32>, String> {
+fn greedy(b: &mut SlotBackend, l: &[f32], n: usize, vocab: usize) -> Result<Vec<i32>, String> {
     let mut cur = l[..vocab].to_vec();
     let mut out = vec![0i32; 48];
     for i in 0..48 {
@@ -158,11 +159,8 @@ fn run() -> Result<(), String> {
                     b.forward(&toks, pos, Some(&mut tmpl)).map_err(|e| e.to_string())?;
                     pos += c;
                 }
-                let (per_block, got) = b.with_slot_mut(|slot| -> Result<(u64, usize), String> {
-                    let seq = slot
-                        .kv_sequence_mut()
-                        .and_then(|s| s.as_paged_mut())
-                        .ok_or("no paged KV sequence on this backend (WP C6b/C7)")?;
+                let (per_block, got) = b.paged(|ps| -> Result<(u64, usize), String> {
+                    let seq = ps.ok_or("no paged KV sequence on this backend (WP C6b/C7)")?;
                     seq.publish(&ids, n);
                     seq.clear();
                     let pool = seq.pool().clone();
