@@ -398,7 +398,7 @@ fn no_model_loaded_and_explicit_unsupported_stubs() {
     let integ = c.get("/api/integrations/opencode");
     check(integ.status == 409 && integ.text().contains("no model is loaded"), "integrations need a loaded model -> 409");
     let tools = c.get("/api/tools");
-    check(tools.status == 501 && tools.text().contains("Unsupported(") && tools.text().contains("WP W4"), "GET /api/tools -> 501 Unsupported WP W4");
+    check(tools.status == 200 && tools.text().contains("\"name\":\"web_search\"") && tools.text().contains("\"file\":"), "GET /api/tools lists the built-in tools (W4)");
     let mcp = c.post_json("/api/tools/mcp", "{}");
     check(mcp.status == 501 && mcp.text().contains("WP W5"), "POST /api/tools/mcp -> 501 Unsupported WP W5");
     let audio = c.get("/api/audio/models");

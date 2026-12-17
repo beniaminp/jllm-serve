@@ -8,14 +8,26 @@
 //! `/v1/completions`), [`chat_support`], [`reasoning`], [`tool_call_format`], [`web_images`] and the [`tools`] seam;
 //! W4–W6 endpoints are explicit `Unsupported(... WP Wn)` answers until their packages land.
 //!
-//! The chapter of W1/W2 is `rust/docs/32-console.md`; W3 is `rust/docs/39-console-chat.md`.
+//! W4: [`builtin_tools`] (`web_search`, `fetch_url`, `calculator`, `current_time`), [`image_tools`],
+//! [`describe_image`], [`audio_tools`], [`video_tool`], [`builtin_registry`] (the default [`ToolRegistry`]), and
+//! [`integrations`] (the Continue / aider / Cline / opencode configs). The chapter of W1/W2 is
+//! `rust/docs/32-console.md`; W3 is `rust/docs/39-console-chat.md`; W4 is `rust/docs/41-console-tools.md`.
 #![forbid(unsafe_code)]
 
 pub mod api_key;
+pub mod audio_service;
+pub mod audio_tools;
+pub mod builtin_registry;
+pub mod builtin_tools;
 pub mod chat;
+pub mod chat_images;
 pub mod chat_support;
+pub mod describe_image;
 pub mod error;
 pub mod hf_link;
+pub mod image_service;
+pub mod image_tools;
+pub mod integrations;
 pub mod job;
 pub mod kv_store;
 pub mod loaded_model;
@@ -28,10 +40,17 @@ pub mod settings_service;
 pub mod static_assets;
 pub mod tool_call_format;
 pub mod tools;
+pub mod video_service;
+pub mod video_tool;
 pub mod web_images;
 pub mod web_properties;
 
+pub use audio_service::{AudioClip, AudioService, AudioStore};
+pub use builtin_registry::BuiltinToolRegistry;
+pub use chat_images::ChatImageStore;
 pub use error::ConsoleError;
+pub use image_service::{ImageLease, ImageModel, ImageService};
+pub use integrations::IntegrationReply;
 pub use job::{JobKind, JobState, JobView};
 pub use kv_store::{KvStore, KvStoreView, SavedView};
 pub use loaded_model::{Lease, LoadedModel, LoadedModelView};
@@ -40,7 +59,11 @@ pub use model_manager::{DownloadRequest, LoadRequest, LocalModel, ModelManager, 
 pub use reasoning::ReasoningSplitter;
 pub use settings_service::{Scope, SettingsService, View as SettingsView};
 pub use tool_call_format::{Call as ToolCall, Holdback, Parsed as ParsedToolCalls, ToolCallFormat};
-pub use tools::{Agent, EmptyTools, Fetch, General, Search, Tool, ToolOutcome, ToolRegistry, ToolsConfig};
+pub use tools::{
+    Agent, EmptyTools, Fetch, General, GeneralInput, Search, Tool, ToolInfo, ToolOutcome, ToolRegistry,
+    ToolsConfig,
+};
+pub use video_service::{VideoLease, VideoModel, VideoService};
 pub use web_properties::WebProperties;
 
 use crate::handler::{Handler, HandlerError};
@@ -58,6 +81,10 @@ pub struct ConsoleState {
     pub kv_store: Arc<KvStore>,
     pub models: Arc<ModelManager>,
     pub tools_config: Arc<ToolsConfig>,
+    pub image_service: Arc<ImageService>,
+    pub video_service: Arc<VideoService>,
+    pub audio_service: Arc<AudioService>,
+    pub chat_images: Arc<ChatImageStore>,
     tools: RwLock<Arc<dyn ToolRegistry>>,
     pub(crate) openai_counter: AtomicU64,
     pub(crate) thinking_noted: AtomicBool,
@@ -65,7 +92,7 @@ pub struct ConsoleState {
 }
 
 impl ConsoleState {
-    /// The tool registry W4/W5 attach; `EmptyTools` until then.
+    /// The installed tool registry (the built-in tools by default; W5 adds MCP, tests can replace it).
     pub fn tool_registry(&self) -> Arc<dyn ToolRegistry> {
         self.tools.read().unwrap_or_else(|e| e.into_inner()).clone()
     }
@@ -116,13 +143,30 @@ impl ConsoleServer {
     ) -> Result<ConsoleServer, ConsoleError> {
         LogBuffer::global().set_capacity(props.log_lines);
         let tools_config = Arc::new(ToolsConfig::load(&props)?);
+        let chat_images = Arc::new(ChatImageStore::new());
+        let image_service = Arc::new(ImageService::new());
+        let video_service = Arc::new(VideoService::new());
+        let audio_service = Arc::new(AudioService::new(settings.clone()));
+        let registry = Arc::new(BuiltinToolRegistry::new(
+            tools_config.clone(),
+            settings.clone(),
+            models.clone(),
+            chat_images.clone(),
+            image_service.clone(),
+            video_service.clone(),
+            audio_service.clone(),
+        ));
         let state = Arc::new(ConsoleState {
             props,
             settings,
             kv_store,
             models,
             tools_config,
-            tools: RwLock::new(Arc::new(EmptyTools)),
+            image_service,
+            video_service,
+            audio_service,
+            chat_images,
+            tools: RwLock::new(registry),
             openai_counter: AtomicU64::new(0),
             thinking_noted: AtomicBool::new(false),
             started: Instant::now(),
@@ -166,6 +210,22 @@ impl ConsoleServer {
 
     pub fn tools_config(&self) -> &Arc<ToolsConfig> {
         &self.state.tools_config
+    }
+
+    pub fn image_service(&self) -> &Arc<ImageService> {
+        &self.state.image_service
+    }
+
+    pub fn video_service(&self) -> &Arc<VideoService> {
+        &self.state.video_service
+    }
+
+    pub fn audio_service(&self) -> &Arc<AudioService> {
+        &self.state.audio_service
+    }
+
+    pub fn chat_images(&self) -> &Arc<ChatImageStore> {
+        &self.state.chat_images
     }
 
     pub fn port(&self) -> u16 {
