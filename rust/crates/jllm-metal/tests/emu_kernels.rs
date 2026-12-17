@@ -6,6 +6,7 @@
 
 use jllm_formats::{QTensor, QType};
 use jllm_metal::kernels::{AttnExtra, KvDtype};
+use jllm_metal::shader::Shader;
 use jllm_metal::{KernelConfig, MetalKernels, Metal, OpenOptions, emu_lock, find_emulator_library};
 use std::sync::MutexGuard;
 
@@ -23,12 +24,27 @@ impl Rng {
 }
 
 fn setup(cfg: KernelConfig) -> Option<(MutexGuard<'static, ()>, MetalKernels)> {
+    let g = emu_lock();
+    if std::env::var("JLLM_METAL_TEST_DEVICE").is_ok_and(|v| v == "hardware") {
+        let open = OpenOptions { emulator: Some(false), lib: None };
+        if !jllm_metal::metal::available(&open) {
+            eprintln!("SKIP: no Metal GPU on this machine");
+            return None;
+        }
+        let m = match Metal::create(&open, "#define JLLM_ATTN_GROUPS 1\n", Shader::Kernels) {
+            Ok(m) => m,
+            Err(e) => {
+                eprintln!("SKIP: Metal GPU unavailable: {e}");
+                return None;
+            }
+        };
+        return Some((g, MetalKernels::new(m, 1e-6, cfg).expect("kernels")));
+    }
     if find_emulator_library().is_none() {
         eprintln!("SKIP: libjllm_metal_emu not found (run scripts/build-metal-emu.sh, copy it to rust/fixtures/cache/metal-emu/)");
         return None;
     }
-    let g = emu_lock();
-    let m = Metal::create_kernels(&OpenOptions::emulator()).expect("emulator context");
+    let m = Metal::create(&OpenOptions::emulator(), "#define JLLM_ATTN_GROUPS 1\n", Shader::Kernels).expect("emulator context");
     Some((g, MetalKernels::new(m, 1e-6, cfg).expect("kernels")))
 }
 
@@ -94,6 +110,7 @@ fn rmsnorm_rows() {
     let x = rng.vec(n * w);
     let g = rng.vec(w);
     let (xb, gb, ob) = (k.upload(&x).unwrap(), k.upload(&g).unwrap(), k.metal.new_buffer((n * w * 4) as u64).unwrap());
+    k.begin().unwrap();
     k.rmsnorm(&xb, 0, &gb, &ob, n as i32, w as i32).unwrap();
     k.commit_and_wait().unwrap();
     let want: Vec<f32> = (0..n).flat_map(|r| rms(&x[r * w..(r + 1) * w], &g, 1e-6)).collect();
@@ -113,7 +130,9 @@ fn matmul_q8_q4_all_paths() {
         for n in [1usize, 3, 9, 33] {
             let x = rng.vec(n * cols);
             let (xb, ob) = (k.upload(&x).unwrap(), k.metal.new_buffer((n * rows * 4) as u64).unwrap());
+            k.begin().unwrap();
             k.matmul(&w, &wb, &xb, 0, &ob, 0, n as i32, false, None, 0.0, None).unwrap();
+            k.commit_and_wait().unwrap();
             let want: Vec<f32> = (0..n).flat_map(|i| d.iter().map(|r| dot(r, &x[i * cols..(i + 1) * cols])).collect::<Vec<_>>()).collect();
             close(&ob.read_f32(0, n * rows), &want, &format!("matmul {t:?} n={n}"));
         }
@@ -121,7 +140,9 @@ fn matmul_q8_q4_all_paths() {
         k.mv_rows = 1;
         let x = rng.vec(cols);
         let (xb, ob) = (k.upload(&x).unwrap(), k.metal.new_buffer((rows * 4) as u64).unwrap());
+        k.begin().unwrap();
         k.matmul(&w, &wb, &xb, 0, &ob, 0, 1, false, None, 0.0, None).unwrap();
+        k.commit_and_wait().unwrap();
         close(&ob.read_f32(0, rows), &d.iter().map(|r| dot(r, &x)).collect::<Vec<_>>(), "matmul one-row");
         k.mv_rows = 4;
         // fused rmsnorm + bias + accumulate
@@ -130,7 +151,9 @@ fn matmul_q8_q4_all_paths() {
         let (gb, bb) = (k.upload(&g).unwrap(), k.upload(&bias).unwrap());
         let init = rng.vec(rows);
         let ob = k.upload(&init).unwrap();
+        k.begin().unwrap();
         k.matmul(&w, &wb, &xb, 0, &ob, 0, 1, true, Some(&gb), 0.0, Some(&bb)).unwrap();
+        k.commit_and_wait().unwrap();
         let xn = rms(&x, &g, 1e-6);
         let want: Vec<f32> = d.iter().enumerate().map(|(i, r)| init[i] + dot(r, &xn) + bias[i]).collect();
         close(&ob.read_f32(0, rows), &want, "matmul norm+bias+acc");
@@ -151,7 +174,9 @@ fn matmul3_and_swiglu() {
         let (xb, gb) = (k.upload(&x).unwrap(), k.upload(&g).unwrap());
         let (qo, ko, vo) = (k.metal.new_buffer(4 * rq as u64).unwrap(), k.metal.new_buffer(4 * (rk as u64 + 8)).unwrap(), k.metal.new_buffer(4 * rv as u64).unwrap());
         // fused norm (single token), k written at an offset of 8 floats
+        k.begin().unwrap();
         k.matmul3(&wq, &bq, &wk, &bk, &wv, &bv, &xb, Some(&gb), &qo, &ko, 32, &vo, 0, false, None, None, None, 1).unwrap();
+        k.commit_and_wait().unwrap();
         let xn = rms(&x, &g, 1e-6);
         for (w, out, off, name) in [(&wq, &qo, 0usize, "q"), (&wk, &ko, 8, "k"), (&wv, &vo, 0, "v")] {
             let want: Vec<f32> = dequant(w).iter().map(|r| dot(r, &xn)).collect();
@@ -162,7 +187,9 @@ fn matmul3_and_swiglu() {
         let gu = weights(&mut rng, t, 2 * hidden, cols);
         let gb2 = k.wrap(gu.data()).unwrap();
         let ob = k.metal.new_buffer(4 * hidden as u64).unwrap();
+        k.begin().unwrap();
         k.swiglu(&gu, &gb2, &xb, None, &ob, false, 1).unwrap();
+        k.commit_and_wait().unwrap();
         let d = dequant(&gu);
         let want: Vec<f32> = (0..hidden)
             .map(|i| {
@@ -199,7 +226,9 @@ fn rope_kv_put_argmax() {
     let kst = rng.vec(nkv * hd);
     let (qb, kb) = (k.upload(&q).unwrap(), k.upload(&kst).unwrap());
     let ko = k.metal.new_buffer((nkv * hd * 4) as u64).unwrap();
+    k.begin().unwrap();
     k.rope(false, false, &qb, &kb, 0, &ko, 0, None, None, &cb, &sb, hd as i32, (nh * hd) as i32, (nkv * hd) as i32, nh as i32, nkv as i32, pos as i32, 0, half as i32, 1).unwrap();
+    k.commit_and_wait().unwrap();
     let rot = |h: &[f32]| -> Vec<f32> {
         let mut o = h.to_vec();
         for i in 0..half {
@@ -218,10 +247,14 @@ fn rope_kv_put_argmax() {
     let cache = k.metal.new_buffer(2 * 4 * 16).unwrap();
     let src = rng.vec(16);
     let sb = k.upload(&src).unwrap();
+    k.begin().unwrap();
     k.kv_put(false, &sb, 0, &cache, 64, 16).unwrap();
+    k.commit_and_wait().unwrap();
     assert_eq!(cache.read_f32(16, 16), src);
     let hc = k.metal.new_buffer(64).unwrap();
+    k.begin().unwrap();
     k.kv_put(true, &sb, 0, &hc, 0, 16).unwrap();
+    k.commit_and_wait().unwrap();
     let mut raw = vec![0u8; 32];
     hc.read_bytes(0, &mut raw);
     for (i, v) in src.iter().enumerate() {
@@ -234,7 +267,9 @@ fn rope_kv_put_argmax() {
     v[123] = 5.0;
     v[700] = 5.0;
     let (vb, tb) = (k.upload(&v).unwrap(), k.metal.new_buffer(16).unwrap());
+    k.begin().unwrap();
     k.argmax(&vb, 1000, &tb, 2).unwrap();
+    k.commit_and_wait().unwrap();
     assert_eq!(tb.read_i32(2, 1), vec![123]);
 }
 
@@ -277,12 +312,16 @@ fn attention_dec_and_attention_t() {
         // 70 positions with a 32-key chunk: three splits, then attention_combine
         let part = k.metal.new_buffer((nh * 64 * (hd + 2) * 4) as u64).unwrap();
         let out = k.metal.new_buffer((nh * hd * 4) as u64).unwrap();
+        k.begin().unwrap();
         k.decode_attention(KvDtype::F32, &qb, 0, &kb, &vb, &part, &out, 0, nh as i32, nkv as i32, hd as i32, pos as i32, ctx as i32, scale, kvd as i32, 0, 0.0).unwrap();
+        k.commit_and_wait().unwrap();
         close(&out.read_f32(0, nh * hd), &want, &format!("attention_dec pos={pos}"));
         // the established kernel
         let scores = k.metal.new_buffer((nh * ctx * 32 * 4) as u64).unwrap();
         let out2 = k.metal.new_buffer((nh * hd * 4) as u64).unwrap();
+        k.begin().unwrap();
         k.attention("attention_g2_d64", 2, &qb, &kb, &vb, &out2, &scores, nh as i32, nkv as i32, hd as i32, hd as i32, pos as i32, ctx as i32, scale, (nh * hd) as i32, kvd as i32, kvd as i32, (nh * hd) as i32, 0, 0.0, 1, AttnExtra::NONE).unwrap();
+        k.commit_and_wait().unwrap();
         close(&out2.read_f32(0, nh * hd), &want, &format!("attention_t pos={pos}"));
     }
 }
@@ -390,7 +429,7 @@ fn run_mini(replay: bool, steps: i32) -> (Vec<f32>, Vec<f32>, Vec<i32>, u64) {
 
 #[test]
 fn decode_replay_equals_direct_dispatch() {
-    if find_emulator_library().is_none() {
+    if std::env::var("JLLM_METAL_TEST_DEVICE").is_err() && find_emulator_library().is_none() {
         eprintln!("SKIP: libjllm_metal_emu not found");
         return;
     }

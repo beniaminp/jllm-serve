@@ -20,11 +20,27 @@ impl Rng {
 }
 
 fn setup() -> Option<(std::sync::MutexGuard<'static, ()>, MetalKernels)> {
+    let g = emu_lock();
+    if std::env::var("JLLM_METAL_TEST_DEVICE").is_ok_and(|v| v == "hardware") {
+        let open = OpenOptions { emulator: Some(false), lib: None };
+        if !jllm_metal::metal::available(&open) {
+            eprintln!("SKIP: no Metal GPU on this machine");
+            return None;
+        }
+        let m = match Metal::create(&open, "", Shader::Vision) {
+            Ok(m) => m,
+            Err(e) => {
+                eprintln!("SKIP: Metal GPU unavailable: {e}");
+                return None;
+            }
+        };
+        let k = MetalKernels::new(m, 1e-6, KernelConfig::default()).expect("kernels");
+        return Some((g, k));
+    }
     if find_emulator_library().is_none() {
         eprintln!("SKIP: libjllm_metal_emu not found (run scripts/build-metal-emu.sh, copy it to rust/fixtures/cache/metal-emu/)");
         return None;
     }
-    let g = emu_lock();
     let m = Metal::create(&OpenOptions::emulator(), "", Shader::Vision).expect("vision emulator context");
     let k = MetalKernels::new(m, 1e-6, KernelConfig::default()).expect("kernels");
     Some((g, k))
@@ -64,6 +80,7 @@ fn vision_gemm_norm_elementwise_and_gather() {
     wb.write_bytes(0, &half_bytes(&w));
     let bb = k.upload(&bias).unwrap();
     let ob = k.upload(&old_out).unwrap();
+    k.begin().unwrap();
     k.vit_gemm(&xb, &wb, Some(&bb), &ob, m as i32, n as i32, kk as i32, ldx as i32, ldo as i32, 2, true).unwrap();
     k.commit_and_wait().unwrap();
     let got = ob.read_f32(0, m * ldo);
@@ -89,6 +106,7 @@ fn vision_gemm_norm_elementwise_and_gather() {
     let nb = rng.vec(cols);
     let (xb, wb, bb) = (k.upload(&x).unwrap(), k.upload(&nw).unwrap(), k.upload(&nb).unwrap());
     let ob = k.upload(&vec![0f32; rows * cols]).unwrap();
+    k.begin().unwrap();
     k.vit_norm(&xb, &ob, Some(&wb), Some(&bb), rows as i32, cols as i32, false, 1e-5).unwrap();
     k.commit_and_wait().unwrap();
     let got = ob.read_f32(0, rows * cols);
@@ -107,6 +125,7 @@ fn vision_gemm_norm_elementwise_and_gather() {
 
     // vit_norm: RMSNorm without a bias
     let ob = k.upload(&vec![0f32; rows * cols]).unwrap();
+    k.begin().unwrap();
     k.vit_norm(&xb, &ob, Some(&wb), None, rows as i32, cols as i32, true, 1e-5).unwrap();
     k.commit_and_wait().unwrap();
     let got = ob.read_f32(0, rows * cols);
@@ -126,17 +145,20 @@ fn vision_gemm_norm_elementwise_and_gather() {
     let a = rng.vec(n);
     let b = rng.vec(n);
     let (ab, bb) = (k.upload(&a).unwrap(), k.upload(&b).unwrap());
+    k.begin().unwrap();
     k.vit_add(&ab, &bb, n as i32).unwrap();
     k.commit_and_wait().unwrap();
     assert!(max_diff(&ab.read_f32(0, n), &(0..n).map(|i| a[i] + b[i]).collect::<Vec<_>>()) < 1e-6);
 
     let ab = k.upload(&a).unwrap();
+    k.begin().unwrap();
     k.vit_gated(&ab, &bb, n as i32, 2).unwrap();
     k.commit_and_wait().unwrap();
     let want: Vec<f32> = (0..n).map(|i| (a[i] / (1.0 + (-a[i]).exp())) * b[i]).collect();
     assert!(max_diff(&ab.read_f32(0, n), &want) < 2e-5 * max_abs(&want).max(1.0));
 
     let ab = k.upload(&a).unwrap();
+    k.begin().unwrap();
     k.vit_act(&ab, n as i32, 1).unwrap();
     k.commit_and_wait().unwrap();
     let want: Vec<f32> = a
@@ -163,6 +185,7 @@ fn vision_gemm_norm_elementwise_and_gather() {
         }
     }
     let (xb, cb) = (k.upload(&x).unwrap(), k.upload(&cs).unwrap());
+    k.begin().unwrap();
     k.vit_rope(&xb, &cb, t as i32, heads as i32, dh as i32).unwrap();
     k.commit_and_wait().unwrap();
     let got = xb.read_f32(0, x.len());
@@ -190,6 +213,7 @@ fn vision_gemm_norm_elementwise_and_gather() {
     ib.write_i32(0, &idx);
     let ibuf = k.upload(&input).unwrap();
     let ob = k.upload(&vec![0f32; rows * width]).unwrap();
+    k.begin().unwrap();
     k.vit_gather(&ibuf, &ob, &ib, rows as i32, width as i32).unwrap();
     k.commit_and_wait().unwrap();
     let got = ob.read_f32(0, rows * width);
@@ -204,6 +228,7 @@ fn vision_gemm_norm_elementwise_and_gather() {
     ib.write_i32(0, &idx);
     let mrows = 3usize;
     let ob = k.upload(&vec![0f32; mrows * width]).unwrap();
+    k.begin().unwrap();
     k.vit_gather_mean(&ibuf, &ob, &ib, mrows as i32, width as i32, 2).unwrap();
     k.commit_and_wait().unwrap();
     let got = ob.read_f32(0, mrows * width);
@@ -237,6 +262,7 @@ fn check_attention(k: &mut MetalKernels, t: usize, heads: usize, dh: usize, wind
     hb.write_i32(0, &hi);
     let ob = k.upload(&vec![0f32; t * dim]).unwrap();
     let scale = 1.0f32 / (dh as f64).sqrt() as f32;
+    k.begin().unwrap();
     k.vit_attention(&qb, &kb, &vb, &ob, &lb, &hb, t as i32, heads as i32, dh as i32, scale).unwrap();
     k.commit_and_wait().unwrap();
     let got = ob.read_f32(0, t * dim);

@@ -591,8 +591,14 @@ impl MetalBackend {
         if opts.kernel.q4_rotate != kv_q4::rotate_enabled() {
             opts.kernel.q4_rotate = kv_q4::rotate_enabled();
         }
-        // open the device and kernels
-        let metal = Metal::create_kernels(&opts.open).map_err(merr)?;
+        // open the device and kernels; the grouped attention instantiations (G = 2, 4, 8) are compiled only when
+        // an option asks for them (Java MetalBackend.open's `#define JLLM_ATTN_GROUPS 1`)
+        let grouped = dec
+            .layers
+            .iter()
+            .any(|s| matches!(&s.attn, Attention::Gqa(g) if attn_group_for(opts.attn_group, g) > 1));
+        let defines = if grouped { "#define JLLM_ATTN_GROUPS 1\n" } else { "" };
+        let metal = Metal::create(&opts.open, defines, crate::shader::Shader::Kernels).map_err(merr)?;
         let mut k = MetalKernels::new(metal, c.norm_eps, opts.kernel.clone()).map_err(merr)?;
         if c.max_positions > 0 && opts.ctx > c.max_positions as usize {
             eprintln!(

@@ -16,6 +16,7 @@ mod gguf_tokenize;
 mod gguf_tokenizer_llama_cpp;
 mod gguf_writer;
 mod hf_to_gguf;
+mod metal_real;
 mod real_weights_check;
 mod tok_corpus;
 mod tool_call_check;
@@ -50,6 +51,7 @@ const USAGE: &str = "usage: cargo run -p xtask -- fetch-models | golden [--only 
        | gguf-families-check [--llama-cpp] [--keep DIR] [--hf DIR...] [name...]
        | chat-render <model_type> <cases.json>
        | real-weights-check <model-dir> <ref-dir> [quant]
+       | metal-real <model.gguf> [maxTensors]
        | arch-ref-check <model-dir> <metal-lib|-> [quant]
        | tool-call-check [--backend cpu|metal] [--model REPO] [--check-draft A,B] [--check-max N] [--check-rounds N] [--check-table] [settings...]";
 
@@ -95,6 +97,7 @@ fn main() -> ExitCode {
         "gguf-families-check" => finish(gguf_families_check::main(&rest)),
         "chat-render" => finish(chat_render::main(&rest)),
         "real-weights-check" => finish(real_weights_check::main(&rest)),
+        "metal-real" => finish(metal_real::main(&rest)),
         "arch-ref-check" => finish(arch_ref_check::main(&rest)),
         "tool-call-check" => finish(tool_call_check::main(&rest)),
         "" | "-h" | "--help" | "help" => {

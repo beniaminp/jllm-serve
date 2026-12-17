@@ -231,12 +231,27 @@ fn run_type(k: &mut MetalKernels, file: &str, qt: QType, blocks: &[u8], referenc
 
 #[test]
 fn gguf_metal_check_all_types() {
-    if find_emulator_library().is_none() {
-        eprintln!("SKIP: libjllm_metal_emu not found (run scripts/build-metal-emu.sh, copy it to rust/fixtures/cache/metal-emu/)");
-        return;
-    }
     let _g = emu_lock();
-    let m = Metal::create_kernels(&OpenOptions::emulator()).unwrap();
+    let m = if std::env::var("JLLM_METAL_TEST_DEVICE").is_ok_and(|v| v == "hardware") {
+        let open = OpenOptions { emulator: Some(false), lib: None };
+        if !jllm_metal::metal::available(&open) {
+            eprintln!("SKIP: no Metal GPU on this machine");
+            return;
+        }
+        match Metal::create_kernels(&open) {
+            Ok(m) => m,
+            Err(e) => {
+                eprintln!("SKIP: Metal GPU unavailable: {e}");
+                return;
+            }
+        }
+    } else {
+        if find_emulator_library().is_none() {
+            eprintln!("SKIP: libjllm_metal_emu not found (run scripts/build-metal-emu.sh, copy it to rust/fixtures/cache/metal-emu/)");
+            return;
+        }
+        Metal::create_kernels(&OpenOptions::emulator()).unwrap()
+    };
     let mut k = MetalKernels::new(m, 1e-6, KernelConfig::default()).unwrap();
     for (file, qt) in [
         ("Q4_0", QType::Q4_0G),

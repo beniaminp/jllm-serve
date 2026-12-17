@@ -338,11 +338,18 @@ fn unsupported_features_return_clear_errors() {
     args.extend(["--engine.speculative", "off", "--backend.kv-paged", "true"]);
     let e = ModelLoader::load(&settings(&args), &hub, model).err().unwrap().to_string();
     assert!(e.contains("WP C5"), "{e}");
-    // Metal backend: WP X3
+    // Metal backend: on macOS (and with the emulator) it loads the tiny dense model (X3/X4); elsewhere it reports
+    // that Metal is not available instead of the old WP X3 boundary.
     let mut args = base.to_vec();
     args.extend(["--engine.speculative", "off", "--backend", "metal"]);
-    let e = ModelLoader::load(&settings(&args), &hub, model).err().unwrap().to_string();
-    assert!(e.contains("WP X3"), "{e}");
+    let r = ModelLoader::load(&settings(&args), &hub, model);
+    if jllm_metal::metal::available(&jllm_metal::OpenOptions::default()) {
+        let loaded = r.unwrap_or_else(|e| panic!("Metal load on a machine with Metal available: {e}"));
+        drop(loaded);
+    } else {
+        let e = r.err().expect("Metal load without a Metal device").to_string();
+        assert!(e.contains("Metal") || e.contains("WP X3"), "{e}");
+    }
 }
 
 // ------------------------------------------------------------------ SmokeTest: saved cache across engines

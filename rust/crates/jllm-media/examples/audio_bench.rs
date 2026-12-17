@@ -4,12 +4,10 @@
 //! `audio_bench tts <OuteTTS-dir> "text" [voice] [reps] [--key=value ...]`
 //! `audio_bench codec <WavTokenizer.gguf> [frames] [reps]`
 //!
-//! `stt` runs on the CPU Whisper (A2/A3). The Metal Whisper (WP A6) and OuteTTS / WavTokenizerDecoder (WP A4) are not
-//! in this tree yet and return `Unsupported(... WP ...)`.
-use jllm_media::audio::{
-    AudioDecoder, LogMel, NoHooks, Options, WhisperCpu, WhisperNet, WhisperTranscriber, WhisperWeights,
-};
-use jllm_tokenizer::Tokenizer;
+//! `stt` runs on the CPU Whisper (A2/A3) or the Metal Whisper (A6) through `WhisperModel::load`; OuteTTS /
+//! WavTokenizerDecoder (A4) are outside the `stt` command and remain unsupported here.
+use jllm_media::audio::{AudioDecoder, LogMel, NoHooks, Options, WhisperModel, WhisperNet, WhisperTranscriber};
+use std::sync::Arc;
 use std::time::Instant;
 
 fn median(mut v: Vec<f64>) -> f64 {
@@ -26,17 +24,14 @@ fn stt(a: &[String]) -> Result<(), String> {
     let dir = std::path::Path::new(a.get(1).ok_or("stt <whisper dir> <audio>")?);
     let audio_file = a.get(2).ok_or("stt <whisper dir> <audio>")?;
     let backend = a.get(3).map(String::as_str).unwrap_or("metal");
-    let _decoder = a.get(4).map(String::as_str).unwrap_or("auto");
+    let decoder = a.get(4).map(String::as_str).unwrap_or("auto");
     let reps: usize = a.get(5).and_then(|s| s.parse().ok()).unwrap_or(3);
-    if backend == "metal" {
-        fail("Whisper on Metal (A6) — WP A6");
-    }
     let threads = std::thread::available_parallelism().map_or(1, |n| n.get());
     let t0 = Instant::now();
-    let weights = WhisperWeights::load(dir).map_err(|e| e.to_string())?;
-    let net = WhisperCpu::new(weights, threads);
+    let model = WhisperModel::load(dir, backend, threads, 0, decoder).map_err(|e| e.to_string())?;
+    let net: Arc<dyn WhisperNet> = model.net.clone();
     let load_s = t0.elapsed().as_secs_f64();
-    let tok = Tokenizer::load(&dir.join("tokenizer.json")).map_err(|e| e.to_string())?;
+    let tok = &model.tokenizer;
     let bytes = std::fs::read(audio_file).map_err(|e| format!("{audio_file}: {e}"))?;
     let audio = AudioDecoder::new("auto", 7200.0).decode16k(&bytes).map_err(|e| e.to_string())?;
     let seconds = audio.len() as f64 / 16000.0;
@@ -89,7 +84,7 @@ fn stt(a: &[String]) -> Result<(), String> {
         median(td[1..].to_vec()),
         reps
     );
-    let tr = WhisperTranscriber::new(&net, &tok, Some(dir)).map_err(|e| e.to_string())?;
+    let tr: WhisperTranscriber<'_> = model.transcriber().map_err(|e| e.to_string())?;
     let mut rt = Vec::new();
     let mut t = None;
     for _ in 0..reps + 1 {
