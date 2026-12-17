@@ -12,14 +12,23 @@
 #![forbid(unsafe_code)]
 
 pub mod api_key;
+pub mod audio_controller;
+pub mod audio_service;
+pub mod audio_store;
 pub mod chat;
 pub mod chat_support;
 pub mod error;
 pub mod hf_link;
+pub mod image_controller;
+pub mod image_service;
+pub mod image_store;
+pub mod images_controller;
 pub mod job;
 pub mod kv_store;
 pub mod loaded_model;
 pub mod log_buffer;
+pub mod media_http;
+pub mod media_tools;
 pub mod model_manager;
 pub mod openai_controller;
 pub mod reasoning;
@@ -28,6 +37,8 @@ pub mod settings_service;
 pub mod static_assets;
 pub mod tool_call_format;
 pub mod tools;
+pub mod video_controller;
+pub mod video_service;
 pub mod web_images;
 pub mod web_properties;
 
@@ -48,7 +59,7 @@ use crate::request::Request;
 use crate::response::Response;
 use crate::HttpServer;
 use std::sync::atomic::{AtomicBool, AtomicU64};
-use std::sync::{Arc, RwLock};
+use std::sync::{Arc, Mutex, RwLock};
 use std::time::Instant;
 
 /// The shared console services (the Spring beans of `JllmWebApplication`).
@@ -58,6 +69,7 @@ pub struct ConsoleState {
     pub kv_store: Arc<KvStore>,
     pub models: Arc<ModelManager>,
     pub tools_config: Arc<ToolsConfig>,
+    pub chat_images: Arc<Mutex<image_store::ImageStore>>,
     tools: RwLock<Arc<dyn ToolRegistry>>,
     pub(crate) openai_counter: AtomicU64,
     pub(crate) thinking_noted: AtomicBool,
@@ -122,6 +134,7 @@ impl ConsoleServer {
             kv_store,
             models,
             tools_config,
+            chat_images: Arc::new(Mutex::new(image_store::ImageStore::new())),
             tools: RwLock::new(Arc::new(EmptyTools)),
             openai_counter: AtomicU64::new(0),
             thinking_noted: AtomicBool::new(false),
@@ -141,6 +154,22 @@ impl ConsoleServer {
 
     pub fn models(&self) -> &Arc<ModelManager> {
         &self.state.models
+    }
+
+    pub fn images(&self) -> &Arc<image_service::ImageService> {
+        self.state.models.images()
+    }
+
+    pub fn videos(&self) -> &Arc<video_service::VideoService> {
+        self.state.models.videos()
+    }
+
+    pub fn audio(&self) -> &Arc<audio_service::AudioService> {
+        self.state.models.audio()
+    }
+
+    pub fn chat_images(&self) -> &Arc<Mutex<image_store::ImageStore>> {
+        &self.state.chat_images
     }
 
     pub fn settings(&self) -> &Arc<SettingsService> {

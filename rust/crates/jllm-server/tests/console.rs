@@ -402,9 +402,9 @@ fn no_model_loaded_and_explicit_unsupported_stubs() {
     let mcp = c.post_json("/api/tools/mcp", "{}");
     check(mcp.status == 501 && mcp.text().contains("WP W5"), "POST /api/tools/mcp -> 501 Unsupported WP W5");
     let audio = c.get("/api/audio/models");
-    check(audio.status == 501 && audio.text().contains("WP W6"), "GET /api/audio/models -> 501 Unsupported WP W6");
+    check(audio.status == 200 && audio.text() == "[]", "GET /api/audio/models -> 200 empty list");
     let img = c.post_json("/v1/images/generations", "{}");
-    check(img.status == 501 && img.text().contains("WP W6"), "POST /v1/images/generations -> 501 Unsupported WP W6");
+    check(img.status == 404 && img.text().contains("model_not_found"), "POST /v1/images/generations without a model -> 404 model_not_found");
     let logs = c.get("/api/logs?after=0");
     let lv = jllm_base::json::parse(&logs.text()).unwrap();
     check(
