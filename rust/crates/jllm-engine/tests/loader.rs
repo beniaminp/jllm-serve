@@ -328,11 +328,11 @@ fn unsupported_features_return_clear_errors() {
         "--backend.kv-paged",
         "false",
     ];
-    // default engine.speculative=ngram: WP E5
+    // default engine.speculative=ngram: Speculator (WP E5) is wired in the loader now
     let mut args = base.to_vec();
     args.extend(["--engine.speculative", "ngram"]);
-    let e = ModelLoader::load(&settings(&args), &hub, model).err().unwrap().to_string();
-    assert!(e.contains("WP E5"), "{e}");
+    let loaded = ModelLoader::load(&settings(&args), &hub, model).unwrap_or_else(|e| panic!("ngram load: {e}"));
+    drop(loaded);
     // explicit paged cache: WP C5
     let mut args = base.to_vec();
     args.extend(["--engine.speculative", "off", "--backend.kv-paged", "true"]);

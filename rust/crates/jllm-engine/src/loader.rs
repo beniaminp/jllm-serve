@@ -12,7 +12,6 @@
 //! * the Metal backend (`MetalBackend`, WP X3) and the hybrid / Mamba CPU backends (WP C7);
 //! * the paged / tiered / sparse KV cache wiring on the CPU backend (WP C5, though `CpuKvStorage` and `KvPool`
 //!   exist in `jllm-kv` / `jllm-cpu`, `CpuModel` has no paged slot yet);
-//! * speculative decoding (`Speculator`, `NgramIndex`, `DraftModel`, WP E5) when `engine.speculative` is not `off`;
 //! * the mixed scheduler / `BatchGroup` (WP E3): `mixed` returns an error, a plain CPU load returns the backend
 //!   directly (`engine.batch-decode` has no batched pass in `CpuModel` yet);
 //! * the multimodal projector (`Mmproj` / `Scaffold` / `VisionContext`, WP V2/V3) when one is found.
@@ -62,7 +61,9 @@ pub struct Source {
 /// order here; [`Loaded::close`] closes the engine (the weights are released when the last `Arc` goes).
 pub struct Loaded {
     pub weights: Arc<ModelWeights>,
-    pub engine: Engine,
+    /// `Some` until [`Loaded::into_engine`] hands the shared engine to a server or media model. `Option` so the
+    /// engine can be moved out of a type that also has a `Drop` impl without `unsafe`.
+    engine: Option<Arc<Engine>>,
 }
 
 impl Loaded {
@@ -71,18 +72,33 @@ impl Loaded {
     }
 
     pub fn engine(&self) -> &Engine {
-        &self.engine
+        self.engine.as_deref().expect("Loaded engine was taken")
+    }
+
+    /// The shared engine as an `Arc`, for a server's slot pool or another owner (the engine stays open until every
+    /// owner drops it or closes it).
+    pub fn engine_arc(&self) -> Arc<Engine> {
+        self.engine.as_ref().expect("Loaded engine was taken").clone()
+    }
+
+    /// Consumes the handle, taking the engine `Arc` out without closing it on drop (for `ApiServer`, `OuteTts`).
+    pub fn into_engine(mut self) -> Arc<Engine> {
+        self.engine.take().expect("Loaded engine was already taken")
     }
 
     pub fn close(&self) {
-        self.engine.close();
+        if let Some(e) = &self.engine {
+            e.close();
+        }
     }
 }
 
 impl Drop for Loaded {
     fn drop(&mut self) {
-        self.engine.close();
-        forget_paged(&self.weights);
+        if let Some(e) = self.engine.take() {
+            e.close();
+            forget_paged(&self.weights);
+        }
     }
 }
 
@@ -290,13 +306,21 @@ impl ModelLoader {
             let spec = Self::speculation(s, &p.arch, &p.weights)?;
             let ctx = Self::context_length(s, &p.arch, &p.weights, slots.max(1), spec.mode == SpeculationMode::Draft)?;
             let batch_size = Self::batch(s, &p.arch)?;
-            if spec.mode != SpeculationMode::Off {
-                return Err(Error::Unsupported(format!(
-                    "speculative decoding (engine.speculative={}); Speculator / NgramIndex / DraftModel — WP E5",
-                    spec.mode.name().to_lowercase()
-                )));
-            }
-            let model_backend = Self::new_backend(s, &p.arch, &p.weights, ctx, slots.max(1), true)?;
+            // the draft model first, on the same device (Java loads it before the target's backend)
+            let draft = if spec.mode == SpeculationMode::Draft {
+                Some(Self::load_draft(s, hub, &p.tok, &p.arch, ctx)?)
+            } else {
+                None
+            };
+            let model_backend = match Self::new_backend(s, &p.arch, &p.weights, ctx, slots.max(1), true) {
+                Ok(m) => m,
+                Err(e) => {
+                    if let Some(mut d) = draft {
+                        d.close();
+                    }
+                    return Err(e);
+                }
+            };
             let backend = Backend::new(model_backend)?;
             let kv = KvDtype::parse(s.get("backend.kv-dtype")?)?;
             let q4 = if kv == KvDtype::Q4 {
@@ -318,6 +342,27 @@ impl ModelLoader {
                 .build()
                 .map_err(engine_error)?;
             Self::constraints(s, &engine)?;
+            if spec.mode != SpeculationMode::Off {
+                let has_draft = spec.mode == SpeculationMode::Draft;
+                if engine
+                    .enable_speculation(speculator_config(&spec), draft)
+                    .map_err(engine_error)?
+                {
+                    let mut msg = format!(
+                        "Speculative decoding: {}",
+                        spec.mode.name().to_lowercase()
+                    );
+                    if spec.mode == SpeculationMode::Mtp {
+                        msg.push_str(", the model's own multi-token-prediction head, one draft token per pass");
+                    } else {
+                        msg.push_str(&format!(", up to {} tokens per pass", spec.k));
+                    }
+                    if has_draft {
+                        msg.push_str(&format!(", draft {}", s.get("engine.draft-model")?));
+                    }
+                    eprintln!("{msg}");
+                }
+            }
             let prompt_cache_mb = s.get_long("engine.prompt-cache-mb")?;
             if prompt_cache_mb < 0 {
                 return Err(Error::invalid(format!(
@@ -327,7 +372,7 @@ impl ModelLoader {
             // Java attaches a PromptCache to the engine; in Rust render_chat takes a `PromptCache` argument from the
             // caller (see Engine::render_chat), so the loader does not own one.
             Self::attach_vision(s, hub, model, &p, &engine)?;
-            Ok(Loaded { weights: p.weights.clone(), engine })
+            Ok(Loaded { weights: p.weights.clone(), engine: Some(Arc::new(engine)) })
         })();
         if loaded.is_err() {
             forget_paged(&p.weights);
@@ -522,7 +567,7 @@ impl ModelLoader {
     /// and queue timeout. Prompt-lookup speculation would carry over in Java (not available here, WP E5); a draft
     /// model does not carry over (it would need its own copy).
     pub fn extra_engine(s: &Settings, l: &Loaded) -> Result<Engine> {
-        let first = &l.engine;
+        let first = l.engine();
         // Java builds another backend on the same weights; in the Model / SlotState split the shared model (weights,
         // thread pool, rope tables) is one object and a new engine only takes a fresh slot of it (this is also what
         // lets Engine::adopt_prefix see the same `Arc<dyn Model>` and copy a prefix between slots).
@@ -536,12 +581,47 @@ impl ModelLoader {
         Self::constraints(s, &e)?;
         let spec = Self::speculation(s, &l.weights.arch, &l.weights)?;
         if matches!(spec.mode, SpeculationMode::Ngram | SpeculationMode::Mtp) {
-            return Err(Error::Unsupported(format!(
-                "speculative decoding (engine.speculative={}); Speculator / NgramIndex — WP E5",
-                spec.mode.name().to_lowercase()
-            )));
+            e.enable_speculation(speculator_config(&spec), None)
+                .map_err(engine_error)?;
         }
         Ok(e)
+    }
+
+    /// Loads the draft model of `engine.draft-model` (Java `ModelLoader.loadDraft`): a safetensors repository, a
+    /// GGUF repository with a single file, or a local `.gguf`, on the same backend type. It must share the target's
+    /// tokenizer.
+    fn load_draft(
+        s: &Settings,
+        hub: &HuggingFaceHub,
+        target_tok: &Tokenizer,
+        target_arch: &Architecture,
+        ctx: i32,
+    ) -> Result<super::engine::draft::DraftModel> {
+        let repo = s.get("engine.draft-model")?;
+        let p = Self::prepare(s, hub, repo, None, None)?;
+        let unsupported = |a: &Architecture| {
+            matches!(a, Architecture::Mamba(_) | Architecture::Qwen3Next(_) | Architecture::Hybrid(_))
+        };
+        if unsupported(&p.arch) || unsupported(target_arch) {
+            return Err(Error::invalid(
+                "engine.draft-model: speculation needs attention (KV cache) models",
+            ));
+        }
+        eprintln!("Draft model: {}", p.arch);
+        let probe = "Hello, world! The quick brown fox \u{00e9}\u{4e2d} 123\n\tdef f(x): return x";
+        if p.tok.vocab_size() != target_tok.vocab_size() || p.tok.encode(probe) != target_tok.encode(probe) {
+            return Err(Error::invalid(format!(
+                "engine.draft-model {repo} does not share the target's tokenizer"
+            )));
+        }
+        let backend_model = Self::new_backend(s, &p.arch, &p.weights, ctx, 1, false)?;
+        let backend = Backend::new(backend_model)?;
+        eprintln!("Draft backend: {}", backend.name());
+        Ok(super::engine::draft::DraftModel::new(
+            backend,
+            p.arch.core().vocab_size,
+            None,
+        ))
     }
 
     /// A backend on `weights` with a context length decided (`backend.ctx=auto` resolved once per model).
@@ -775,6 +855,18 @@ impl ModelLoader {
         let model = CpuModel::new(weights.clone(), opts)?;
         Ok(Arc::new(model))
     }
+}
+
+/// Converts the validated settings record into the engine's speculator configuration.
+fn speculator_config(spec: &SpeculationConfig) -> crate::engine::speculator::Config {
+    use crate::engine::speculator::{Config, Mode};
+    let mode = match spec.mode {
+        SpeculationMode::Off => Mode::Off,
+        SpeculationMode::Ngram => Mode::Ngram,
+        SpeculationMode::Draft => Mode::Draft,
+        SpeculationMode::Mtp => Mode::Mtp,
+    };
+    Config { mode, k: spec.k, ngram_max: spec.ngram_max, ngram_min: spec.ngram_min, window: spec.window }
 }
 
 static PAGED: OnceLock<Mutex<HashMap<usize, bool>>> = OnceLock::new();
