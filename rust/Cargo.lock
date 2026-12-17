@@ -779,6 +779,7 @@ dependencies = [
  "indexmap",
  "jllm-base",
  "jllm-engine",
+ "jllm-kv",
  "jllm-media",
  "jllm-model",
  "jllm-tokenizer",

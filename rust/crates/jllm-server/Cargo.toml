@@ -20,3 +20,7 @@ jllm-model.workspace = true
 base64 = "0.22"
 # Ordered JSON objects (jllm_base::json::parse_object returns IndexMap).
 indexmap = "2.15.0"
+
+[dev-dependencies]
+# E9 integration/soak tests: the paged deterministic fake model uses the real KV pool's RowStorage.
+jllm-kv.workspace = true

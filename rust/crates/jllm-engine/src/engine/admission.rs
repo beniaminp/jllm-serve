@@ -29,6 +29,12 @@ pub trait Ops<S>: Send + Sync {
     fn pause(&self, slot: &S) -> bool;
     /// Lets a paused generation go on.
     fn resume(&self, slot: &S);
+
+    /// Discards any pause still requested for a slot whose request has ended, before another request can be granted
+    /// it. Called under the queue's lock on release; a pause asked for concurrently with the old request's teardown
+    /// must not catch the next request (deadlock: the queue would believe that new request is running while it waits
+    /// at its first checkpoint). The default does nothing (test doubles with no pause state).
+    fn clear_pause(&self, _slot: &S) {}
 }
 
 /// `max_running`: slots that may take part in passes at once (0 or at least the slot count = all); `preempt`: pause a
@@ -213,6 +219,7 @@ impl<S: Clone + PartialEq + Send> Admission<S> {
         let i = st.entries.iter().position(|e| &e.slot == slot).expect("not a slot of this queue");
         st.entries[i].phase = Phase::Idle;
         st.entries[i].session = None;
+        self.ops.clear_pause(&st.entries[i].slot);
         self.dispatch(&mut st);
     }
 

@@ -5,8 +5,8 @@
 //! compared with the flat cache.
 #![allow(clippy::needless_range_loop, clippy::manual_inspect)]
 use jllm_base::Settings;
+use jllm_engine::engine::batch_group::SlotBackend;
 use jllm_engine::loader::ModelLoader;
-use jllm_model::backend::Backend;
 use std::path::Path;
 
 fn text(e: &jllm_engine::engine::Engine, mut from: usize, n: usize) -> Vec<i32> {
@@ -34,7 +34,7 @@ fn softmax(l: &[f32]) -> Vec<f64> {
     p
 }
 
-fn greedy(b: &mut Backend, l: &[f32], n: usize, vocab: usize) -> Result<Vec<i32>, String> {
+fn greedy(b: &mut SlotBackend, l: &[f32], n: usize, vocab: usize) -> Result<Vec<i32>, String> {
     let mut cur = l[..vocab].to_vec();
     let mut out = vec![0i32; 48];
     for i in 0..48 {
@@ -159,12 +159,8 @@ fn run() -> Result<(), String> {
                     b.forward(&toks, pos, Some(&mut tmpl)).map_err(|e| e.to_string())?;
                     pos += c;
                 }
-                let (per_block, got) = {
-                    let seq = b
-                        .slot_mut()
-                        .kv_sequence_mut()
-                        .and_then(|s| s.as_paged_mut())
-                        .ok_or("no paged KV sequence on this backend (WP C6b/C7)")?;
+                let (per_block, got) = b.paged(|ps| -> Result<(u64, usize), String> {
+                    let seq = ps.ok_or("no paged KV sequence on this backend (WP C6b/C7)")?;
                     seq.publish(&ids, n);
                     seq.clear();
                     let pool = seq.pool().clone();
@@ -173,8 +169,8 @@ fn run() -> Result<(), String> {
                     let per_block = if s.spill_files > 0 { s.spill_bytes / s.spill_files as u64 } else { 0 };
                     let found = seq.match_prefix(&ids, n - 1);
                     let got = seq.adopt(&ids, found);
-                    (per_block, got)
-                };
+                    Ok((per_block, got))
+                })?;
                 let mut out = vec![0f32; vocab];
                 for off in (got..n).step_by(64) {
                     let c = 64usize.min(n - off);

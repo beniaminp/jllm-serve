@@ -18,7 +18,7 @@ use jllm_tokenizer::Tokenizer;
 use std::any::Any;
 use std::collections::VecDeque;
 use std::io::{Read, Write};
-use std::sync::atomic::{AtomicBool, AtomicI64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 
 pub const VOCAB: usize = 285; // <unk> <eos> a..z ' ' <0x00>..<0xFF>
@@ -166,6 +166,11 @@ pub struct MockModel {
     pub copies: AtomicUsize,
     /// A gate the tests close to hold a forward pass (the engine stays busy).
     pub hold: AtomicBool,
+    /// When false, calls and priorities are not recorded (long soak runs, where the logs would grow without bound).
+    pub record: bool,
+    /// Artificial time per `forward` / `forward_all` / batched-pass log call (`0` = instant): lets a generation stay in
+    /// flight while concurrent requests arrive. Waiters on `hold` do not count as this delay.
+    pub delay_ms: AtomicU64,
     /// `supports_prefix_reuse`: false behaves like a recurrent state (Mamba).
     pub reuse: bool,
     /// Whether `forward_batch` / `forward_mixed` implement a shared pass (false: return `Ok(false)`, the caller's fallback).
@@ -190,6 +195,8 @@ impl MockModel {
             reader: true,
             copies: AtomicUsize::new(0),
             hold: AtomicBool::new(false),
+            record: true,
+            delay_ms: AtomicU64::new(0),
             reuse: true,
             forward_batch_ok: true,
             forward_mixed_ok: true,
@@ -214,10 +221,16 @@ impl MockModel {
     }
 
     fn log(&self, kind: &'static str, pos: usize, n: usize, wants_logits: bool) {
-        self.calls.lock().unwrap().push(Call { kind, pos, n, wants_logits });
-        self.priorities.lock().unwrap().push(Priority::current());
+        if self.record {
+            self.calls.lock().unwrap().push(Call { kind, pos, n, wants_logits });
+            self.priorities.lock().unwrap().push(Priority::current());
+        }
         while self.hold.load(Ordering::Acquire) {
             std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        let delay = self.delay_ms.load(Ordering::Relaxed);
+        if delay > 0 {
+            std::thread::sleep(std::time::Duration::from_millis(delay));
         }
     }
 }

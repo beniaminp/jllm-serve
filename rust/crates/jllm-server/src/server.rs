@@ -194,8 +194,8 @@ fn run_connection(inner: &Inner, stream: TcpStream, socket: &TcpStream) -> io::R
             Ok(())
         });
         if let Err(e) = outcome {
-            if res.started() && matches!(e, HandlerError::Io(_)) {
-                return Ok(()); // the client went away mid-stream: nothing to report
+            if matches!(e, HandlerError::Io(_)) && (res.started() || req.cancel.is_set()) {
+                return Ok(()); // the client went away (mid-stream or while queued): drop the connection quietly
             }
             eprintln!("error handling {} {}:\n{e}", req.method, req.target);
             if !res.started() {
