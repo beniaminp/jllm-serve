@@ -295,3 +295,150 @@ fn audio_cli_transcribe_uses_a_local_model_folder() {
     let _ = std::fs::remove_file(&file);
     res.expect("tiny-whisper transcription through the CLI glue");
 }
+
+#[test]
+fn whisper_model_selects_metal_and_falls_back_like_java() {
+    let dir = tiny_dir();
+    if !dir.join("model.safetensors").is_file() {
+        eprintln!("SKIPPED: tiny-whisper checkpoint not present");
+        return;
+    }
+    let cpu = WhisperModel::load(&dir, "cpu", 2, 100, "auto").expect("CPU tiny-whisper");
+    assert!(cpu.backend_name().starts_with("cpu"), "cpu backend: {}", cpu.backend_name());
+    let available = jllm_media::audio::metal_loader::metal_available();
+    let auto = WhisperModel::load(&dir, "auto", 2, 100, "auto").expect("auto always loads");
+    if available {
+        assert!(auto.backend_name().starts_with("metal"), "auto picks Metal when available: {}", auto.backend_name());
+    } else {
+        assert!(auto.backend_name().starts_with("cpu"), "auto falls back to the CPU: {}", auto.backend_name());
+    }
+    match WhisperModel::load(&dir, "metal", 2, 100, "auto") {
+        Ok(m) => {
+            assert!(available, "metal load without a Metal device must fail");
+            assert!(m.backend_name().starts_with("metal"), "metal backend: {}", m.backend_name());
+        }
+        Err(e) => {
+            assert!(!available, "metal load should succeed when Metal is available: {e}");
+            assert_eq!(e.to_string(), "the Metal backend is not available");
+        }
+    }
+}
+
+#[test]
+fn outetts_load_resolves_a_local_codec_before_the_language_model() {
+    // A tiny committed GGUF stands in for the WavTokenizer file: OuteTts.load must find it in the codec folder next
+    // to the model directory (findCodec's first candidate), open it with WavTokenizerDecoder and report the decoder's
+    // architecture error — not the old "needs ModelLoader (WP L1)" placeholder.
+    let tiny = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/golden/tiny/tiny-qwen3-f32.gguf");
+    if !tiny.is_file() {
+        eprintln!("SKIPPED: {} not present", tiny.display());
+        return;
+    }
+    let root = std::env::temp_dir().join(format!("jllm-outetts-load-{}", std::process::id()));
+    let models = root.join("models");
+    let model = models.join("OuteTTS-test");
+    let codec_dir = models.join("unittest_codec");
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(&model).unwrap();
+    std::fs::create_dir_all(&codec_dir).unwrap();
+    std::fs::write(model.join("config.json"), "{}").unwrap();
+    std::fs::write(model.join("tokenizer_config.json"), "{}").unwrap();
+    std::fs::write(model.join("tokenizer.json"), "{}").unwrap();
+    std::fs::copy(&tiny, codec_dir.join("codec-test.gguf")).unwrap();
+    let s = jllm_base::Settings::load(&[
+        "x",
+        &format!("--model.dir={}", models.display()),
+        "--audio.backend=cpu",
+        "--audio.codec-repo=unittest/codec",
+        "--audio.codec-file=codec-test.gguf",
+    ])
+    .unwrap();
+    let hub = HuggingFaceHub::with(Some("http://127.0.0.1:9"), None, 1000).unwrap();
+    let err = jllm_media::audio::OuteTts::load(&s, &hub, &model).err().expect("not a WavTokenizer file");
+    let msg = err.to_string();
+    let _ = std::fs::remove_dir_all(&root);
+    assert!(
+        msg.contains("codec-test.gguf is not a WavTokenizer decoder (architecture 'qwen3')"),
+        "OuteTts.load reaches WavTokenizerDecoder with the local codec: {msg}"
+    );
+    assert!(!msg.contains("WP L1"), "the L1 placeholder is gone: {msg}");
+}
+
+fn outetts_fixture_dir() -> Option<PathBuf> {
+    if let Ok(p) = std::env::var("JLLM_OUTETTS_DIR") {
+        let p = PathBuf::from(p);
+        if p.join("config.json").is_file() {
+            return Some(p);
+        }
+    }
+    let crate_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
+    for rel in [
+        "models/OuteAI_OuteTTS-0.3-500M",
+        "../models/OuteAI_OuteTTS-0.3-500M",
+        "../../models/OuteAI_OuteTTS-0.3-500M",
+        "../../../models/OuteAI_OuteTTS-0.3-500M",
+    ] {
+        let p = crate_dir.join(rel);
+        if p.join("config.json").is_file() && p.join("tokenizer.json").is_file() {
+            return Some(p);
+        }
+    }
+    None
+}
+
+#[test]
+fn outetts_load_and_cli_speak_end_to_end_when_the_model_is_present() {
+    let Some(dir) = outetts_fixture_dir() else {
+        eprintln!(
+            "SKIPPED: no OuteTTS checkpoint under JLLM_OUTETTS_DIR or models/OuteAI_OuteTTS-0.3-500M (and the WavTokenizer GGUF is a 130 MB download)"
+        );
+        return;
+    };
+    let parent = dir.parent().unwrap();
+    let codec = parent
+        .join("ggml-org_WavTokenizer")
+        .join("WavTokenizer-Large-75-F16.gguf");
+    if !codec.is_file() {
+        eprintln!(
+            "SKIPPED: OuteTTS checkpoint found but the WavTokenizer codec {} is not present",
+            codec.display()
+        );
+        return;
+    }
+    let name = dir.file_name().unwrap().to_string_lossy().into_owned();
+    let s = jllm_base::Settings::load(&[
+        "x",
+        &format!("--model.dir={}", parent.display()),
+        "--backend=cpu",
+        "--audio.backend=cpu",
+        "--audio.tts.quant=q8",
+    ])
+    .unwrap();
+    let hub = HuggingFaceHub::with(Some("http://127.0.0.1:9"), None, 1000).unwrap();
+    let tts = jllm_media::audio::OuteTts::load(&s, &hub, &dir).expect("OuteTTS load");
+    assert_eq!(tts.voices().len(), 10);
+    assert!(tts.describe().contains("OuteTTS (") && tts.describe().contains("10 voices"));
+    assert!(tts.prompt_ids("Hello", Some("en_male_1")).unwrap().len() > 10);
+    let out = std::env::temp_dir().join(format!("jllm-cli-speak-{}.wav", std::process::id()));
+    audio_cli::speak(&s, &hub, &name, Some("Hello"), Some("en_male_1"), 1.0, Some(out.to_str().unwrap()))
+        .expect("speak end to end");
+    let bytes = std::fs::read(&out).unwrap();
+    let _ = std::fs::remove_file(&out);
+    assert!(bytes.len() > 44, "speech.wav has audio");
+}
+
+#[test]
+fn audio_cli_speak_validates_the_prompt_and_model_kind() {
+    let dir = tiny_dir();
+    if !dir.join("model.safetensors").is_file() {
+        eprintln!("SKIPPED: tiny-whisper checkpoint not present");
+        return;
+    }
+    let parent = dir.parent().unwrap().to_string_lossy().into_owned();
+    let s = jllm_base::Settings::load(&["x", &format!("--model.dir={parent}"), "--audio.backend=cpu"]).unwrap();
+    let hub = HuggingFaceHub::with(Some("http://127.0.0.1:9"), None, 1000).unwrap();
+    let err = audio_cli::speak(&s, &hub, "tiny-whisper", None, None, 1.0, None).unwrap_err();
+    assert_eq!(err.to_string(), "speak needs --prompt \"text\"");
+    let err = audio_cli::speak(&s, &hub, "tiny-whisper", Some("hello"), None, 1.0, None).unwrap_err();
+    assert_eq!(err.to_string(), "tiny-whisper is not a text-to-speech model");
+}

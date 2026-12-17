@@ -10,11 +10,11 @@ mod common;
 use jllm_base::{json, Error, Value};
 use jllm_media::audio::encoder;
 use jllm_media::audio::whisper_transcriber::{Options as TranscribeOptions, TranscribeHooks};
-use jllm_media::audio::{wav, AudioDecoder, Segment, Transcript};
+use jllm_media::audio::{wav, AudioDecoder, Segment, SpeechHooks, Transcript};
 use jllm_server::api::{ApiServer, Options as ApiOptions};
 use jllm_server::audio_routes::{
     AudioEntry, AudioKind, AudioModels, AudioRoutes, AudioSettings, SpeechModel, SpeechOptions, SpeechToText,
-    UnavailableSpeechModel,
+    WhisperModel as ServerWhisperModel,
 };
 use jllm_server::image_http::{
     ImageDefaults, ImageGeneration, ImageHttp, ImageOutput, ImagePipeline, ImageProgress, ImageRequest, ImageTimings,
@@ -614,7 +614,13 @@ impl SpeechModel for Tone {
     fn describe(&self) -> String {
         "tone".into()
     }
-    fn synthesize(&self, text: &str, voice: Option<&str>, _o: &SpeechOptions) -> jllm_base::Result<Vec<f32>> {
+    fn synthesize(
+        &self,
+        text: &str,
+        voice: Option<&str>,
+        _o: &SpeechOptions,
+        _hooks: &mut dyn SpeechHooks,
+    ) -> jllm_base::Result<Vec<f32>> {
         let len = text.encode_utf16().count() * 1200;
         let hz = if voice.is_none() { 300.0 } else { 500.0 };
         Ok((0..len)
@@ -664,10 +670,11 @@ fn audio_routes_speech_and_models() {
     assert_eq!(r.status, 200);
     assert_eq!(r.body.len(), 12000, "speech: raw 16-bit pcm");
     assert_eq!(r.header("content-type"), "audio/L16; rate=24000; channels=1");
-    // speed != 1 is TimeStretch (WP A4): explicit boundary error naming A4
+    // speed != 1 runs the real A4 WSOLA time stretch (Java AudioTest.api: halves the length)
     let r = http(port, "POST", "/v1/audio/speech", Some("application/json"), b"{\"input\":\"hello\",\"speed\":2}");
-    assert_eq!(r.status, 500);
-    assert!(r.text().contains("WP A4") && r.text().contains("TimeStretch"), "{}", r.text());
+    assert_eq!(r.status, 200, "{}", r.text());
+    let n = wav::read(&r.body).unwrap().length();
+    assert!((n as isize - 3000).abs() < 5, "speed 2 halves the length: {n}");
     // validation 400s
     for bad in [
         "{}",
@@ -697,21 +704,9 @@ fn audio_routes_speech_and_models() {
     assert_eq!(r.status, 404);
     assert!(r.text().contains("\"code\":\"model_not_found\""), "{}", r.text());
     assert!(r.text().contains("no speech-to-text model is loaded"));
-    // unported TTS model names WP A4
-    let m2 = Arc::new(AudioModels::new());
-    m2.add_tts(
-        "unavailable",
-        "test",
-        "none",
-        Arc::new(UnavailableSpeechModel { voices: vec!["x".into()], description: "OuteTTS (unported)".into() }),
-    )
-    .unwrap();
-    let r1 = Arc::new(AudioRoutes::new(m2.clone(), AudioDecoder::new("off", 600.0), AudioSettings { tts_max_chars: 40, ..AudioSettings::default() }));
-    let srv2 = Server::new(|s| s.set_audio(r1));
-    let r = http(srv2.inner.port(), "POST", "/v1/audio/speech", Some("application/json"), b"{\"input\":\"hello\"}");
-    assert_eq!(r.status, 500);
-    assert!(r.text().contains("WP A4"), "{}", r.text());
     // two TTS models loaded: an unknown or absent name is a Java 404 naming the loaded models
+    let m2 = Arc::new(AudioModels::new());
+    m2.add_tts("a", "test", "tone", Arc::new(Tone)).unwrap();
     m2.add_tts("tone", "test", "tone", Arc::new(Tone)).unwrap();
     let r2 = Arc::new(AudioRoutes::new(m2, AudioDecoder::new("off", 600.0), AudioSettings { tts_max_chars: 40, ..AudioSettings::default() }));
     let srv3 = Server::new(|s| s.set_audio(r2));
@@ -720,7 +715,7 @@ fn audio_routes_speech_and_models() {
     assert!(r.text().contains("not a loaded text-to-speech model"));
     let r = http(srv3.inner.port(), "POST", "/v1/audio/speech", Some("application/json"), b"{\"input\":\"hi\"}");
     assert_eq!(r.status, 404);
-    assert!(r.text().contains("model 'null' is not a loaded text-to-speech model; loaded: unavailable, tone"));
+    assert!(r.text().contains("model 'null' is not a loaded text-to-speech model; loaded: a, tone"));
 }
 
 #[test]
@@ -899,19 +894,120 @@ fn audio_whisper_wiring_with_tiny_checkpoint() {
 }
 
 #[test]
+fn whisper_backend_selection_metal_auto_cpu() {
+    let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../../src/test/resources/audio/tiny-whisper");
+    if !dir.join("model.safetensors").is_file() {
+        eprintln!("SKIPPED: tiny-whisper checkpoint not present");
+        return;
+    }
+    let cpu = ServerWhisperModel::load_with(&dir, "cpu", 2, 100, "auto").expect("CPU tiny-whisper");
+    assert!(cpu.backend().starts_with("cpu"), "cpu backend: {}", cpu.backend());
+    let available = jllm_media::audio::metal_loader::metal_available();
+    let auto = ServerWhisperModel::load_with(&dir, "auto", 2, 100, "auto").expect("auto always loads");
+    if available {
+        assert!(auto.backend().starts_with("metal"), "auto picks Metal: {}", auto.backend());
+    } else {
+        assert!(auto.backend().starts_with("cpu"), "auto falls back to the CPU: {}", auto.backend());
+    }
+    match ServerWhisperModel::load_with(&dir, "metal", 2, 100, "auto") {
+        Ok(m) => {
+            assert!(available, "explicit metal without a Metal device must fail");
+            assert!(m.backend().starts_with("metal"), "metal backend: {}", m.backend());
+        }
+        Err(e) => {
+            assert!(!available, "explicit metal should succeed when Metal is available: {e}");
+            assert_eq!(e.to_string(), "the Metal backend is not available");
+        }
+    }
+    let models = AudioModels::new();
+    models.load_whisper_with("tiny-auto", "src", &dir, "auto", 2, 100, "auto").unwrap();
+    let e = &models.list()[0];
+    assert_eq!(e.kind, AudioKind::SpeechToText);
+    if available {
+        assert!(e.backend.starts_with("metal"));
+    } else {
+        assert!(e.backend.starts_with("cpu"));
+    }
+}
+
+fn server_outetts_fixture() -> Option<PathBuf> {
+    if let Ok(p) = std::env::var("JLLM_OUTETTS_DIR") {
+        let p = PathBuf::from(p);
+        if p.join("config.json").is_file() {
+            return Some(p);
+        }
+    }
+    let crate_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    for rel in [
+        "models/OuteAI_OuteTTS-0.3-500M",
+        "../models/OuteAI_OuteTTS-0.3-500M",
+        "../../models/OuteAI_OuteTTS-0.3-500M",
+        "../../../models/OuteAI_OuteTTS-0.3-500M",
+    ] {
+        let p = crate_dir.join(rel);
+        if p.join("config.json").is_file() && p.join("tokenizer.json").is_file() {
+            return Some(p);
+        }
+    }
+    None
+}
+
+#[test]
+fn audio_speech_uses_real_outetts_when_the_model_is_present() {
+    let Some(dir) = server_outetts_fixture() else {
+        eprintln!(
+            "SKIPPED: OuteTTS model and WavTokenizer GGUF not present (set JLLM_OUTETTS_DIR or place models/OuteAI_OuteTTS-0.3-500M; the codec is a 130 MB download)"
+        );
+        return;
+    };
+    let parent = dir.parent().unwrap();
+    let codec = parent
+        .join("ggml-org_WavTokenizer")
+        .join("WavTokenizer-Large-75-F16.gguf");
+    if !codec.is_file() {
+        eprintln!(
+            "SKIPPED: OuteTTS checkpoint found but the WavTokenizer codec {} is not present",
+            codec.display()
+        );
+        return;
+    }
+    let s = jllm_base::Settings::load(&[
+        "x",
+        &format!("--model.dir={}", parent.display()),
+        "--backend=cpu",
+        "--audio.backend=cpu",
+        "--audio.tts.quant=q8",
+    ])
+    .unwrap();
+    let hub = jllm_model::hub::HuggingFaceHub::with(Some("http://127.0.0.1:9"), None, 1000).unwrap();
+    let tts = jllm_media::audio::OuteTts::load(&s, &hub, &dir).expect("OuteTTS load");
+    let models = Arc::new(AudioModels::new());
+    models.add_tts("outetts", "local", &tts.describe(), Arc::new(tts)).unwrap();
+    let routes = Arc::new(AudioRoutes::new(
+        models,
+        AudioDecoder::new("off", 600.0),
+        AudioSettings { tts_max_chars: 64, ..AudioSettings::default() },
+    ));
+    let srv = Server::new(|s| s.set_audio(routes));
+    let r = http(
+        srv.inner.port(),
+        "POST",
+        "/v1/audio/speech",
+        Some("application/json"),
+        b"{\"input\":\"Hello\",\"voice\":\"en_male_1\"}",
+    );
+    assert_eq!(r.status, 200, "{}", r.text());
+    assert_eq!(r.header("content-type"), "audio/wav");
+    assert!(wav::read(&r.body).unwrap().length() > 0, "OuteTTS produced speech");
+}
+
+#[test]
 fn replay_media_validation_fixture() {
     let Some(text) = require_str(&fixtures().join("replay.json")) else { return };
     let j = json::parse(&text).unwrap();
     let Some(png) = tiny_png() else { return };
     let models = Arc::new(AudioModels::new());
-    models
-        .add_tts(
-            "unavailable",
-            "test",
-            "none",
-            Arc::new(UnavailableSpeechModel { voices: vec!["x".into()], description: "OuteTTS (unported)".into() }),
-        )
-        .unwrap();
+    models.add_tts("tone", "test", "tone", Arc::new(Tone)).unwrap();
     let routes = Arc::new(AudioRoutes::new(
         models,
         AudioDecoder::new("off", 600.0),

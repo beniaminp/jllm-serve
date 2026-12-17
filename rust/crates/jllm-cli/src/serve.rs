@@ -279,6 +279,7 @@ impl ServerSpeechModel for TtsAdapter {
         text: &str,
         voice: Option<&str>,
         o: &ServerSpeechOptions,
+        hooks: &mut dyn jllm_media::audio::SpeechHooks,
     ) -> Result<Vec<f32>> {
         let o = jllm_media::audio::SpeechOptions {
             speed: o.speed,
@@ -286,7 +287,6 @@ impl ServerSpeechModel for TtsAdapter {
             seed: o.seed,
             max_frames: o.max_frames,
         };
-        let mut hooks = jllm_media::audio::NoSpeechHooks;
-        self.inner.synthesize(text, voice, &o, &mut hooks)
+        self.inner.synthesize(text, voice, &o, hooks)
     }
 }
