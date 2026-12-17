@@ -24,6 +24,7 @@ use jllm_base::{Error, Result};
 use jllm_formats::halves::{f16_to_f32, f32_to_f16};
 use jllm_kv::{KvDtype, q4};
 
+#[derive(Clone)]
 pub(crate) struct Q4 {
     g: Geom,
     groups: usize,
@@ -279,6 +280,10 @@ impl Flat for Q4 {
 
     fn as_any(&self) -> &dyn Any {
         self
+    }
+
+    fn clone_box(&self) -> Box<dyn Flat> {
+        Box::new(self.clone())
     }
 
     /// The row in the `jllm_kv::q4` layout: the nibbles of every head, then the half scales.

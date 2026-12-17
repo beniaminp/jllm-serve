@@ -158,7 +158,9 @@ fn has_kernel_reports_the_levels_tables() {
         assert!(int8::has_kernel(Level::Scalar, t));
         for l in Level::all_supported() {
             if l != Level::Scalar {
-                assert!(int8::has_kernel(l, t), "{t} {l}");
+                // Q2_K has no AArch64 NEON / dotprod kernel: `kernel` falls back to scalar there (docs 05, PORTING C2).
+                let aarch64_fallback = cfg!(target_arch = "aarch64") && t == QType::Q2_K && matches!(l, Level::Neon | Level::NeonDotprod);
+                assert_eq!(int8::has_kernel(l, t), !aarch64_fallback, "{t} {l}");
             }
         }
     }

@@ -45,6 +45,10 @@ pub(crate) trait Flat: Send + Sync {
 
     fn as_any(&self) -> &dyn Any;
 
+    /// A detached copy of this layout (the flat cache's `StateReader` reads it from another thread while the slot
+    /// continues to write later positions).
+    fn clone_box(&self) -> Box<dyn Flat>;
+
     /// Appends row `s` (K or V) in the saved-cache layout of the stored type: f32 / f16 values in natural element order,
     /// q8 the `kv_dim` int8 values then the `kv_heads` f32 scales, q4 the nibbles then the half scales.
     fn write_row(&self, layer: usize, values: bool, s: usize, out: &mut Vec<u8>);
@@ -150,6 +154,11 @@ impl KvCache {
     }
 
     /// Layout of [`KvCache::write`]: the element type and the shape, so a file is only read into an equal cache.
+    /// A detached copy of the whole cache (for save-while-serving; the arrays are cloned once).
+    pub fn clone_cache(&self) -> KvCache {
+        KvCache { g: self.g, inner: self.inner.clone_box() }
+    }
+
     pub fn format(&self) -> String {
         let w = self.inner.window_size();
         let ty = self.inner.stored_type();

@@ -10,6 +10,7 @@ use crate::pool::ThreadPool;
 use jllm_base::Result;
 use jllm_kv::KvDtype;
 
+#[derive(Clone)]
 pub(crate) struct F32 {
     g: Geom,
     /// Per layer `[kv_heads][chunks][hd][CHUNK]`.
@@ -115,6 +116,10 @@ impl Flat for F32 {
 
     fn as_any(&self) -> &dyn Any {
         self
+    }
+
+    fn clone_box(&self) -> Box<dyn Flat> {
+        Box::new(self.clone())
     }
 
     fn write_row(&self, layer: usize, values: bool, s: usize, out: &mut Vec<u8>) {

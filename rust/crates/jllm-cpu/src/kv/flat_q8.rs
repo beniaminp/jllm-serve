@@ -17,6 +17,7 @@ use jllm_base::Result;
 use jllm_formats::javamath;
 use jllm_kv::{KvDtype, q4};
 
+#[derive(Clone)]
 pub(crate) struct Q8 {
     g: Geom,
     key: Vec<Vec<i8>>,
@@ -228,6 +229,10 @@ impl Flat for Q8 {
 
     fn as_any(&self) -> &dyn Any {
         self
+    }
+
+    fn clone_box(&self) -> Box<dyn Flat> {
+        Box::new(self.clone())
     }
 
     /// `kv_dim` int8 values, then the `kv_heads` f32 scales.

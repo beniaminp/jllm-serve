@@ -15,12 +15,16 @@ mod flat_f32;
 mod flat_q4;
 mod flat_q8;
 pub mod kernels;
+pub mod paged;
+pub mod paged_kernels;
 pub mod q4sim;
 pub mod slab;
+pub mod sparse;
 pub mod storage;
 
 pub use attention::{AttnOpts, KvRows, attend, attention_decode, attention_tiled};
 pub use cache::KvCache;
+pub use paged::PagedKv;
 pub use storage::CpuKvStorage;
 
 /// Keys per chunk of the transposed K layout: one chunk holds `[head_dim][CHUNK]` values.

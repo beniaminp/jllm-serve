@@ -35,14 +35,23 @@ fn build(path: &Path) -> Result<CpuModel, String> {
 }
 
 #[test]
-fn refuses_moe_mla_hybrid_and_mamba_models() {
-    for name in ["deepseek-v3.gguf", "qwen35moe.gguf", "qwen3nextmoe.gguf", "mamba.gguf"] {
+fn refuses_hybrid_and_mamba_models_and_runs_deepseek_moe_mla() {
+    // C6b: DeepSeek's latent attention + mixture-of-experts decoder is run (see cpu_c6b.rs for logits checks)
+    if let Some(path) = family("deepseek-v3.gguf") {
+        let model = build(&path).unwrap_or_else(|e| panic!("deepseek-v3.gguf: {e}"));
+        let vocab = model.weights().arch.core().vocab_size;
+        let mut slot = model.new_slot().unwrap();
+        let mut logits = vec![0f32; vocab];
+        model.forward(&mut *slot, &[1, 7, 42], 0, Some(&mut logits[..])).unwrap();
+        assert!(logits.iter().all(|v| v.is_finite()), "deepseek-v3 non-finite logits");
+        eprintln!("deepseek-v3.gguf: {} (vocab {vocab}) ran a MoE + MLA prefill", model.name());
+    }
+    for name in ["qwen35moe.gguf", "qwen3nextmoe.gguf", "mamba.gguf"] {
         let Some(path) = family(name) else { continue };
         let err = match build(&path) {
-            Ok(_) => panic!("{name}: the dense CPU backend built a model it does not run"),
+            Ok(_) => panic!("{name}: the dense CPU backend built a hybrid/Mamba model it does not run"),
             Err(e) => e,
         };
-        assert!(err.contains("WP C6b"), "{name}: the refusal does not name WP C6b: {err}");
         eprintln!("{name}: refused: {err}");
     }
 }

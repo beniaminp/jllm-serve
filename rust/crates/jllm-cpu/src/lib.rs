@@ -26,6 +26,8 @@ pub mod int8;
 pub mod kv;
 pub mod level;
 pub mod matmul;
+pub mod mla;
+pub mod moe;
 pub mod pool;
 pub mod vector;
 
