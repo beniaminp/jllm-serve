@@ -50,7 +50,8 @@ equivalent of the Spring beans of `JllmWebApplication`:
 
 | Java class | Rust module | role |
 |---|---|---|
-| `WebProperties` | `console/web_properties.rs` | `jllm.web.*` properties, validation and `--jllm.web.*` argument parsing |
+| `WebProperties` | `console/web_properties.rs` | `jllm.web.*` properties, validation, relaxed Spring keys and `--jllm.web.*` argument parsing |
+| `JllmWebApplication` / `application.properties` | `console/launch.rs`, `crates/jllm-cli/src/bin/jllm-console.rs` | `jllm-console` binary: `--server.port`, `--server.address`, `--jllm.web.*`, `application.properties`, `JLLM_WEB_*` environment and graceful shutdown |
 | `ApiKeyFilter` | `console/api_key.rs` | optional `Authorization: Bearer` check on `/v1/**` and `/api/**` |
 | `LogBuffer`, `LineSplitter` | `console/log_buffer.rs` | last `jllm.web.log-lines` lines, pending `\r` progress line |
 | `SettingsService` | `console/settings_service.rs` | views (`Scope`, `View`), validation, `jllm.web.settings-file` |
@@ -317,6 +318,7 @@ and the fake backends of the engine tests; large Qwen3 fixtures are not needed.
 | `console/kv_store.rs` | 200-round longest-prefix index against a linear scan; fingerprint/hash constants | `KvStoreTest.sortedIndexFindsTheLongestPrefix` |
 | `tests/console.rs` | `GET /` + `/index.html`, asset list, gzip on/off, min size, JSON not gzipped, `If-Modified-Since` 304, all 25 assets, API-key filter (401/200/OPTIONS/capability/static public), `/api/kv-cache` + `/api/memory` empty, settings endpoints, load validation + jobs, unsupported stubs 501/409, local model listing/split GGUF/diffusers/deletion, real tiny GGUF load → `/api/models/loaded`, `/v1/models`, `/api/memory`, duplicate 409, unload, W3 stub | `WebApiTest` (all cases, with W4/W5 endpoints as explicit 501) |
 | `tests/console_kv.rs` | `KvStore` end to end on a fake state backend: save after request, skip small growth, replace grown file, restore only the shared prefix (`lastLoadN=1500`, `lastLoadStored=cachedA3.len()`), clear; fingerprint stable | `KvStoreTest.saveSkipReplaceAndPartialRestore` |
+| `crates/jllm-cli/tests/console.rs` + `console/launch.rs` tests | `jllm-console` over HTTP on the tiny llama GGUF: `JLLM_WEB_APIKEY`/`JLLM_WEB_AUTOLOAD`, `jllm.properties` + `jllm-web.properties` layering via `/api/settings`, 401/200 `/api/status`, public `/`, loaded model and clean SIGTERM exit 0; bad options exit 2; `docker/entrypoint-rust.sh` key generation/reuse/`none`, CA bundle, CLI passthrough with fake binaries; parser layering tests in `console/launch.rs` | `WebApiTest`, `application.properties`, `JllmWebApplication`, `docker/entrypoint.sh` |
 | `tests/console_paged.rs` | `LoadedModel` with a paged fake backend: shared prefix stored once + rows equal, idle slot releases blocks and conversation found again, full pool asks idle slots, `attach_spill` evicts/spills/reloads from disk, `/api/memory` report is `mode: "paged"` | `PagedSlotsTest` (4 tests) |
 
 The Rust tests skip with a `SKIPPED:` message when `fixtures/server/tokenizer.json` (or the tiny
@@ -348,9 +350,12 @@ cargo clippy -p jllm-server --all-targets
 * **Log capture** of engine/Hub `eprintln!` output (see 32.7); only console messages are in `LogBuffer`.
 * **Cancellation mid-download / mid-conversion** cannot interrupt the blocking Hub or converter call; it takes
   effect at the next checkpoint.
-* **CLI/launcher wiring**: `ConsoleServer` is the library entry point (started with `ConsoleServer::new`); a
-  `jllm serve` / console command in the CLI crate is left to the launcher/CLI work (there is no CLI main yet in
-  this worktree beyond the placeholder). `--jllm.web.*` argument parsing helper `web_properties::from_args` is
-  provided.
+* **CLI/launcher wiring.** `ConsoleServer` remains the library entry point used by tests; the runnable
+  `jllm-console` binary (in `crates/jllm-cli`) adds the Spring-Boot-compatible launcher without changing the
+  Java-exact `jllm` CLI. It reads `--server.port`, `--server.address`, every `--jllm.web.*` key,
+  `application.properties` and `JLLM_WEB_*` Spring-relaxed environment variables, installs the vision projector
+  loader, prints `Listening on http://<host>:<port>/ ...`, and catches Ctrl-C/SIGTERM to close the server and let
+  the model managers save/close cleanly. `./jllm-web-rust.sh` launches it on the host and
+  `docker/entrypoint-rust.sh` in the container (see [38 Release](38-release.md)).
 * **Gzip** is implemented for the static console files only; `Accept-Encoding` compression of other compressible
   responses (there are none in W1/W2 besides HTML/CSS/JS) is not a general HTTP-server feature.

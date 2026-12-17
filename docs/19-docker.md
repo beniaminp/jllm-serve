@@ -10,22 +10,23 @@ settings, saved conversations, tools and integrations, and the OpenAI-compatible
 | `docker/maven-proxy.sh` | lets the build's Maven use `HTTP(S)_PROXY` |
 | `scripts/docker-build.sh` | builds the Java image for this machine, or for `linux/amd64` + `linux/arm64` and pushes |
 | `docker-compose.yml` | the Java image as a compose service |
-| `Dockerfile.rust` | Rust image (work package R2): multi-stage Rust build of `jllm`, runtime on `debian:bookworm-slim` with curl and ffmpeg; CPU kernels compiled in, no JVM |
-| `docker/entrypoint-rust.sh` | starts the Rust `jllm serve` in the container: data in `/data`, host/port 8090, `JLLM_CONFIG`, argument passthrough |
+| `Dockerfile.rust` | Rust image (work packages W1–W7 / R2): multi-stage Rust build of `jllm-console` and `jllm`, runtime on `debian:bookworm-slim` with curl and ffmpeg; CPU kernels compiled in, no JVM |
+| `docker/entrypoint-rust.sh` | starts the Rust console in the container: data in `/data`, `JLLM_API_KEY` key generation, `JLLM_AUTOLOAD`, `JLLM_EXTRA_CA_CERT`, host/port 8090; keeps `jllm` CLI access |
 | `scripts/docker-build-rust.sh` | builds the Rust image for this machine, or for `linux/amd64` + `linux/arm64` and pushes |
-| `jllm-rust`, `scripts/rust-release.sh` | the Rust launcher and stripped release builds (see [rust/docs/38-release.md](../rust/docs/38-release.md)) |
+| `jllm-rust`, `jllm-web-rust.sh`, `scripts/rust-release.sh` | Rust CLI launcher, console launcher and stripped release builds (see [rust/docs/38-release.md](../rust/docs/38-release.md)) |
 
 > **CPU only.** A container cannot use Apple's Metal GPU, not even under Docker Desktop on a Mac (it runs a Linux
 > VM). The image always runs the CPU backend (Vector API: AVX2 / AVX-512 on x86, NEON on ARM). On a Mac, run
 > `./jllm-web/run.sh` natively to get the GPU ([README](../README.md#web-console-jllm-web)). There is no NVIDIA
 > backend.
 
-> **Java console or Rust binary.** The paths and commands of 19.1–19.3 and `Dockerfile`/`scripts/docker-build.sh`
+> **Java console or Rust console.** The paths and commands of 19.1–19.3 and `Dockerfile`/`scripts/docker-build.sh`
 > build and run the **Java console** image (`jllm-serve:latest`). Section [19.4](#194-rust-binary-image-work-package-r2)
 > describes the **Rust** image (`Dockerfile.rust`, `scripts/docker-build-rust.sh`, `jllm-serve:rust`): it runs the
-> ported `jllm serve` command (OpenAI-compatible API and the minimal chat page at `/`) because the Spring web console
-> (W1–W7) is not ported yet. It has no console management UI, no `JLLM_API_KEY` filter and no `JLLM_AUTOLOAD`
-> multi-model autoload; everything else below about `/data` and model directories matches.
+> ported Rust console (W1–W7, `jllm-console`) with the API-key filter, autoload, saved KV caches, tools/MCP and media
+> tabs on the CPU backend, is a drop-in for `jllm-web`, and also includes the `jllm` CLI for `jllm serve` and the
+> other nine subcommands. Everything below about `/data`, model directories and environment variables applies equally
+> to the Rust image; the few differences are listed in §19.4.
 
 ---
 
@@ -177,54 +178,67 @@ BUILDX_CREATE_OPTS="--buildkitd-config buildkitd.toml" …   # registry CA for t
 
 ## 19.4 Rust binary image (work package R2)
 
-`Dockerfile.rust` packages the ported Rust command from `crates/jllm-cli` (binary `jllm`) as one native executable.
-It runs `jllm serve` — the OpenAI-compatible API (`/v1/...`, `/health`) and the minimal single-file chat page at `/`
-— on the CPU backend. The CPU kernels (int8 block kernels, activation quantizer, AVX2 / AVX-VNNI / AVX-512 dispatch
-on x86-64, NEON / dotprod on arm64) are compiled into the binary, so there is no native library stage and no JVM.
-**The Spring web console (W1–W7) is not ported yet:** the Rust image has no model-management UI, no saved-conversation
-store, no API-key filter (`JLLM_API_KEY` is ignored with a warning) and no `JLLM_AUTOLOAD`. It is a drop-in for the
-OpenAI-compatible text and speech endpoints of `jllm serve`, not for `jllm-web`.
+`Dockerfile.rust` packages the ported Rust binaries from `crates/jllm-cli`: `jllm-console` (the full web console
+backend of `jllm-web`, W1–W7) and `jllm` (the Java-exact ten-subcommand CLI of [rust/docs/31-cli.md](../rust/docs/31-cli.md)).
+It is a drop-in for the Java console image of §19.1–19.3: the same console tabs, model management (Hugging Face links,
+downloads, load/unload, autoload), settings/logs, saved KV caches, API-key filter, built-in tools and MCP client,
+integration configs, and image/video/audio controllers and pipelines (D4/D6, A3–A5). The CPU kernels are compiled into
+the binaries (x86-64: AVX2 / AVX-VNNI / AVX-512 VNNI; arm64: NEON / dotprod), so there is no JVM, no native library stage
+and no separate `jllm-web.jar`.
 
 ### Files and commands
 
 ```sh
 scripts/docker-build-rust.sh                              # jllm-serve:rust for this machine (docker build -f Dockerfile.rust .)
 docker run -d --name jllm -p 8090:8090 -v jllm-data:/data jllm-serve:rust
-docker logs jllm
-curl http://localhost:8090/health                          # {"status":"ok","model":"Qwen/Qwen3-0.6B",...}
-open http://localhost:8090/                                # the minimal chat page
+docker logs jllm                                          # first start prints the generated key, e.g. jllm:   lAWvUZu...
+open http://localhost:8090/
+curl -s -H "Authorization: Bearer $(cat /var/lib/docker/volumes/... )" http://localhost:8090/api/status
+# (no key: the static page at / is public; /api/* and /v1/* require the key)
 
-# arguments after the image name:
-docker run --rm jllm-serve:rust --help                     # jllm usage on stderr, exit 0
-docker run --rm jllm-serve:rust config --ctx 1024          # effective settings and their sources
-docker run --rm -v jllm-data:/data jllm-serve:rust serve --model Qwen/Qwen3-0.6B
-docker run --rm -p 9000:8090 -e JLLM_PORT=9000 jllm-serve:rust
-docker run --rm -e JLLM_XMX=8g -e JLLM_DIRECT_MEMORY=16g jllm-serve:rust
+# Java-image-style options after the image name go to the console:
+docker run --rm -p 9000:9000 jllm-serve:rust --server.port=9000 --server.address=0.0.0.0
+docker run --rm jllm-serve:rust --help                    # console usage on stderr, exit 0
+docker run --rm jllm-serve:rust --jllm.web.autoload=Qwen/Qwen3-0.6B
+docker run --rm jllm-serve:rust console --server.port=9000 # explicit console mode
+
+# The jllm CLI is still in the image (for `jllm serve` and the rest):
+docker run --rm jllm-serve:rust jllm --help               # 19-line Java usage on stderr, exit 0
+docker run --rm jllm-serve:rust jllm config --ctx 1024
+docker run --rm jllm-serve:rust serve --model Qwen/Qwen3-0.6B --port 8080
+docker run --rm jllm-serve:rust config --ctx 1024         # subcommands also pass straight to jllm
+docker run --rm jllm-serve:rust bogus                     # jllm unknown command, exit 2
+
+# Host console launcher (equivalent to ./jllm-web/run.sh):
+./jllm-web-rust.sh --server.port=9000 --jllm.web.api-key=secret
+./jllm-web-rust.sh --jllm.web.autoload=Qwen/Qwen3-0.6B
 
 # multi-platform (linux/amd64 + linux/arm64) and push:
 docker login
 scripts/docker-build-rust.sh -t <you>/jllm-serve:1.0-rust --push
 ```
 
-`./jllm-rust` (at the repository root) is the native-host launcher equivalent to `./jllm`: it runs
-`rust/target/release/jllm`, builds it with `cargo build --release --locked -p jllm-cli` when it is missing (unless
-`JLLM_NO_BUILD` is set), passes every argument — including `-h` / `--help` — through unchanged, and preserves the
-environment. On a Mac use it directly for the Metal GPU (`./jllm-rust chat --model Qwen/Qwen3-0.6B`); a Linux
-container cannot use Metal and always runs the CPU backend.
+`./jllm-rust` (at the repository root) remains the native CLI launcher; `./jllm-web-rust.sh` is the native console
+launcher and runs `rust/target/release/jllm-console`, building it with
+`cargo build --release --locked -p jllm-cli --bin jllm-console` when missing (unless `JLLM_NO_BUILD` is set). It passes
+arguments through unchanged and keeps the environment. On a Mac use `./jllm-web-rust.sh` directly for Metal
+(`image.backend=auto` / `video.backend=auto` / `audio.backend=auto`); a Linux container cannot use Metal and resolves
+`auto` to the CPU backend.
 
 ### Image layout
 
 | path / setting | value |
 |---|---|
-| binary | `/opt/jllm/jllm` (`chmod 0755`, stripped release build of `jllm-cli`) |
+| binaries | `/opt/jllm/jllm-console` (the console, default entrypoint target) and `/opt/jllm/jllm` (the CLI), both stripped release builds of `jllm-cli --bins` |
 | entrypoint | `/opt/jllm/entrypoint-rust.sh` (`ENTRYPOINT`) |
 | user / workdir | `jllm`, uid 10001, `WORKDIR /data` |
 | volume | `/data` (`VOLUME`, `chown jllm:jllm`); default `model.dir=models` resolves to `/data/models` |
+| generated state | `/data/.jllm-api-key` (random key when `JLLM_API_KEY` is unset), `/data/jllm-web.properties` (UI engine overrides), `/data/jllm-web-tools.json` (tools/MCP), `/data/kv-cache/` (saved conversations), `/data/models/` |
 | config | `JLLM_CONFIG` if set; otherwise `/data/jllm.properties` when it exists, over the bundled defaults embedded in the binary |
-| port | `EXPOSE 8090`; both `JLLM_PORT` (default 8090) and `JLLM_HOST` (default 0.0.0.0) are passed to `serve` |
-| healthcheck | `curl -fsS http://127.0.0.1:${JLLM_PORT:-8090}/health` every 30 s (start period 60 s, 3 retries) |
+| port | `EXPOSE 8090`; the entrypoint passes `--server.address=${JLLM_HOST:-0.0.0.0}` and `--server.port=${JLLM_PORT:-8090}` to the console |
+| healthcheck | `curl -fsS http://127.0.0.1:${JLLM_PORT:-8090}/` every 30 s (start period 60 s, 3 retries); `/` is the public console page even when an API key is required |
 | runtime packages | `debian:bookworm-slim`, `ca-certificates`, `curl`, `ffmpeg`, `zlib1g`, `passwd` (for `useradd`) |
-| build stage | `rust:1.97-bookworm` with `build-essential`, `cmake`, `pkg-config`, `zlib1g-dev`, `nasm`; `cargo build --release --locked -p jllm-cli`, `CARGO_PROFILE_RELEASE_STRIP=symbols`; the Java `src/main/java/org/robomiri/jllm/server/WebUi.java` is copied because `jllm-server/build.rs` extracts the chat page text block, but no Java build runs |
+| build stage | `rust:1.97-bookworm` with `build-essential`, `cmake`, `pkg-config`, `zlib1g-dev`, `nasm`; `cargo build --release --locked -p jllm-cli --bins` with `CARGO_PROFILE_RELEASE_STRIP=symbols`; the Java `src/main/java/org/robomiri/jllm/server/WebUi.java` is copied because `jllm-server/build.rs` extracts the chat page text block, but no Java build runs (the console's static tree is embedded from `rust/crates/jllm-server/static`) |
 
 The Rust build is architecture specific, so unlike the Java build stage it runs on the target platform (natively on an
 arm64 machine, under Docker Desktop/QEMU emulation for the foreign platform in a `linux/amd64,linux/arm64` build).
@@ -240,30 +254,35 @@ therefore larger than the Java image.
 
 | variable | default | Rust image behaviour |
 |---|---|---|
-| `JLLM_HOST` | `0.0.0.0` | bind address injected in front of `serve` arguments (a later `--host` / `--server.host` overrides it) |
-| `JLLM_PORT` | `8090` | bind port injected in front of `serve` arguments (a later `--port` / `--server.port` overrides it; the healthcheck follows `JLLM_PORT`) |
-| `JLLM_CONFIG` | `/data/jllm.properties` if present | properties file layered over the bundled defaults, as in the CLI (`--config <file>` on the command line still wins); because the entrypoint `cd`s to `/data`, a relative name resolves there |
+| `JLLM_HOST` | `0.0.0.0` | passed as the console's `--server.address` (a later `--server.address=...` overrides it by last-wins) |
+| `JLLM_PORT` | `8090` | passed as the console's `--server.port` (a later `--server.port=...` overrides it; the healthcheck follows `JLLM_PORT`) |
+| `JLLM_API_KEY` | unset → generated | the key the console and `/v1` require. Unset: a random key is generated on first start into `/data/.jllm-api-key`, printed to the log, reused afterwards; `none`: no key (with the Java warning); any other value: used as the key. Exported as `JLLM_WEB_APIKEY` (Spring relaxed binding, not visible in the process list) |
+| `JLLM_AUTOLOAD` | unset | models loaded at start, comma separated (`Qwen/Qwen3-0.6B,unsloth/Qwen3-4B-GGUF:Q4_K_M`); exported as `JLLM_WEB_AUTOLOAD`. Modelled on `jllm.web.autoload` |
+| `JLLM_EXTRA_CA_CERT` | unset | path (inside the container) of a PEM file with the CA of a TLS-intercepting proxy. The entrypoint checks it has a certificate, copies the system CA bundle (**`/etc/ssl/certs/ca-certificates.crt`** etc.) to `${TMPDIR:-/tmp}/jllm-ca-bundle.crt` and appends the extra PEM, then exports `SSL_CERT_FILE` and `CURL_CA_BUNDLE`; the Rust Hub (`ureq`/`rustls`) and `ImageFetcher` trust that bundle. On the host, set `SSL_CERT_FILE` directly. A file with no PEM certificate fails with `jllm: no certificate in <path>` |
+| `JLLM_WEB_*` | defaults | Spring relaxed binding for every `WebProperties` key: `JLLM_WEB_APIKEY` (`JLLM_WEB_API_KEY`), `JLLM_WEB_AUTOLOAD`, `JLLM_WEB_SETTINGS_FILE`/`JLLM_WEB_SETTINGSFILE`, `JLLM_WEB_LOG_LINES`, `JLLM_WEB_TOOLS_FILE`, `JLLM_WEB_REASONING_FORMAT`, `JLLM_WEB_KV_CACHE`, `JLLM_WEB_KV_CACHE_DIR`, `JLLM_WEB_KV_CACHE_MAX_GB`, `JLLM_WEB_KV_CACHE_MIN_TOKENS`, `JLLM_WEB_KV_CACHE_SAVE_AFTER_MS`, `JLLM_WEB_MODEL_DIRS`, `JLLM_WEB_KV_SPILL`, `JLLM_WEB_KV_SPILL_MAX_GB`, `JLLM_WEB_KV_IDLE_RELEASE_SECONDS`; `SERVER_PORT` / `SERVER_ADDRESS` also bind |
+| `JLLM_CONFIG` | `/data/jllm.properties` if present | engine settings file layered over bundled defaults, as in the CLI (`--config <file>` on the `jllm` CLI still wins); because the entrypoint `cd`s to `/data`, a relative name resolves there |
 | `JLLM_XMX` | unset (planner default 4 GiB) | read by the Rust context planner as the flat-cache budget for `backend.ctx=auto`; there is no JVM heap, so this does **not** cap process memory |
 | `JLLM_DIRECT_MEMORY` | unset (the machine/container physical memory) | read by the Rust context planner as the paged-cache budget (`16g`, `8192m`, or `default`); no `-XX:MaxDirectMemorySize` option exists |
 | `HF_TOKEN` / `HUGGING_FACE_HUB_TOKEN` | unset | Hugging Face token for gated or private downloads (same as Java) |
 | `HF_ENDPOINT` | `https://huggingface.co` | Hub mirror override, as in the CLI |
-| `JLLM_API_KEY` | unset | **not supported yet** by Rust `serve`: the entrypoint warns and ignores it. No key is generated and requests are not authenticated; publish the port to localhost or put an authenticating proxy in front |
-| `JLLM_AUTOLOAD` | unset | **not supported yet** by Rust `serve`: the entrypoint warns and ignores it; pass `--model <repo>` or set `model.repo` |
-| `JLLM_HEAP_PERCENT`, `JLLM_XMN`, `JAVA_OPTS`, `JLLM_CPU_NATIVE` | — | Java-image variables; no effect on the Rust binary (the Rust context planner uses `JLLM_XMX` / `JLLM_DIRECT_MEMORY` above, and Rust `JLLM_*` variables replace `-Djllm.*` properties; see [rust/docs/38-release.md](../rust/docs/38-release.md)) |
+| `JLLM_HEAP_PERCENT`, `JLLM_XMN`, `JAVA_OPTS`, `JLLM_CPU_NATIVE` | — | Java-image variables; no effect on the Rust binaries (the Rust binaries are native and use `JLLM_*` variables in place of `-Djllm.*`; see [rust/docs/38-release.md](../rust/docs/38-release.md)) |
+| `JLLM_DATA_DIR`, `JLLM_CONSOLE_BIN`, `JLLM_BIN` | `/data`, `/opt/jllm/jllm-console`, `/opt/jllm/jllm` | entrypoint path overrides used by local tests/non-standard images; normally unset in the image |
 
 Entrypoint argument rules (`docker/entrypoint-rust.sh`):
 
-- **no arguments** — `exec jllm serve --host "$JLLM_HOST" --port "$JLLM_PORT"`; `JLLM_CONFIG`, `JLLM_XMX`,
-  `JLLM_DIRECT_MEMORY` and the other environment variables are inherited unchanged.
-- **`-h` / `--help`** — passed to `jllm` unchanged, so the usage text goes to stderr and the exit code is 0 (no server
-  starts, no ignored-variable warnings).
-- **`serve [...]`** — the container host/port defaults are inserted before the remaining arguments; a later `--port`
-  or `--host` wins because the settings parser keeps the last occurrence.
-- **Java-image style flags without a command** (`--server.port=9000`, `--model ...`, ...) — treated as arguments of
-  `serve` with the container defaults in front.
-- **any other command** (`config`, `run`, `chat`, `download`, `transcribe`, `speak`, `bench`, `image`, `video`) — passed
-  through unchanged (and `image`/`video` hit the unported WP D4 / D6 boundaries in the Rust CLI). An unknown first word
-  is passed through too, so the binary prints its own `unknown command` message and exits 2.
+- **no arguments** — start `jllm-console --server.address=$JLLM_HOST --server.port=$JLLM_PORT`; key generation, autoload
+  mapping and CA bundle setup run first.
+- **`-h` / `--help`** — console usage on stderr, exit 0 (no key generation, no server).
+- **`console [...]`** — start the console with the container address/port defaults in front of the options (except
+  `console --help`, which prints console usage).
+- **flags without a command** (`--server.port=9000`, `--jllm.web.api-key=...`, ...) — the same console options, with the
+  container defaults in front (a later `--server.port`/`--server.address` wins).
+- **`jllm [...]`** — run the `jllm` CLI; `jllm --help` prints the 19-line Java usage. No key generation and no console
+  defaults are applied.
+- **`serve`, `download`, `chat`, `run`, `image`, `video`, `transcribe`, `speak`, `bench`, `config`** — run that `jllm`
+  CLI subcommand unchanged (the previous Rust-image behavior; e.g. `serve` runs `jllm`'s own OpenAI API server, not
+  the console).
+- **any other first word** — passed to `jllm` unchanged, so it prints `unknown command: ...` and exits 2.
 
 ### Memory in the Rust image
 
@@ -275,21 +294,40 @@ Qwen3-0.6B Q4_0 is 452 MB of weights and 0.94 GB of f32 KV at 4 096 tokens; the 
 `docker run --memory ...` is the real bound; `JLLM_XMX` and `JLLM_DIRECT_MEMORY` only tell the context planner what
 budget to plan with, matching the Java launcher's variable names so existing `docker run` commands keep working.
 
-### What was verified (R2, 2026-12-17)
+### What was verified (R2 / console entry point, 2026-12-17)
 
 - Native release build on an arm64 Mac (`aarch64-apple-darwin`, rustc 1.97.0): `cargo build --workspace`,
-  `cargo build --release -p jllm-cli` and `scripts/rust-release.sh --target aarch64-apple-darwin` passed; the stripped
-  artifact is 9,225,760 bytes (`rust/target/dist/jllm-aarch64-apple-darwin`, SHA-256
-  `33929efe8742ab34457ca0adb86fc0478e1c48c9d0e6a6d507c86149a7095fe7`). `jllm --help` and
-  `jllm-rust --help` exit 0 with the 19-line Java usage on stderr and empty stdout; `jllm config` matches
+  `cargo build --release --locked -p jllm-cli --bins` and `scripts/rust-release.sh --target aarch64-apple-darwin`
+  passed; the stripped artifacts are `rust/target/dist/jllm-aarch64-apple-darwin` and
+  `rust/target/dist/jllm-console-aarch64-apple-darwin` (with `.sha256` files). `jllm --help` and `jllm-rust --help`
+  exit 0 with the 19-line Java usage on stderr and empty stdout; `jllm config` matches
   `rust/fixtures/settings/defaults.txt` byte for byte; the tiny Qwen2 fixture runs and writes its Q4_0 cache.
+- Console entry point: `cargo test -p jllm-cli --test console` (3 tests) runs the real `jllm-console` on the tiny
+  llama GGUF fixture with `JLLM_WEB_APIKEY`/`JLLM_WEB_AUTOLOAD`, checks 401/200 `/api/status`, public `/`, the engine
+  `jllm.properties` + `jllm-web.properties` layering via `/api/settings`, loaded-model listing, and clean SIGTERM exit
+  0; it also tests `docker/entrypoint-rust.sh` key generation/reuse/`none`, CA bundle creation, CLI passthrough and bad
+  options with fake binaries. `sh -n docker/entrypoint-rust.sh jllm-web-rust.sh` passes.
 - `scripts/rust-release.sh --all` reported the two Linux Rust targets as not installed and built only the host target
-  (exit 1); Linux x86-64 / arm64 binaries were **not** built on this machine. The Rust Docker image was **not** built
-  here because the Docker daemon was not running (`docker info` failed to connect to the socket): `Dockerfile.rust`,
-  `docker/entrypoint-rust.sh`, `scripts/docker-build-rust.sh` and `scripts/rust-release.sh` pass `sh -n`, and the
-  entrypoint's argument injection / `JLLM_CONFIG` / `JLLM_XMX` / `JLLM_DIRECT_MEMORY` passthrough was exercised with
-  the real binary (`--help`, `config`) and a fake binary (all argument cases). Build and run the image on an amd64 and
-  an arm64 machine before publishing it.
-- The Rust CLI is still missing the JDK-free web console (W1–W7), API-key authentication, `JLLM_AUTOLOAD`, and the
-  D4/D6 image and video pipelines; the image is therefore a Rust `jllm serve` image, not yet a replacement for the
-  Java console image.
+  (exit 1); Linux x86-64 / arm64 binaries were **not** built on this machine (only `aarch64-apple-darwin` is installed
+  and no cross linkers are present). The Rust Docker image was **not** built here because the Docker daemon was not
+  running (`docker info` failed to connect to the socket): `Dockerfile.rust`, `docker/entrypoint-rust.sh`,
+  `scripts/docker-build-rust.sh` and `scripts/rust-release.sh` pass `sh -n`, and the entrypoint's argument injection /
+  `JLLM_API_KEY` / `JLLM_AUTOLOAD` / `JLLM_EXTRA_CA_CERT` / CLI passthrough behaviour was exercised with fake binaries
+  and the real console binary. Build and run the image on an amd64 and an arm64 machine before publishing it.
+
+### Differences from the Java image
+
+- No JVM and no `-Xmx` / direct-memory boxes; `JAVA_OPTS`, `JLLM_HEAP_PERCENT`, `JLLM_XMN` and `JLLM_CPU_NATIVE` are
+  ignored. The context planner still reads `JLLM_XMX` / `JLLM_DIRECT_MEMORY` for `backend.ctx=auto`.
+- The console backend is the hand-written Rust `HttpServer` (docs/11) instead of Spring MVC/Tomcat: routes, JSON/SSE
+  formats and headers match, but there is no Spring banner or actuator; static files are embedded and gzip uses the
+  same rules (`docs/32-console.md`, `rust/docs/32-console.md`).
+- The console `eprintln!` lines from engine/Hub crates that bypass `console::log_buffer` are not captured in
+  `/api/logs` (docs/32 §32.9); console load/unload/autoload/MCP messages and the startup `Listening on ...` line are.
+- `JLLM_EXTRA_CA_CERT` is handled by building a combined `SSL_CERT_FILE` PEM bundle instead of editing the JDK trust
+  store with `keytool`; `ureq`/`rustls` (Hub and image fetcher) and `curl` in the healthcheck use it. `HTTPS_PROXY` /
+  `HTTP_PROXY` / `NO_PROXY` are read by `ureq` directly (loopback is never proxied), so no `maven-proxy`-style bridge
+  is needed.
+- `ffmpeg` is installed in the Rust image (not in the Java image), so non-WAV audio and MP4 video work out of the box.
+- Large-model and GPU tests for the console/media paths still skip when fixtures are absent; the image is CPU-only and
+  cannot use Metal.

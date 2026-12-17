@@ -383,8 +383,9 @@ above.
   `server.slots >= 2` / `backend.kv-paged=true` / sparse / tiered / mixed, wraps slots in `BatchGroup` (E3) and prints
   the Java `Slots: ... paged KV cache ... batched/mixed` line. `ContextBudget::direct_free` still does not reflect
   slab usage; existing `ServerSlotsTest`-style real-model HTTP checks remain in the engine/server suites.
-* **Console server start-up.** Java `Main` has no console-server command; the console is a separate server (`ConsoleServer`
-  APIs) and was not started by `jllm`; its media controllers/tool registry remain W4–W6 scope.
+* **Console server start-up.** Java `Main` has no console-server command and `jllm` still has only the ten Java-exact
+  subcommands. The ported console is the separate `jllm-console` binary in the same crate; launch it with
+  `./jllm-web-rust.sh` or `docker/entrypoint-rust.sh` (see [38 Release](38-release.md)).
 * **Speak without large fixtures.** The `speak` integration check skips because the WavTokenizer GGUF and OuteTTS
   checkpoint are not committed (they live in the git-ignored cache / Hub). The Rust `OuteTts::load` path is wired to
   `ModelLoader::load` and `WavTokenizerDecoder`, and `AudioCli.speak` uses A4/A5 code already checked by

@@ -72,11 +72,6 @@ fn send_error(res: &mut Response, e: &ConsoleError) -> io::Result<()> {
     send_json(res, e.status(), &body)
 }
 
-fn send_unsupported(res: &mut Response, what: &str, wp: &str) -> io::Result<()> {
-    let msg = format!("Unsupported({what} — WP {wp})");
-    send_error(res, &ConsoleError::unsupported(msg))
-}
-
 fn openai_error(msg: &str, kind: &str, code: Option<&str>) -> Value {
     let mut e = vec![("message", Value::Str(msg.to_string())), ("type", Value::Str(kind.to_string()))];
     if let Some(c) = code {

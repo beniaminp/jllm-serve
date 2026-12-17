@@ -29,6 +29,20 @@ the audio editor run unchanged, and the existing browser-side JavaScript tests r
   * `node jllm-web/src/test/js/chat-stream-bench.js` needs Playwright with Chromium (`npm i playwright`) and is not
     installed on this machine; it is the browser performance/error bench documented in docs/29 §29.5, not a unit
     test.
+* **Runnable entry point.** `cargo test -p jllm-cli --test console` starts the real `jllm-console` binary on the
+  tiny GGUF fixture, checks API-key auth, autoload, `/api/status`, the static page and engine-settings layering,
+  verifies SIGTERM shutdown exits 0, and tests `docker/entrypoint-rust.sh` argument/environment mapping with fake
+  binaries.
+
+## Runnable console entry point
+
+The static front end is served by the standalone `jllm-console` binary (same crate as `jllm`, `crates/jllm-cli`) with
+the Rust `ConsoleServer` backend. Start it on the host with `./jllm-web-rust.sh` (defaults to
+`http://127.0.0.1:8090/`) or in the container image (`docker/entrypoint-rust.sh`, default `0.0.0.0:8090`); both pass
+`--server.port`, `--server.address`, `--jllm.web.*`, `application.properties` and `JLLM_WEB_*` through to the binary.
+The `jllm` CLI remains separate and unchanged (`./jllm-rust`), and the container keeps a CLI path via
+`docker run ... jllm-serve:rust jllm ...` or subcommands such as `serve`, `config` (see
+[38 Release](38-release.md) and [docs/19 §19.4](../../docs/19-docker.md#194-rust-binary-image-work-package-r2)).
 
 ## Commands
 
@@ -39,6 +53,7 @@ node jllm-web/src/test/js/audio-edit-test.js
 node jllm-web/src/test/js/markdown-stream-test.js
 diff -rq jllm-web/src/main/resources/static rust/crates/jllm-server/static
 (cd rust && cargo test -p jllm-server --test console_w7)
+(cd rust && cargo test -p jllm-cli --test console)
 ```
 
 ## Java mapping and Rust differences

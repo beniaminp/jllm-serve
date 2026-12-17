@@ -1,6 +1,7 @@
 #!/bin/sh
-# Builds release binaries of the Rust jllm CLI (crate jllm-cli, binary `jllm`) for this machine or a named target,
-# stripped by Cargo (CARGO_PROFILE_RELEASE_STRIP=symbols) and copied to the output directory with a SHA-256 file.
+# Builds release binaries of the Rust jllm CLI and web console (crate jllm-cli, binaries `jllm` and `jllm-console`)
+# for this machine or a named target, stripped by Cargo (CARGO_PROFILE_RELEASE_STRIP=symbols) and copied to the output
+# directory with a SHA-256 file for each.
 #
 #   scripts/rust-release.sh                         host target (here: aarch64-apple-darwin)
 #   scripts/rust-release.sh --target x86_64-unknown-linux-gnu
@@ -12,7 +13,8 @@
 # Only installed Rust targets are attempted; a foreign target also needs a linker/toolchain (for example
 # aarch64-linux-gnu-gcc, zig cc via cargo-zigbuild, or osxcross on Linux). The Docker image (Dockerfile.rust) builds
 # Linux x86-64 and arm64 with Rust inside the buildx target platform instead of a host cross toolchain.
-# Output: <out>/jllm-<target> and <out>/jllm-<target>.sha256 (default out: rust/target/dist).
+# Output: <out>/jllm-<target>, <out>/jllm-<target>.sha256, <out>/jllm-console-<target> and `<out>/jllm-console-<target>.sha256`
+# (default out: rust/target/dist).
 set -eu
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 HOST=""
@@ -73,31 +75,34 @@ for t in $TARGETS; do
   echo "rust-release: building jllm $VERSION for $t (strip=${STRIP:-none})..." >&2
   if [ "$t" = "$HOST" ]; then
     if [ -n "$STRIP" ]; then
-      (cd "$ROOT/rust" && CARGO_PROFILE_RELEASE_STRIP="$STRIP" cargo build --release --locked -p jllm-cli)
+      (cd "$ROOT/rust" && CARGO_PROFILE_RELEASE_STRIP="$STRIP" cargo build --release --locked -p jllm-cli --bins)
     else
-      (cd "$ROOT/rust" && env -u CARGO_PROFILE_RELEASE_STRIP cargo build --release --locked -p jllm-cli)
+      (cd "$ROOT/rust" && env -u CARGO_PROFILE_RELEASE_STRIP cargo build --release --locked -p jllm-cli --bins)
     fi
-    built="$TARGET_DIR/release/jllm"
+    built_dir="$TARGET_DIR/release"
   else
     if [ -n "$STRIP" ]; then
-      (cd "$ROOT/rust" && CARGO_PROFILE_RELEASE_STRIP="$STRIP" cargo build --release --locked -p jllm-cli --target "$t")
+      (cd "$ROOT/rust" && CARGO_PROFILE_RELEASE_STRIP="$STRIP" cargo build --release --locked -p jllm-cli --bins --target "$t")
     else
-      (cd "$ROOT/rust" && env -u CARGO_PROFILE_RELEASE_STRIP cargo build --release --locked -p jllm-cli --target "$t")
+      (cd "$ROOT/rust" && env -u CARGO_PROFILE_RELEASE_STRIP cargo build --release --locked -p jllm-cli --bins --target "$t")
     fi
-    built="$TARGET_DIR/$t/release/jllm"
+    built_dir="$TARGET_DIR/$t/release"
   fi
-  if [ ! -f "$built" ]; then
-    echo "rust-release: cargo succeeded but $built is missing" >&2
-    status=1
-    continue
-  fi
-  dest="$OUT/jllm-$t"
-  cp "$built" "$dest"
-  chmod 0755 "$dest"
-  hash="$(shasum -a 256 "$dest" 2>/dev/null | awk '{print $1}')"
-  [ -n "$hash" ] || hash="$(sha256sum "$dest" | awk '{print $1}')"
-  printf '%s  %s\n' "$hash" "jllm-$t" > "$dest.sha256"
-  size="$(wc -c < "$dest" | tr -d ' ')"
-  echo "rust-release: wrote $dest ($size bytes, sha256 $hash)"
+  for name in jllm jllm-console; do
+    built="$built_dir/$name"
+    if [ ! -f "$built" ]; then
+      echo "rust-release: cargo succeeded but $built is missing" >&2
+      status=1
+      continue
+    fi
+    dest="$OUT/$name-$t"
+    cp "$built" "$dest"
+    chmod 0755 "$dest"
+    hash="$(shasum -a 256 "$dest" 2>/dev/null | awk '{print $1}')"
+    [ -n "$hash" ] || hash="$(sha256sum "$dest" | awk '{print $1}')"
+    printf '%s  %s\n' "$hash" "$name-$t" > "$dest.sha256"
+    size="$(wc -c < "$dest" | tr -d ' ')"
+    echo "rust-release: wrote $dest ($size bytes, sha256 $hash)"
+  done
 done
 exit "$status"
