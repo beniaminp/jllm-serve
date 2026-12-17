@@ -17,4 +17,6 @@ jllm-tokenizer.workspace = true
 jllm-model.workspace = true
 jllm-cpu.workspace = true
 jllm-engine.workspace = true
+jllm-media.workspace = true
+jllm-metal.workspace = true
 jllm-server.workspace = true

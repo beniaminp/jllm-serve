@@ -780,10 +780,7 @@ impl AudioRoutes {
         }
         let pcm = wav::concat(&parts);
         if (o.speed - 1.0).abs() > 0.0 {
-            // TimeStretch is WP A4; it sits after synthesis at the pipeline boundary.
-            return Err(SynthError::Unsupported(
-                "speed adjustment (TimeStretch) belongs to WP A4".into(),
-            ));
+            return Ok(jllm_media::audio::time_stretch::stretch(&pcm, model.sample_rate(), o.speed));
         }
         Ok(pcm)
     }
