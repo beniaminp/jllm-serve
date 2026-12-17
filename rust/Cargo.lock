@@ -761,7 +761,13 @@ dependencies = [
 name = "jllm-server"
 version = "0.1.0"
 dependencies = [
+ "base64 0.22.1",
+ "indexmap",
  "jllm-base",
+ "jllm-engine",
+ "jllm-media",
+ "jllm-model",
+ "jllm-tokenizer",
 ]
 
 [[package]]
