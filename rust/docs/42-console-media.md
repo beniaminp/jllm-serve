@@ -314,7 +314,7 @@ curl -s localhost:8090/v1/audio/transcriptions \
 | `media_tools::audio_tools(audio)` | `transcribe_audio`, `speak` | accepts `[audio:ID]` or bare id in the clip store; formats optional timestamp prefixes; `speak` resolves a TTS model, validates voice/speed and stores a WAV clip returning `Spoke N characters (X.X s of audio). [audio:<id>]`; description adds `Voices: a, b (omit voice for the default).` when a TTS model is loaded |
 | `media_tools::describe_image_tool(models, settings, chat_images, config)` | `describe_image` | picks a vision model, loads an `img-…` upload or URL/data URL under the fetch rules, renders `MARK + question` through `MediaChat`, samples `(0.2, top_k 20, top_p 0.9, repetition 1.05, max_tokens ≤ 512)` and returns the stripped text or `(the vision model returned no text)` |
 
-W4/W5 own the tool registry and `/api/tools*` endpoints; W6 deliberately leaves `console/tools.rs`,
+W4/W5 own the tool registry and `/api/tools*` endpoints; W6 provides the factories registered by the default W4 registry; `console/tools.rs`,
 `console/chat.rs` and `console/tool_call_format.rs` untouched. The factory functions are the hand-off point for the
 registry to add these tools.
 
@@ -354,7 +354,7 @@ registry to add these tools.
 * **Audio streaming headers** use `text/event-stream;charset=UTF-8` (Tomcat's result of
   `setContentType("text/event-stream")` + `setCharacterEncoding("UTF-8")`) and 405/415 checks where Spring's
   `consumes` annotations used to answer before the controller method ran.
-* **Media tools are factories** rather than a constructed `ToolRegistry`, because W4/W5 own registration; the
+* **Media tools are factories** registered in the default W4 `BuiltinToolRegistry`; the
   `Speak` description is recomputed dynamically (cached and leaked only when it changes) so a TTS model loaded
   after startup appears in the voice note.
 * **Settings names** are untouched: `vision.max-image-bytes`, `vision.max-image-pixels`, `image.*`, `video.enabled`,

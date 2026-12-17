@@ -216,6 +216,7 @@ pub(crate) fn arg_num(args: &IndexMap<String, Value>, key: &str, def: i64) -> i6
     }
 }
 
+#[allow(dead_code)]
 pub(crate) fn arg_dbl(args: &IndexMap<String, Value>, key: &str, def: f64) -> f64 {
     match args.get(key) {
         Some(Value::Long(n)) => *n as f64,
@@ -225,6 +226,7 @@ pub(crate) fn arg_dbl(args: &IndexMap<String, Value>, key: &str, def: f64) -> f6
     }
 }
 
+#[allow(dead_code)]
 pub(crate) fn arg_bool(args: &IndexMap<String, Value>, key: &str, def: bool) -> bool {
     match args.get(key) {
         Some(Value::Bool(b)) => *b,
@@ -233,6 +235,7 @@ pub(crate) fn arg_bool(args: &IndexMap<String, Value>, key: &str, def: bool) -> 
 }
 
 /// `Json.str(o, key, null)`: only a JSON string counts, else `None`.
+#[allow(dead_code)]
 pub(crate) fn arg_str_null(args: &IndexMap<String, Value>, key: &str) -> Option<String> {
     match args.get(key) {
         Some(Value::Str(s)) => Some(s.clone()),
