@@ -266,6 +266,78 @@ impl Response {
     pub fn cancel_flag(&self) -> CancelFlag {
         self.cancel.clone()
     }
+
+    /// A thread-safe writer for a started stream (the console's SSE keep-alive writes from its own thread while
+    /// the engine generates). `None` before `start_stream`.
+    pub fn stream_handle(&self) -> Option<StreamHandle> {
+        if !self.streaming {
+            return None;
+        }
+        let queue = self.queue.clone()?;
+        let socket = self.socket.try_clone().ok()?;
+        Some(StreamHandle {
+            queue,
+            socket,
+            write_timeout_ms: self.write_timeout_ms,
+            chunked: self.chunked,
+            head: self.head,
+            cancel: self.cancel.clone(),
+            aborted: self.aborted.clone(),
+        })
+    }
+}
+
+/// A cloneable writer for a streamed [`Response`] (Java's synchronized `Sse.raw` usable from the keep-alive timer).
+pub struct StreamHandle {
+    queue: Arc<ChunkQueue>,
+    socket: TcpStream,
+    write_timeout_ms: u32,
+    chunked: bool,
+    head: bool,
+    cancel: CancelFlag,
+    aborted: Arc<AtomicBool>,
+}
+
+impl StreamHandle {
+    /// Queues one UTF-8 chunk, framed as an HTTP chunk on HTTP/1.1 (same contract as [`Response::write`]).
+    pub fn write(&self, chunk: &str) -> io::Result<()> {
+        let b = chunk.as_bytes();
+        if b.is_empty() || self.head {
+            return Ok(());
+        }
+        let framed = if self.chunked {
+            let mut f = format!("{:x}\r\n", b.len()).into_bytes();
+            f.extend_from_slice(b);
+            f.extend_from_slice(b"\r\n");
+            f
+        } else {
+            b.to_vec()
+        };
+        if let Some(f) = self.queue.failure() {
+            self.cancel.set();
+            return Err(io::Error::other(format!("client connection failed: {f}")));
+        }
+        if self.aborted.load(Ordering::Acquire) {
+            return Err(io::Error::other("stream aborted"));
+        }
+        let timeout = (self.write_timeout_ms > 0).then(|| Duration::from_millis(self.write_timeout_ms as u64));
+        match self.queue.offer(Item::Bytes(framed), timeout) {
+            Offer::Queued => Ok(()),
+            Offer::Failed(f) => {
+                self.cancel.set();
+                Err(io::Error::other(format!("client connection failed: {f}")))
+            }
+            Offer::TimedOut => {
+                self.aborted.store(true, Ordering::Release);
+                self.cancel.set();
+                let _ = self.socket.shutdown(Shutdown::Both);
+                Err(io::Error::other(format!(
+                    "client stopped reading the stream for {} ms",
+                    self.write_timeout_ms
+                )))
+            }
+        }
+    }
 }
 
 /// The writer thread: copies queued chunks to the socket, flushing whenever the queue runs empty.

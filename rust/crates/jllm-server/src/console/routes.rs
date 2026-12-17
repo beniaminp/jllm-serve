@@ -19,15 +19,6 @@ use jllm_base::javafmt;
 use jllm_base::{Error as BaseError, Value, json};
 use std::io;
 
-fn is_json(content_type: Option<&str>) -> bool {
-    let Some(ct) = content_type else { return false };
-    let media = match ct.find(';') {
-        Some(i) => &ct[..i],
-        None => ct,
-    };
-    javafmt::trim(media).eq_ignore_ascii_case("application/json")
-}
-
 fn percent_decode(s: &str, plus_space: bool) -> String {
     let bytes = s.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());
@@ -307,6 +298,17 @@ pub fn handle(state: &ConsoleState, req: &Request, res: &mut Response) -> Result
         return handle_options(req, res);
     }
     let path = req.path.as_str();
+    // W3: the chat loop and the console's OpenAI completion endpoints stream to the response themselves.
+    if path == "/api/chat" {
+        if req.method != "POST" {
+            send_openai_error(res, 405, "use POST", "invalid_request_error", None)?;
+            return Ok(());
+        }
+        return super::chat::handle(state, req, res);
+    }
+    if matches!(path, "/v1/chat/completions" | "/v1/completions") {
+        return super::openai_controller::handle(state, req, res, path == "/v1/chat/completions");
+    }
     if path.starts_with("/api/") {
         match handle_api(state, req, res, path) {
             Ok(()) => {}
@@ -367,33 +369,6 @@ fn handle_v1(state: &ConsoleState, req: &Request, res: &mut Response, path: &str
                 "invalid_request_error",
                 Some("model_not_found"),
             )?;
-        }
-        return Ok(());
-    }
-    if matches!(path, "/v1/chat/completions" | "/v1/completions") {
-        if req.method != "POST" {
-            send_openai_error(res, 405, "use POST", "invalid_request_error", None)?;
-            return Ok(());
-        }
-        if !is_json(req.header("content-type")) {
-            send_openai_error(res, 415, "Content-Type must be application/json", "invalid_request_error", None)?;
-            return Ok(());
-        }
-        let body = parse_body_object(req)?;
-        let model = str_field(&body, "model");
-        match state.models.resolve(model.as_deref()) {
-            Ok(_) => {
-                send_openai_error(
-                    res,
-                    501,
-                    "Unsupported(OpenAI controller / chat loop — WP W3)",
-                    "invalid_request_error",
-                    None,
-                )?;
-            }
-            Err(e) => {
-                send_openai_error(res, 404, e.message(), "invalid_request_error", Some("model_not_found"))?;
-            }
         }
         return Ok(());
     }
@@ -543,19 +518,6 @@ fn handle_api(state: &ConsoleState, req: &Request, res: &mut Response, path: &st
                 ("last", Value::Long(b.last_seq())),
             ]);
             send_json(res, 200, &body)?;
-        }
-        ("POST", "/api/chat") => {
-            if !is_json(req.header("content-type")) {
-                send_openai_error(res, 415, "Content-Type must be application/json", "invalid_request_error", None)?;
-                return Ok(());
-            }
-            let body = parse_body_object(req)?;
-            let model = str_field(&body, "model");
-            if let Err(e) = state.models.resolve(model.as_deref()) {
-                send_openai_error(res, 404, e.message(), "invalid_request_error", Some("model_not_found"))?;
-                return Ok(());
-            }
-            send_openai_error(res, 501, "Unsupported(console chat loop — WP W3)", "invalid_request_error", None)?;
         }
         _ => {
             if req.method == "POST" && path.starts_with("/api/jobs/") && path.ends_with("/cancel") {
