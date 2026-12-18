@@ -363,6 +363,10 @@ fn slot_ref(s: &dyn SlotState) -> Result<&MockSlot> {
 }
 
 /// The pipe of the mock: each step's argmax goes to a queue.
+struct MockPipeState {
+    results: VecDeque<u32>,
+}
+
 struct MockPipe<'a> {
     model: &'a MockModel,
     slot: &'a mut MockSlot,
@@ -598,6 +602,42 @@ impl Model for MockModel {
         }
         let slot = slot_of(slot).ok()?;
         Some(Box::new(MockPipe { model: self, slot, results: VecDeque::new() }))
+    }
+
+    fn greedy_pipe_state(&self, _vocab: usize) -> Option<Box<dyn Any>> {
+        if !self.pipe {
+            return None;
+        }
+        Some(Box::new(MockPipeState { results: VecDeque::new() }))
+    }
+
+    fn greedy_pipe_submit(&self, slot: &mut dyn SlotState, state: &mut dyn Any, token: Option<u32>, pos: usize) -> Result<()> {
+        let st = state.downcast_mut::<MockPipeState>().ok_or_else(|| Error::invalid("not a mock pipe"))?;
+        let slot = slot_of(slot)?;
+        let t = match token {
+            Some(t) => t,
+            None => *st.results.back().ok_or_else(|| Error::invalid("no step to take the argmax of"))?,
+        };
+        let row = slot.feed(&[t], pos)?[0];
+        self.log("pipe", pos, 1, true);
+        let l = logits_from(&self.mode.lock().unwrap(), self.script_start.load(Ordering::SeqCst), row, pos);
+        st.results.push_back(argmax(&l) as u32);
+        Ok(())
+    }
+
+    fn greedy_pipe_next(&self, state: &mut dyn Any) -> Result<u32> {
+        let st = state.downcast_mut::<MockPipeState>().ok_or_else(|| Error::invalid("not a mock pipe"))?;
+        st.results.pop_front().ok_or_else(|| Error::invalid("no pipelined step"))
+    }
+
+    fn greedy_pipe_pending(&self, state: &dyn Any) -> usize {
+        state.downcast_ref::<MockPipeState>().map_or(0, |s| s.results.len())
+    }
+
+    fn greedy_pipe_drain(&self, state: &mut dyn Any) -> Result<()> {
+        let st = state.downcast_mut::<MockPipeState>().ok_or_else(|| Error::invalid("not a mock pipe"))?;
+        st.results.clear();
+        Ok(())
     }
 
     fn memory_report(&self, _slot: &dyn SlotState) -> Option<Value> {

@@ -150,7 +150,9 @@ any field the writers did not declare as a step variable (`pos`, KV row offset) 
 ### 23.3.4 Pipelined greedy decoding
 
 `greedy_pipe(slot, vocab)` returns `Some(MetalPipe)` when the emulator/device supports `waitPending` and the slot is a
-flat cache. The pipe keeps a 4-slot ring buffer on the device:
+flat cache. The same pipe state is exposed slot-less through `Model::greedy_pipe_state` and friends, so a lone
+`BatchGroup` member runs the GPU run-ahead pipe too (Java `Member.greedyPipe`); `Member` with two or more members
+withholds it so the device lock serializes the passes. The pipe keeps a 4-slot ring buffer on the device:
 `embed_token` reads the token from ring slot `i`, layers run at `pos`, the LM head writes `argmax` to ring slot `i+1`.
 `submit(Some(token), pos)` writes an explicit token (prefill's last token); `submit(None, pos)` continues from the
 previous step's argmax; `next()` waits until only the requested step remains pending (`wait_pending(keep)`) and reads its

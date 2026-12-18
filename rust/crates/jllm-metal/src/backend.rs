@@ -59,6 +59,7 @@ use jllm_model::model_weights::ModelWeights;
 use jllm_model::rope::{Pairing, Rope};
 use jllm_model::weights::{AttnWeights, MlpWeights};
 use std::collections::{BTreeSet, HashMap};
+use std::any::Any;
 use std::io::{Read, Write};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
@@ -3238,15 +3239,39 @@ impl Model for MetalBackend {
         Some(Value::Object(out))
     }
     fn greedy_pipe<'a>(&'a self, slot: &'a mut dyn SlotState, vocab: usize) -> Option<Box<dyn GreedyPipe + 'a>> {
-        let k = self.k.lock().unwrap_or_else(|e| e.into_inner());
-        let can = k.metal.can_wait_pending() && self.is_replayable();
-        drop(k);
-        if !can {
-            return None;
-        }
+        let state = MetalPipeState::new(self, vocab)?;
         let s = slot.as_any_mut().downcast_mut::<MetalSlot>()?;
-        let vocab = vocab.min(self.weights.lm_head.rows());
-        Some(Box::new(MetalPipe::new(self, s, vocab)))
+        Some(Box::new(MetalPipe { backend: self, slot: s, state }))
+    }
+
+    fn greedy_pipe_state(&self, vocab: usize) -> Option<Box<dyn Any>> {
+        Some(Box::new(MetalPipeState::new(self, vocab)?))
+    }
+
+    fn greedy_pipe_submit(
+        &self,
+        slot: &mut dyn SlotState,
+        state: &mut dyn Any,
+        token: Option<u32>,
+        pos: usize,
+    ) -> Result<()> {
+        let state = state.downcast_mut::<MetalPipeState>().ok_or_else(|| Error::invalid("not a Metal greedy pipe"))?;
+        let slot = slot.as_any_mut().downcast_mut::<MetalSlot>().ok_or_else(|| Error::invalid("not a Metal slot"))?;
+        state.submit(self, slot, token, pos)
+    }
+
+    fn greedy_pipe_next(&self, state: &mut dyn Any) -> Result<u32> {
+        let state = state.downcast_mut::<MetalPipeState>().ok_or_else(|| Error::invalid("not a Metal greedy pipe"))?;
+        state.next(self)
+    }
+
+    fn greedy_pipe_pending(&self, state: &dyn Any) -> usize {
+        state.downcast_ref::<MetalPipeState>().map_or(0, MetalPipeState::pending)
+    }
+
+    fn greedy_pipe_drain(&self, state: &mut dyn Any) -> Result<()> {
+        let state = state.downcast_mut::<MetalPipeState>().ok_or_else(|| Error::invalid("not a Metal greedy pipe"))?;
+        state.drain(self)
     }
 
     fn forward_batch(&self, rows: &mut [BatchRow<'_>]) -> Result<bool> {
@@ -3725,9 +3750,7 @@ fn run_mixed_attn(k: &mut MetalKernels, b: &ModelBuffers, segments: &mut [Segmen
 
 // ------------------------------------------------------------------ pipelined greedy decoding
 
-struct MetalPipe<'a> {
-    backend: &'a MetalBackend,
-    slot: &'a mut MetalSlot,
+struct MetalPipeState {
     ring: Buffer,
     submitted: u64,
     read: u64,
@@ -3735,20 +3758,25 @@ struct MetalPipe<'a> {
     vocab: usize,
 }
 
-impl<'a> MetalPipe<'a> {
-    fn new(backend: &'a MetalBackend, slot: &'a mut MetalSlot, vocab: usize) -> MetalPipe<'a> {
-        // ring allocation needs the device lock; create ring in first submit instead? allocate now with lock.
+impl MetalPipeState {
+    fn new(backend: &MetalBackend, vocab: usize) -> Option<MetalPipeState> {
+        let can = {
+            let k = backend.k.lock().unwrap_or_else(|e| e.into_inner());
+            k.metal.can_wait_pending() && backend.is_replayable()
+        };
+        if !can {
+            return None;
+        }
+        let vocab = vocab.min(backend.weights.lm_head.rows());
         let ring = {
             let mut k = backend.k.lock().unwrap_or_else(|e| e.into_inner());
-            k.scratch(4 * 4).expect("pipe ring")
+            k.scratch(4 * 4).ok()?
         };
-        MetalPipe { backend, slot, ring, submitted: 0, read: 0, open: false, vocab }
+        Some(MetalPipeState { ring, submitted: 0, read: 0, open: false, vocab })
     }
-}
 
-impl GreedyPipe for MetalPipe<'_> {
-    fn submit(&mut self, token: Option<u32>, pos: usize) -> Result<()> {
-        let b = &self.backend.b;
+    fn submit(&mut self, backend: &MetalBackend, slot: &mut MetalSlot, token: Option<u32>, pos: usize) -> Result<()> {
+        let b = &backend.b;
         if pos >= b.ctx {
             return Err(Error::invalid(format!("position {pos} is past the context")));
         }
@@ -3759,8 +3787,8 @@ impl GreedyPipe for MetalPipe<'_> {
             }
             self.ring.write_i32(slot_n as usize, &[tok as i32]);
         }
-        self.slot.begin_write(pos, 1)?;
-        let mut k = self.backend.k.lock().unwrap_or_else(|e| e.into_inner());
+        slot.begin_write(pos, 1)?;
+        let mut k = backend.k.lock().unwrap_or_else(|e| e.into_inner());
         if !self.open {
             k.begin().map_err(merr)?;
             self.open = true;
@@ -3770,18 +3798,18 @@ impl GreedyPipe for MetalPipe<'_> {
         let result = (|| -> Result<()> {
             let key = {
                 let kk = &*k;
-                self.backend.step_key(kk, self.slot.id, true, pos as i32)
+                backend.step_key(kk, slot.id, true, pos as i32)
             };
-            let replayable = self.backend.is_replayable() && self.backend.replay_flag_get();
+            let replayable = backend.is_replayable() && backend.replay_flag_get();
             let body = |kk: &mut MetalKernels| -> crate::device::Result<()> {
                 kk.embed_token(&b.embed, &b.embed_q, &self.ring, slot_n, &b.x, b.dim, b.embed_scale)?;
-                encode_layers(kk, b, self.slot, 1, pos, false, None)?;
+                encode_layers(kk, b, slot, 1, pos, false, None)?;
                 kk.rmsnorm(&b.x, 0, &b.final_norm, &b.xb, 1, b.dim)?;
                 kk.matmul(&b.lm_head, &b.lm_head_q, &b.xb, 0, &b.logits_buf, 0, 1, false, None, b.final_softcap, None)?;
                 kk.argmax(&b.logits_buf, self.vocab as i32, &self.ring, out)
             };
             if replayable {
-                let mut v = self.backend.replayable_vocab.lock().unwrap_or_else(|e| e.into_inner());
+                let mut v = backend.replayable_vocab.lock().unwrap_or_else(|e| e.into_inner());
                 if *v != Some(self.vocab) {
                     k.invalidate_programs();
                     *v = Some(self.vocab);
@@ -3808,11 +3836,11 @@ impl GreedyPipe for MetalPipe<'_> {
         Ok(())
     }
 
-    fn next(&mut self) -> Result<u32> {
+    fn next(&mut self, backend: &MetalBackend) -> Result<u32> {
         if self.read >= self.submitted {
             return Err(Error::invalid("no step in flight"));
         }
-        let mut k = self.backend.k.lock().unwrap_or_else(|e| e.into_inner());
+        let mut k = backend.k.lock().unwrap_or_else(|e| e.into_inner());
         k.metal.wait_pending((self.submitted - self.read - 1) as i32).map_err(merr)?;
         let t = self.ring.read_i32(((self.read + 1) % 4) as usize, 1)[0] as u32;
         self.read += 1;
@@ -3823,14 +3851,38 @@ impl GreedyPipe for MetalPipe<'_> {
         (self.submitted - self.read) as usize
     }
 
-    fn drain(&mut self) -> Result<()> {
+    fn drain(&mut self, backend: &MetalBackend) -> Result<()> {
         if self.open {
-            let mut k = self.backend.k.lock().unwrap_or_else(|e| e.into_inner());
+            let mut k = backend.k.lock().unwrap_or_else(|e| e.into_inner());
             k.commit_and_wait().map_err(merr)?;
             self.open = false;
         }
         self.read = self.submitted;
         Ok(())
+    }
+}
+
+struct MetalPipe<'a> {
+    backend: &'a MetalBackend,
+    slot: &'a mut MetalSlot,
+    state: MetalPipeState,
+}
+
+impl GreedyPipe for MetalPipe<'_> {
+    fn submit(&mut self, token: Option<u32>, pos: usize) -> Result<()> {
+        self.state.submit(self.backend, self.slot, token, pos)
+    }
+
+    fn next(&mut self) -> Result<u32> {
+        self.state.next(self.backend)
+    }
+
+    fn pending(&self) -> usize {
+        self.state.pending()
+    }
+
+    fn drain(&mut self) -> Result<()> {
+        self.state.drain(self.backend)
     }
 }
 

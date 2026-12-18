@@ -30,6 +30,7 @@ use jllm_model::backend::{
 use jllm_model::rope::RopePositions;
 use parking_lot::{Condvar, Mutex, MutexGuard, ReentrantMutex, ReentrantMutexGuard};
 use std::cell::RefCell;
+use std::any::Any;
 use std::io::{Read, Write};
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicUsize, Ordering};
 use std::sync::{Arc, OnceLock};
@@ -751,10 +752,18 @@ impl SlotBackend {
     pub fn greedy_pipe<'a>(&'a mut self, vocab: usize) -> Option<Box<dyn GreedyPipe + 'a>> {
         match self {
             SlotBackend::Plain(b) => b.greedy_pipe(vocab),
-            // Java hands out the inner pipe only while the slot is alone in its group. The inner backend is behind a
-            // mutex here and a `GreedyPipe` borrows the slot for its whole life; returning `None` makes the engine run the
-            // plain decode loop (same tokens, no GPU run-ahead). See the module docs.
-            SlotBackend::Member(_) => None,
+            // Java `BatchGroup.Member.greedyPipe`: the inner pipe while the slot is alone in its group (other members
+            // would need the device lock the pipe runs ahead without). The model-side pipe state is owned by
+            // `MemberGreedyPipe` and the slot is lent from the member mutex on each `submit`.
+            SlotBackend::Member(m) => {
+                let st = m.shared.group.state.lock();
+                if st.members.len() != 1 {
+                    return None;
+                }
+                let state = m.shared.model.greedy_pipe_state(vocab)?;
+                drop(st);
+                Some(Box::new(MemberGreedyPipe { shared: m.shared.clone(), state }))
+            }
         }
     }
 
@@ -771,6 +780,33 @@ impl SlotBackend {
 
 impl MemberShared {
     // (placed here so the SlotBackend methods above can use the private fields)
+}
+
+/// Java `BatchGroup.Member.greedyPipe`: delegates the model-side pipe calls to the member's inner backend while
+/// the slot is alone in its group. The inner backend is behind a mutex; `submit` borrows the slot only for that call.
+struct MemberGreedyPipe {
+    shared: Arc<MemberShared>,
+    state: Box<dyn Any>,
+}
+
+impl GreedyPipe for MemberGreedyPipe {
+    fn submit(&mut self, token: Option<u32>, pos: usize) -> Result<()> {
+        let model = self.shared.model.clone();
+        let mut g = self.shared.inner.lock();
+        model.greedy_pipe_submit(g.slot_mut(), &mut *self.state, token, pos)
+    }
+
+    fn next(&mut self) -> Result<u32> {
+        self.shared.model.greedy_pipe_next(&mut *self.state)
+    }
+
+    fn pending(&self) -> usize {
+        self.shared.model.greedy_pipe_pending(&*self.state)
+    }
+
+    fn drain(&mut self) -> Result<()> {
+        self.shared.model.greedy_pipe_drain(&mut *self.state)
+    }
 }
 
 /// `BatchGroup`: the group of one model's slots.

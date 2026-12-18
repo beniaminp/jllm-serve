@@ -346,6 +346,35 @@ pub trait Model: Send + Sync {
         None
     }
 
+    /// The pipe's model-side state, without borrowing a slot: a [`Member`](jllm_engine) layer can own this and lend
+    /// the slot to each call (`BatchGroup.Member.greedyPipe` delegates to the inner backend while the slot is alone).
+    fn greedy_pipe_state(&self, _vocab: usize) -> Option<Box<dyn Any>> {
+        None
+    }
+
+    /// One step of a slot-less pipe: queues the step that feeds `token` at `pos` (or `None`: the previous step's argmax).
+    fn greedy_pipe_submit(
+        &self,
+        _slot: &mut dyn SlotState,
+        _state: &mut dyn Any,
+        _token: Option<u32>,
+        _pos: usize,
+    ) -> Result<()> {
+        Err(unsupported(self.name(), "has no greedy pipe"))
+    }
+
+    fn greedy_pipe_next(&self, _state: &mut dyn Any) -> Result<u32> {
+        Err(unsupported(self.name(), "has no greedy pipe"))
+    }
+
+    fn greedy_pipe_pending(&self, _state: &dyn Any) -> usize {
+        0
+    }
+
+    fn greedy_pipe_drain(&self, _state: &mut dyn Any) -> Result<()> {
+        Ok(())
+    }
+
     /// Where this backend's memory is and what the planner decided (docs/26 §26.2.7), as a JSON-ready tree. The default
     /// describes the paged pool when the slot has one, else `None`.
     fn memory_report(&self, slot: &dyn SlotState) -> Option<Value> {
