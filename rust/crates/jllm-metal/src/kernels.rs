@@ -85,28 +85,7 @@ impl KvDtype {
     }
 }
 
-/// Sparse decode attention settings (`model/KvSparse.java`, docs/27).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct KvSparse {
-    pub enabled: bool,
-    pub blocks: i32,
-    pub sink_tokens: i32,
-    pub window_tokens: i32,
-    pub dense_layers: i32,
-}
-
-impl KvSparse {
-    pub fn sink_blocks(&self, block_tokens: i32) -> i32 {
-        (self.sink_tokens + block_tokens - 1) / block_tokens
-    }
-    pub fn window_blocks(&self, block_tokens: i32) -> i32 {
-        ((self.window_tokens + block_tokens - 1) / block_tokens).max(1)
-    }
-    /// Blocks one decode step attends when the context is longer than this: sinks + window + `blocks`.
-    pub fn budget(&self, block_tokens: i32) -> i32 {
-        self.sink_blocks(block_tokens) + self.window_blocks(block_tokens) + self.blocks
-    }
-}
+pub use jllm_kv::KvSparse;
 
 /// The widths of a DeepSeek MLA layer the latent-cache kernels need (`Attention.Mla`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

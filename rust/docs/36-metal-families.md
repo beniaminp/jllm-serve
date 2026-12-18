@@ -211,7 +211,7 @@ block.
 | `MlaMetal` holds its `cache[]`, `qa`, ... fields and gets `MetalBackend mb` for shared `q` / `att` / `scores` | `MlaMetal` owns projections and per-model scratch; per-slot caches live in `MetalSlot.mla_cache`; `MlaShared` passes the shared activation buffers | the Rust `Model` / `SlotState` split cannot let `MlaMetal` borrow `MetalBackend`; the shared buffer handles are copied into `MlaShared` at each call |
 | `MoeSplit` record with `boolean[][] cold` (null rows) | `Option<Vec<Option<Vec<bool>>>>` | Rust has no nullable rows; `None` means no cold experts in that layer; constructor validation and error strings are the same |
 | `MoeStep` per backend; `gassign` and `counts[]` are fields on `MetalBackend` | `MoePlan` per layer inside `FfnPlan::Moe`; `MoeRuntime` holds stats state behind a `Mutex`, `assign` / `route_weight` scratch are model buffers | one model shared by slots needs the stats and the CPU expert scratch protected; `MoePlan` is cheap to clone into the batch / mixed closures |
-| `Dynamic re-placement` (`rebalanceExperts` every few seconds, `HOT_EXPERTS` env) | static placement from `MoeSplit` at construction, plus the counts / statistics file (`save_expert_stats`, `Drop` / `JLLM_METAL_HOT_EXPERTS`) | runtime re-placement is the planner / memory work package (X5/X6); the static split and all GPU/CPU arithmetic are ported |
+| `Dynamic re-placement` (`rebalanceExperts`, `replaceExperts`, `HOT_EXPERTS` property) | `MetalBackend::rebalance_experts` / `replace_experts` with a shared placement ref map, per-layer `MoeDyn` state behind a `Mutex`, `HOT_EXPERTS` via `MetalOptions::hot_experts` or `JLLM_METAL_HOT_EXPERTS`, and the memory planner's `memory_tick` growing the hot cap and swapping experts | the Java `Placement` shared by slots on the same weights is an identity map with reference counts; Rust keeps the same reference-count rule and releases the old packed copies + bias buffers through `MetalKernels::release` when a layer moves. `rebalance_experts` is called every 30 min of use between passes and from `ArchSmoke`-style tests; `save_expert_stats` runs every 10 min and at close |
 | `MtpFeeder.Head.rows` returns `void` and throws `RuntimeException` | `Head::rows` returns `jllm_base::Result<()>` | a Metal kernel failure must propagate instead of panicking; `MtpFeeder::after_pass` / `draft` return `Result` so the compiler checks every call site (`jllm-model` tests updated) |
 | `MtpFeeder` constructed with `this::mtpRows` method reference | `Qwen3NextSlot.feeder` owns an `MtpFeeder`; a `HeadCtx` borrows `&mut Dev`, the KV slot and the model config for each call | avoids self-referential structs; `MtpFeeder` stays backend-agnostic as in Java |
 | `MetalBackend` Java `forwardBatch` rejects `streaming` and supports flat + MLA | Rust `forward_batch` supports flat and paged slots, MLA via `MlaMetal::run_rows`, and MoE including CPU split | the Rust backend's existing batched path was paged-GQA only; X4 adds flat caches and MLA without changing the engine API |
@@ -279,17 +279,17 @@ cargo test -p jllm-metal moe_split
 
 ## 36.5 What is left
 
-* **Dynamic expert re-placement** (`MetalBackend.rebalanceExperts`, the every-few-seconds swap of packed hot experts
-  and the `HOT_EXPERTS` environment override) is not ported; placement is decided once from `MoeSplit` at
-  construction. Counts and the statistics file are maintained so a later X5/X6 integration can rebalance.
 * **MLA batched `forward_mixed`** is not supported (Java rejects MLA in `forwardMixed` too); MLA batched decode works
   on flat caches, paged MLA remains unsupported as in Java.
 * **Hybrid / Mamba / Qwen3-Next Metal** do not implement paged / streamed caches or `save_state` for Mamba/hybrids
   (Java does not either); Qwen3-Next saved state / copy / background reader follow Java. `HybridMetalBackend` does not
   use the prefill-matmul tuner (Java does not call it there); `MambaMetalBackend` calls it like Java.
-* **Memory planner / KV tier integration** for MLA/MoE (the X6 `MetalBackend.planStreams` / memory-plan wiring) is
-  left to X6/L1; `MoeSplit::AUTO` already consults `expert_placement::plan` and the working set.
-* **MTP on hardware** was not run here (only on the emulator); the emulator matches Java's ids, bits and top logits.
+* **Dynamic expert re-placement / memory planner**: `rebalance_experts`, `replace_experts`, the per-layer packed-hot
+  expert swap, `memory_tick` hot-cap growth, `memory_report` and the working-set accounting are ported and tested on the
+  emulator and hardware (`tests/metal_extensions.rs`, `tests/hardware_parity.rs`); the shared-placement reference count
+  covers same-weights slots with the same `MoeSplit`, with Java's note when a second slot differs.
+* **MTP** is covered on hardware by the tiny Qwen3.5 MTP greedy check; MTP state save / rollback / copy paths remain
+  emulator-tested.
 * `DeepSeekRef` / `Qwen3NextChecks` Java harnesses' full Metal assertions were not one-to-one ported as standalone
   binaries; their Metal parts are covered by the family fixtures and checks above (greedy ids, logits, cache variants,
-  saved states, rollback, MTP, batching, CPU expert split).
+  saved states, rollback, MTP, batching, CPU expert split, re-placement and planner growth).

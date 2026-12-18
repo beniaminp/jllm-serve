@@ -51,9 +51,19 @@ impl Default for MemoryGovernor {
 }
 
 impl MemoryGovernor {
-    /// The Java defaults (2 s, 30 s, 20 % and 30 s hysteresis).
+    /// The Java defaults (2 s, 30 s, 20 % and 30 s hysteresis); `JLLM_METAL_PLAN_CHECK_MS` /
+    /// `JLLM_METAL_PLAN_RETRY_MS` override the two intervals as Java's `jllm.metal.planCheckMs` / `planRetryMs` do.
     pub fn new() -> MemoryGovernor {
-        MemoryGovernor::with_intervals(CHECK_NANOS, RETRY_NANOS)
+        let ms = |name: &str, def: i64| -> i64 {
+            std::env::var(name)
+                .ok()
+                .and_then(|s| s.trim().parse::<i64>().ok())
+                .map_or(def, |v| v.saturating_mul(1_000_000))
+        };
+        MemoryGovernor::with_intervals(
+            ms("JLLM_METAL_PLAN_CHECK_MS", CHECK_NANOS / 1_000_000),
+            ms("JLLM_METAL_PLAN_RETRY_MS", RETRY_NANOS / 1_000_000),
+        )
     }
 
     pub fn with_intervals(check_nanos: i64, retry_nanos: i64) -> MemoryGovernor {

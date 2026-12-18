@@ -22,6 +22,7 @@ use jllm_media::vision::media_chat::{self, MARK};
 use jllm_media::vision::preprocess::Limits;
 use jllm_media::vision::rgb::Rgb;
 use jllm_media::vision::vision_context::{Options, VisionContext};
+use jllm_metal::{MetalBackend, MetalOptions, OpenOptions, emu_lock, find_emulator_library};
 use jllm_model::backend::{Backend, Model};
 use jllm_model::gguf::GgufModel;
 use jllm_model::model_weights::ModelWeights;
@@ -342,6 +343,91 @@ fn vision_test_qwen3vl_deepstack_changes_logits_real_cpu_backend() {
         argmax(&plain),
         argmax(&with)
     );
+}
+
+/// The same Qwen3-VL deepstack check on the Metal text backend (`MetalBackend::forwardEmbeds`): image embeddings and
+/// deepstack features from the CPU projector run through the emulator and match the CPU backend's logits.
+fn qwen3vl_deepstack_metal(open: OpenOptions, label: &str) {
+    let (_gm, arch, weights, cpu_model, tok) = tiny_text("tiny-q3vl.gguf", 15);
+    let vc = VisionContext::open(
+        &tiny_dir().join("mmproj-tiny-q3vl.gguf"),
+        tok,
+        &arch,
+        Options::new("cpu", 2, Limits::NONE, 16),
+    )
+    .unwrap();
+    let img = image("q3vl-image.rgb");
+    let ids = [5, 6, jllm_tokenizer::IMAGE_MARK, 7, 8];
+    let mp = vc.build(&ids, &[img]).unwrap();
+    let sp = &mp.spans()[0];
+    let ds = sp.deepstack.as_ref().expect("deepstack span");
+    let ds_refs: Vec<&[f32]> = ds.iter().map(|v| v.as_slice()).collect();
+    let vocab = arch.core().vocab_size;
+
+    let run = |model: Arc<dyn Model>, with_ds: bool| -> Vec<f32> {
+        let mut b = Backend::new(model).unwrap();
+        let mut logits = vec![0f32; vocab];
+        let d = if with_ds { Some(ds_refs.as_slice()) } else { None };
+        b.forward_embeds(&sp.embeds, sp.length, 0, d, Some(&mut logits)).unwrap();
+        logits
+    };
+    let cpu_plain = run(cpu_model.clone() as Arc<dyn Model>, false);
+    let cpu_with = run(cpu_model.clone() as Arc<dyn Model>, true);
+
+    let dir = tempfile::tempdir().unwrap();
+    let mut opts = MetalOptions::new(256, 16, KvDtype::F32);
+    opts.open = open;
+    opts.tuner_cache = Some(dir.path().join("metal-tuning.properties"));
+    let metal = Arc::new(MetalBackend::new(weights, opts).unwrap());
+    let m_plain = run(metal.clone() as Arc<dyn Model>, false);
+    let m_with = run(metal.clone() as Arc<dyn Model>, true);
+    assert_ne!(m_plain, m_with, "{label}: deepstack features change the Metal logits");
+    let scale = cpu_with
+        .iter()
+        .chain(cpu_plain.iter())
+        .fold(1.0f64, |m, &v| m.max(f64::from(v.abs())));
+    let d_plain = max_abs(&cpu_plain, &m_plain);
+    let d_with = max_abs(&cpu_with, &m_with);
+    eprintln!(
+        "{label} qwen3vl deepstack Metal vs CPU: plain {d_plain:.3e}, with deepstack {d_with:.3e} (scale {scale:.3e}), argmax {} vs {}",
+        argmax(&cpu_with),
+        argmax(&m_with)
+    );
+    assert!(d_plain <= 1e-3 * scale + 2e-4, "{label}: Metal plain logits differ from CPU: {d_plain} of {scale}");
+    assert!(d_with <= 1e-3 * scale + 2e-4, "{label}: Metal deepstack logits differ from CPU: {d_with} of {scale}");
+    assert_eq!(argmax(&cpu_with), argmax(&m_with), "{label}: same argmax with deepstack");
+
+    // the Metal backend validates the deepstack row length like the CPU
+    let mut b = Backend::new(metal as Arc<dyn Model>).unwrap();
+    let e = b.forward_embeds(&sp.embeds[..sp.length * 128], sp.length, 0, Some(&[&[0f32; 1]]), None).unwrap_err().to_string();
+    let expected_len = sp.length * arch.core().dim;
+    assert_eq!(e, format!("deepstack row has 1 values, expected {expected_len}"));
+}
+
+/// The same Qwen3-VL deepstack check on the Metal text backend (`MetalBackend::forwardEmbeds`): image embeddings and
+/// deepstack features from the CPU projector run through the emulator and match the CPU backend's logits.
+#[test]
+fn vision_test_qwen3vl_deepstack_metal_matches_cpu() {
+    if find_emulator_library().is_none() {
+        eprintln!("SKIP: libjllm_metal_emu not found (run scripts/build-metal-emu.sh, copy it to rust/fixtures/cache/metal-emu/)");
+        return;
+    }
+    let _g = emu_lock();
+    qwen3vl_deepstack_metal(OpenOptions::emulator(), "emulator");
+}
+
+#[test]
+fn vision_test_qwen3vl_deepstack_metal_hardware_matches_cpu() {
+    let open = OpenOptions { emulator: Some(false), lib: None };
+    if !jllm_metal::metal::available(&open) {
+        eprintln!("SKIP: no Metal GPU on this machine");
+        return;
+    }
+    if let Err(e) = jllm_metal::Metal::create_kernels(&open) {
+        eprintln!("SKIP: Metal GPU unavailable: {e}");
+        return;
+    }
+    qwen3vl_deepstack_metal(open, "hardware");
 }
 
 fn greedy(max_tokens: i32) -> SamplingParams {

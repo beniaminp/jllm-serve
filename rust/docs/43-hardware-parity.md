@@ -280,6 +280,26 @@ cargo clippy -p jllm-metal -p jllm-cli -p jllm-cpu -p jllm-media -p jllm-engine 
 The emulator library was not needed for these runs (the emulator suites print their `SKIP: libjllm_metal_emu not
 found ...` and pass); `scripts/build-metal-emu.sh` remains the way to run them on a host without a Mac GPU.
 
+### 43.6.2 Completion round for X2/X3/X4/X6/X8 on the M1 Pro
+
+The remaining Metal backend gaps were closed and checked on both the emulator and the real Apple M1 Pro GPU:
+
+* **Gemma 4 per-layer head shapes**: the synthetic `tiny-gemma4` fixture (local 64-wide / full 32-wide) and a widened
+  d512 full-layer variant agree with CPU in f32 / f16 / q8 (emulator `9.4e-6` f32, `3.0e-3` f16, `8.0e-6` q8; hardware
+  `6.7e-6` per-layer, `6.0e-6` d512); q4 falls back to q8 with Java's note.
+* **Sparse decode attention**: Metal paged caches with `KvSparse` select the same blocks as CPU (`[[0, 2, 3], [0, 2, 3]]`),
+  logits agree (`1.9e-6` emulator, `2.4e-6` hardware), saved/loaded caches recompute summaries and select identically.
+  Flat and q4 caches keep dense attention with Java's note.
+* **Deepstack**: `MetalBackend::forward_embeds` with Qwen3-VL deepstack features matches CPU on the emulator and
+  hardware (`7.15e-7` plain, `5.96e-7` with deepstack, scale `3.51`).
+* **Live planner / experts**: `rebalance_experts` moved 2 layers on the emulator from usage statistics; on hardware
+  `replace_experts` moved 2 layers to the CPU and `rebalance_experts` moved them back, restoring replayability and
+  replaying recorded decode steps; `memory_tick` grew a paged hot cap from 3 to 5 blocks on the emulator and
+  `memory_report` lists device components, experts, KV and plan history on both.
+* **Exactness**: the Qwen3-0.6B `model.safetensors` / GGUF cache used by `scripts/mac-validate-rust.sh` is not present
+  in this worktree or the read-only reference checkout, so the `79472f690f73bd28598d5d7fb5dee1a4` gate was not rerun;
+  no CPU exactness code or kernels changed.
+
 ## 43.7 Differences from Java and why
 
 | Java | Rust | Why / effect |
@@ -299,15 +319,19 @@ found ...` and pass); `scripts/build-metal-emu.sh` remains the way to run them o
   models). Every measured table carries its load; the exactness gate and relative ordering are solid, but the
   absolute tok/s should be re-measured on an idle Mac before being quoted as the final hardware number. The
   scripts make that one command.
-- **Only Qwen3-0.6B was downloaded and benchmarked.** The 30B-A3B MoE model, Qwen3.5-27B MTP, Gemma 4 12B and
-  other `docs/11` rows were not present as weights and have no Rust tok/s measurement here. `qwen35` MTP was
-  checked for correctness on the hardware tiny fixture (greedy ids), but its state save/rollback and MTP
-  `mtp_ready` contract were not re-run on hardware in this package (emulator tests cover them).
+- **Only Qwen3-0.6B was benchmarked where its weights were present in the reference checkout.** The 30B-A3B MoE
+  model, Qwen3.5-27B MTP, Gemma 4 12B and other `docs/11` rows were not present as weights and have no Rust tok/s
+  measurement here. `qwen35` MTP was checked for correctness on the hardware tiny fixture (greedy ids), but its state
+  save/rollback and MTP `mtp_ready` contract were not re-run on hardware in this package (emulator tests cover them).
 - **No llama.cpp comparison** was run (no `llama-bench` comparison in this package); the Rust Metal backend
   uses the same shader source and tuner choices as Java, which is the intended baseline.
 - **MTP / families on hardware** are covered by the tiny greedy checks (DeepSeek MLA+MoE, Mamba, Granite 4,
-  Jamba, Nemotron-H, Qwen3-Next, Qwen3.5, MTP ids), plus DeepSeek f16/q8 caches and one CPU-expert split; the
-  remaining family state-save / rollback / copy paths stay emulator-tested.
+  Jamba, Nemotron-H, Qwen3-Next, Qwen3.5, MTP ids), plus DeepSeek f16/q8 caches, one CPU-expert split, the Gemma 4
+  per-layer / d512 shapes, sparse decode selection parity, Qwen3-VL deepstack forward embeds and live expert
+  re-placement; the remaining family state-save / rollback / copy paths stay emulator-tested.
+- **Real Gemma 4 12B / Qwen3-VL checkpoints** were absent from the downloaded model directories in this checkout
+  (only empty `.jllm-web.json` placeholders), so the real-model load-plus-token smoke remains an external-fixture check;
+  the exactness md5 gate also stayed unrun for the same reason.
 - **Vision SigLIP / Gemma 3 / Idefics3** still have no tiny fixture (chapter 28); **Whisper real `small`**
   weights are not in the checkout (only configs/tokenizers), so the hardware Whisper check is the tiny
   checkpoint. **Diffusion** hardware checks are the tiny SD/SDXL stage tests, not a full image pipeline

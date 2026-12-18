@@ -5,16 +5,20 @@
 //! Every test prints `SKIP: no Metal GPU ...` and passes on machines without macOS/Metal. `cargo test` on a Mac runs them
 //! by default; the emulator suites remain separate (`JLLM_METAL_EMULATOR=1` or `OpenOptions::emulator()`).
 
+mod support;
+
 use jllm_base::json;
 use jllm_cpu::cpu_backend::{CpuModel, CpuOptions};
 use jllm_formats::codec::RequantizePolicy;
 use jllm_formats::{GgmlType, GgufFile, QTensor, QType, TensorSource};
 use jllm_kv::KvDtype;
 use jllm_metal::backend::MetalOptions;
+use jllm_metal::tuner::{Force, TunerConfig};
 use jllm_metal::{
-    HybridMetalBackend, KernelConfig, MambaMetalBackend, Metal, MetalBackend, MetalKernels, OpenOptions,
+    HybridMetalBackend, KernelConfig, MambaMetalBackend, Metal, MetalBackend, MetalKernels, MoeSplit, OpenOptions,
     Qwen3NextMetalBackend,
 };
+use jllm_kv::KvSparse;
 use jllm_model::backend::Model;
 use jllm_model::gguf::{GgufModel, GgufWeights};
 use jllm_model::model_weights::ModelWeights;
@@ -437,4 +441,191 @@ fn hardware_kernels_q8_q4_paths() {
             assert!(worst < 5e-3, "hardware matmul {t:?} n={n} max abs diff {worst}");
         }
     }
+}
+
+
+// ------------------------------------------------------------------ remaining X3/X4/X6 hardware checks
+
+fn forced_off() -> TunerConfig {
+    TunerConfig {
+        flash_prefill: Force::Off,
+        flash_decode: Force::Off,
+        flash_form: Default::default(),
+        decode_attention: Force::Off,
+        decode_threads: None,
+    }
+}
+
+fn run_regions_hw<M: Model>(m: &M, prompt: &[u32], chunk: usize, vocab: usize) -> Vec<f32> {
+    let mut slot = m.new_slot().unwrap();
+    let mut logits = vec![0f32; vocab];
+    let mut pos = 0;
+    while pos < prompt.len() {
+        let n = chunk.min(prompt.len() - pos);
+        let last = pos + n == prompt.len();
+        m.forward(&mut *slot, &prompt[pos..pos + n], pos, last.then_some(&mut logits[..])).unwrap();
+        pos += n;
+    }
+    logits
+}
+
+#[test]
+fn hardware_gemma4_per_layer_and_d512_match_cpu() {
+    let Some(open) = gpu() else { return };
+    let dir = tempfile::Builder::new().prefix("jllm-hw-gemma4-").tempdir().unwrap();
+    let Some(weights) = support::build_weights("tiny-gemma4", Some(0.75)) else { return };
+    let vocab = weights.decoder().unwrap().core.vocab_size;
+    let prompt: Vec<u32> = (0..11).map(|i| (1 + i * 17) as u32 % vocab as u32).collect();
+    let cpu = CpuModel::new(
+        weights.clone(),
+        CpuOptions { ctx: 128, max_batch: 16, threads: 4, kv_dtype: KvDtype::F32, int8: false, deterministic: false },
+    )
+    .unwrap();
+    let want = run_regions_hw(&cpu, &prompt, 16, vocab);
+    let mut o = metal_options(&open, dir.path(), 128, 16, KvDtype::F32);
+    o.tuner = forced_off();
+    let m = MetalBackend::new(weights.clone(), o).unwrap();
+    let got = run_regions_hw(&m, &prompt, 16, vocab);
+    let scale = support::max_abs(&want).max(1.0);
+    let d = support::max_diff(&want, &got);
+    eprintln!("hardware gemma4 per-layer: cpu vs metal {d:.3e} (scale {scale:.3e})");
+    assert!(d <= 2e-2 * scale, "hardware gemma4 per-layer diff {d} of {scale}");
+    assert_eq!(argmax(&want), argmax(&got));
+
+    let p = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/model/arch/tiny-gemma4.json");
+    if !p.is_file() {
+        eprintln!("SKIP: {} missing", p.display());
+        return;
+    }
+    let text = std::fs::read_to_string(&p).unwrap()
+        .replace("\"head_dim\": 32", "\"head_dim\": 64")
+        .replace("\"global_head_dim\": 64", "\"global_head_dim\": 512");
+    let arch = jllm_model::Architecture::parse_text(&text).unwrap();
+    let vocab = arch.core().vocab_size;
+    let weights = support::weights_from_arch(arch, Some(0.75), 0x51a2);
+    let prompt: Vec<u32> = (0..5).map(|i| (3 + i * 13) as u32 % vocab as u32).collect();
+    let cpu = CpuModel::new(
+        weights.clone(),
+        CpuOptions { ctx: 128, max_batch: 16, threads: 4, kv_dtype: KvDtype::F32, int8: false, deterministic: false },
+    )
+    .unwrap();
+    let want = run_regions_hw(&cpu, &prompt, 16, vocab);
+    let mut o = metal_options(&open, dir.path(), 128, 16, KvDtype::F32);
+    o.tuner = forced_off();
+    let m = MetalBackend::new(weights, o).unwrap();
+    let got = run_regions_hw(&m, &prompt, 16, vocab);
+    let scale = support::max_abs(&want).max(1.0);
+    let d = support::max_diff(&want, &got);
+    eprintln!("hardware gemma4 d512: cpu vs metal {d:.3e} (scale {scale:.3e})");
+    assert!(d <= 2e-2 * scale, "hardware gemma4 d512 diff {d} of {scale}");
+    assert_eq!(argmax(&want), argmax(&got));
+}
+
+#[test]
+fn hardware_sparse_decode_matches_cpu() {
+    let Some(open) = gpu() else { return };
+    let Some(weights) = support::build_weights("tiny-glm4", Some(0.75)) else { return };
+    let dec = weights.decoder().unwrap();
+    let vocab = dec.core.vocab_size;
+    let cfg = KvSparse::new(true, 2, 0, 8, 1).unwrap();
+    KvSparse::set(cfg);
+    let (ctx, max_batch, block) = (256usize, 16usize, 16usize);
+    let pool = MetalBackend::new_kv_pool(&weights, ctx, 4, KvDtype::F32, block, 0, &open, None).unwrap().unwrap();
+    let dir = tempfile::Builder::new().prefix("jllm-hw-sparse-").tempdir().unwrap();
+    let mut o = metal_options(&open, dir.path(), ctx, max_batch, KvDtype::F32);
+    o.pool = Some(pool);
+    let model = MetalBackend::new(weights.clone(), o).unwrap();
+    let cpool = CpuModel::new_kv_pool(&weights, ctx, 4, KvDtype::F32, block, 0, false).unwrap().unwrap();
+    let cpu = CpuModel::new_with_pool(
+        weights.clone(),
+        CpuOptions { ctx, max_batch, threads: 4, kv_dtype: KvDtype::F32, int8: false, deterministic: false },
+        Some(cpool),
+    )
+    .unwrap();
+    let prompt: Vec<u32> = (0..63).map(|i| ((i * 37 + 11) % vocab) as u32).collect();
+    let mut mslot = model.new_slot().unwrap();
+    let mut mlog = vec![0f32; vocab];
+    for (i, chunk) in prompt.chunks(max_batch).enumerate() {
+        let pos = i * max_batch;
+        let last = pos + chunk.len() == prompt.len();
+        model.forward(&mut *mslot, chunk, pos, last.then_some(&mut mlog[..])).unwrap();
+    }
+    let msel = model.last_sparse_selection(&*mslot).expect("sparse selection");
+    let mut cslot = cpu.new_slot().unwrap();
+    cpu.record_sparse_selection(&mut *cslot).unwrap();
+    let mut clog = vec![0f32; vocab];
+    for (i, chunk) in prompt.chunks(max_batch).enumerate() {
+        let pos = i * max_batch;
+        let last = pos + chunk.len() == prompt.len();
+        cpu.forward(&mut *cslot, chunk, pos, last.then_some(&mut clog[..])).unwrap();
+    }
+    let csel = cpu.last_sparse_selection(&*cslot).unwrap();
+    let csel_i: Vec<Vec<i32>> = csel.iter().map(|r| r.iter().map(|&v| v as i32).collect()).collect();
+    eprintln!("hardware sparse selection Metal {msel:?} CPU {csel_i:?}");
+    assert_eq!(msel, csel_i);
+    let scale = support::max_abs(&clog).max(1.0);
+    let d = support::max_diff(&clog, &mlog);
+    eprintln!("hardware sparse logits CPU vs Metal {d:.3e} (scale {scale:.3e})");
+    assert!(d <= 2e-2 * scale, "hardware sparse diff {d} of {scale}");
+    assert_eq!(argmax(&clog), argmax(&mlog));
+    KvSparse::set(KvSparse::OFF);
+}
+
+#[test]
+fn hardware_rebalance_and_memory_plan_run() {
+    let Some(open) = gpu() else { return };
+    let Some(weights) = support::build_weights("tiny-qwen3moeall", Some(0.75)) else { return };
+    let dir = tempfile::Builder::new().prefix("jllm-hw-plan-").tempdir().unwrap();
+    let vocab = weights.decoder().unwrap().core.vocab_size;
+    let mut o = metal_options(&open, dir.path(), 128, 16, KvDtype::F32);
+    o.tuner = forced_off();
+    o.split = MoeSplit::with(jllm_metal::moe_split::AUTO, 2, false, None, 1);
+    o.expert_stats_dir = Some(dir.path().join("stats"));
+    // A large working set keeps the initial plan all-GPU regardless of other hardware tests in this process; the tier
+    // with the planner on still allocates the GPU counters so re-placement can be exercised later.
+    o.working_set_gb = Some(1.0);
+    o.tier = Some(jllm_kv::KvTierConfig::new(0, 0, None, false, true, Some(jllm_kv::Stream::Auto), None).unwrap());
+    let m = MetalBackend::new(weights, o).unwrap();
+    let mut slot = m.new_slot().unwrap();
+    let prompt = [3u32, 9, 27, 81];
+    let mut base = vec![0f32; vocab];
+    m.forward(&mut *slot, &prompt, 0, Some(&mut base)).unwrap();
+    for i in 0..12 {
+        m.forward(&mut *slot, &[((i * 7 + 3) % vocab) as u32], 4 + i, None).unwrap();
+    }
+    let rep = m.memory_report(&*slot).unwrap();
+    assert_eq!(rep.get("plan").and_then(|p| p.get("enabled")).and_then(|v| v.as_bool()), Some(true));
+    // move two layers' experts to the CPU directly (Java replaceExperts), then rebalance from the usage statistics
+    let next = vec![
+        Some(vec![true, false, false, false, false, false, false, false]),
+        Some(vec![true, true, true, true, true, true, true, true]),
+        Some(vec![false; 8]),
+        Some(vec![false; 8]),
+    ];
+    let changed = m.replace_experts(next).unwrap();
+    assert_eq!(changed, 2, "two layers moved to the CPU");
+    let rep = m.memory_report(&*slot).unwrap();
+    assert_eq!(rep.get("experts").and_then(|e| e.get("onCpuExperts")).and_then(|v| v.as_i64()), Some(9));
+    assert!(!m.replaying(), "experts on the CPU make decode non-replayable");
+    let mut after = vec![0f32; vocab];
+    m.forward(&mut *slot, &prompt, 0, Some(&mut after)).unwrap();
+    let scale = support::max_abs(&base).max(1.0);
+    assert!(support::max_diff(&base, &after) <= 1e-2 * scale, "logits with split experts");
+    // with 1 GB of working set the re-planner puts every expert back on the GPU; replay becomes possible
+    let moved = m.rebalance_experts();
+    eprintln!("hardware rebalance moved {moved} layers");
+    assert!(moved > 0, "rebalance moves the split layers back to the GPU");
+    assert!(m.replaying(), "all experts on the GPU makes the backend replayable");
+    let r0 = m.replayed_steps();
+    for _ in 0..2 {
+        let mut sl = m.new_slot().unwrap();
+        let mut l = vec![0f32; vocab];
+        m.forward(&mut *sl, &prompt, 0, Some(&mut l)).unwrap();
+        for i in 0..4 {
+            m.forward(&mut *sl, &[((i * 11 + 1) % vocab) as u32], 4 + i, Some(&mut l)).unwrap();
+        }
+    }
+    assert!(m.replayed_steps() > r0, "recorded decode steps replay after experts returned to the GPU");
+    let rep = m.memory_report(&*slot).unwrap();
+    assert_eq!(rep.get("experts").and_then(|e| e.get("onCpuExperts")).and_then(|v| v.as_i64()), Some(0));
 }
