@@ -64,6 +64,20 @@ fn joined(m: &Arc<MockModel>, group: &BatchGroup, reserve: usize) -> (Engine, Me
     (e, member)
 }
 
+/// Java `BatchGroup.Member.greedyPipe`: a lone member delegates to the inner backend's pipe (so a single-slot load keeps
+/// pipelined decoding); once a second member joins it returns `None` and the engine runs plain decode steps.
+#[test]
+fn a_lone_member_gets_the_inner_greedy_pipe() {
+    let mut mm = MockModel::new(Mode::Hash);
+    mm.pipe = true;
+    let model = Arc::new(mm);
+    let group = BatchGroup::with_timing(true, 20_000_000, 2_000);
+    let mut lone: SlotBackend = group.join(Backend::new(model.clone()).unwrap()).into();
+    assert!(lone.greedy_pipe(VOCAB).is_some(), "a lone member delegates greedyPipe to its backend");
+    let _second = group.join(Backend::new(model.clone()).unwrap());
+    assert!(lone.greedy_pipe(VOCAB).is_none(), "with two members the pipe is withheld (the device lock must serialize)");
+}
+
 /// `BatchDecodeTest.run` on the mock: three slots generating at once give the greedy answers they give alone, and their
 /// decode steps truly shared passes.
 #[test]

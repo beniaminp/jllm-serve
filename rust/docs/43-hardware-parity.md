@@ -259,6 +259,27 @@ f16 377.6/102.8 vs 322.5/98.0; q8 331.4/111.6 vs 297.3/104.7; q4 285.0/74.1 vs 2
 vs 327.0/18.8; GGUF Q4_0 int8 386.6/109.0 vs 350.1/98.8. CPU is consistently ahead (≈ 5–18 % decode, ≈ 9–22 %
 prefill) on this machine; the shared load and absence of a quiet machine remain caveats.
 
+### 43.5.3 BatchGroup lone-member pipe fix (2026-12-18, after the rerun)
+
+The Metal decode gap in §43.5.2 was the `BatchGroup` member path: `SlotBackend::Member` returned `None` from
+`greedy_pipe`, so the engine took the plain one-token loop (a per-step `Step` allocation, 600 KB logits copy and no
+GPU run-ahead) instead of Java's `Member.greedyPipe` delegation when the member is alone (`BatchGroup.java` line 766).
+The fix adds slot-less pipe state to `Model` (`greedy_pipe_state` / `_submit` / `_next` / `_pending` / `_drain`),
+implements it for `MetalBackend` by reusing the `MetalPipe` state, and makes `SlotBackend::greedy_pipe` return a
+`MemberGreedyPipe` when `members.len() == 1` (and `None` with more than one, as Java). Same-machine Qwen3-0.6B
+commands (`--backend metal --temp 0 --bench.max-tokens 40 --bench.rounds 2 --engine.speculative off`, load 5–6):
+
+| binary | prefill tok/s | decode tok/s |
+|---|---:|---:|
+| Rust before fix (main) | 1930.9 | 120.0 |
+| Rust after fix | 1928.6–1932.9 | 133.7 |
+| Java 26 baseline | 1929.9 | 134.4 |
+
+A `run` with the 25-token prompt and 40 tokens improved from 129.2 to 145.7 tok/s (Java 141–148). The single-slot
+batched decode path still uses the `BatchGroup` (mixed scheduler and multi-slot paths are unchanged); CPU dense
+models keep their older borrowed pipe and are already ahead of Java on the same machine (§43.5.2 / chapter 46).
+Regression test: `jllm-engine/tests/batch_group.rs::a_lone_member_gets_the_inner_greedy_pipe`.
+
 ## 43.6 Bugs and harness gaps found on real hardware
 
 These are the concrete things the emulator could not catch, and what changed:

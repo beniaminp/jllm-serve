@@ -328,7 +328,7 @@ The engine never combines the greedy `GreedyPipe` with a speculator, as before.
 | `ReentrantLock` with `isHeldByCurrentThread()` | `ReentrantMutex` plus a thread-local list of held group addresses | same reentrancy and polling for priority |
 | `Object.wait` / `notifyAll`, interrupt restores | `Condvar::wait_for` on the group state; the 50 ms pause loop polls cancellation | no interrupts; docs/30 §30.6 |
 | `BatchGroup.cpuPool(threads)` | removed | `CpuModel` owns the shared thread pool (docs/04 §4.7) |
-| `Member.greedyPipe` returns the inner pipe while alone | `SlotBackend::greedy_pipe` returns `None` for a member | a Rust `GreedyPipe` borrows the slot mutably and cannot be returned through a mutex; the engine takes the plain decode loop (same tokens, no run-ahead). Plain backends keep their pipe |
+| `Member.greedyPipe` returns the inner pipe while alone | `SlotBackend::greedy_pipe` builds a `MemberGreedyPipe` when `members.len() == 1`: the model-side pipe state is owned (`Model::greedy_pipe_state`/`_submit`/`_next`/`_pending`/`_drain`) and `submit` lends the slot from the member mutex | a Rust `GreedyPipe` cannot hold a `MutexGuard` across calls; owned pipe state restores the lone-member GPU run-ahead safely. With two or more members it returns `None` as Java does |
 | `Member.saveState/loadState/snapshotState/copyStateFrom/...` lock the device | same device lock in `SlotBackend`; `load_state_prefix` locks too | virtual default `loadState(n, stored, in)` in Java ends up in `Member.loadState` |
 | `requestPause` reads `inner.kvSequence()` without the device lock | try-lock the member; use a `suspendable_hint` (set at join and updated on a successful try-lock) while a pass holds the mutex | same non-blocking check without `unsafe` (`request_pause` may be called while the slot is mid-pass) |
 | `Speculator` holds the target `Backend` and calls it | target is passed to every `Speculation::step` (`&mut SlotBackend`) | the engine owns the backend under its lock; `Speculation` is installed in `Core` |
@@ -417,8 +417,9 @@ cargo clippy -p jllm-engine --all-targets
   byte-level tokenizer for `ModelLoader::prepare` (the same limitation noted in chapter 35), so the Engine-level MTP
   check builds its small tokenizer directly; real Qwen3.5 MTP weights are absent. The `ModelLoader::load` MTP refusal
   and positive path on a tokenizer-bearing model remain to be checked when a real checkpoint is available.
-* **`Member::greedy_pipe`** returns `None` (plain decode loop), so a single-member batch group does not get the GPU
-  run-ahead pipe; the tokens are the same. Java returns the inner pipe when `members.size() == 1`.
+* **`Member::greedy_pipe`** now delegates to the inner pipe while the member is alone (`members.len() == 1`) through
+  owned pipe state, matching Java; the Metal pipe is wired this way. A model that only implements the older borrowed
+  `Model::greedy_pipe` (CPU dense, test mocks) still returns `None` from a member and runs the plain decode loop.
 * **`request_pause`'s `suspendable_hint`** is refreshed at join and whenever the try-lock succeeds; if a member is in
   the middle of a pass while `set_shareable(false)` (a picture) or pool sharing changes, `request_pause` could answer
   from the previous hint. Java reads the concurrent sequence directly.
