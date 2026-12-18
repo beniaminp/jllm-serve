@@ -312,10 +312,8 @@ Other checks run: `cargo build --workspace` (pass), `cargo clippy -p jllm-cpu --
 
 ## 21.7 What is left and uncertain
 
-* **Qwen3-Next / Qwen3.5 hybrids and Mamba (C7)** stay refused by `CpuModel`; their `MambaCpuBackend`,
-  `Qwen3NextCpuBackend`, `HybridCpuBackend` and multi-token-prediction (`set_mtp_enable` / `mtpDraft` / `mtpReady` hooks of
-  Qwen3Next) are not part of this pass. `CpuModel` inherits the default `Model` MTP methods (not implemented, `Ok(false)` /
-  `Unsupported`), matching Java `CpuBackend` having no MTP.
+* **Qwen3-Next / Qwen3.5 hybrids and Mamba (C7)** are selected through the `CpuModel` enum facade (chapter 35) rather
+  than through the dense `CpuSlot`; Qwen3-Next MTP is implemented there (`MtpFeeder`, chunked draft and rollback).
 * **`PagedEngineTest`**: its loader/engine/HTTP checks now run on the committed tiny `llama.gguf` through the real
   CPU backend in `jllm-engine/tests/real_backend.rs` (flat vs paged f32/f16/q8 logits and greedy tokens, shared
   prefix / fork / retry, eviction + disk spill, speculation rollback, batched mixed slots, flat↔paged saved caches)
@@ -326,9 +324,9 @@ Other checks run: `cargo build --workspace` (pass), `cargo clippy -p jllm-cpu --
   `tests/c6b.rs` still provide the model-level checks, including `CpuModel::new_with_pool` sparse/tiered paths.
 * **Large fixtures**: `DeepSeekRef` and the real Qwen3-0.6B tests skip gracefully when `fixtures/cache/models` and
   `ref-logits.json` are absent; the tiny `deepseek-v3.gguf` fixture runs, but has no independent logit reference here.
-  The synthetic special-family tests check internal consistency and finite logits, not absolute numbers against a
-  float64 reference. Sparse/tiered loader checks use the tiny llama fixture; no real multi-billion MoE/MLA/sparse
-  model was loaded here, and the 24 h soak was not run.
+  The real Gemma 4 12B Q4_K_M checkpoint was downloaded and runs on the CPU NEON backend (§21.8); sparse/tiered loader
+  checks still use the tiny llama fixture; no real multi-billion MoE/MLA/sparse model was loaded here, and the 24 h
+  soak was not run.
 * **Sparse parity across SIMD widths**: Rust fixes the lane count at 8 for `blockBound` and `vector` functions; Java on
   this AArch64 machine uses 4-lane NEON. Outputs are exact over the chosen blocks against float64, but block selection
   can differ on a last-bit tie between the two lane orders (the same caveat as C1/C3, documented in §21.5).
@@ -337,7 +335,49 @@ Other checks run: `cargo build --workspace` (pass), `cargo clippy -p jllm-cpu --
   chapter. `new_kv_pool_with_tier` takes only `hot_bytes` and `tier_dir`; callers that want prefetch set it on the
   returned pool (`KvPool::set_prefetch`) — Java's `KvTierConfig` record also carries `prefetch`, which the caller can do
   the same way.
-* **Probes**: `CpuBackend.int8Activations("auto")` and `configureBatchInt8Rows("auto")` timing probes (Java
-  `CpuMatmul.int8Faster` / `batchRows`) are not ported; explicit booleans and numeric `configure_batch_int8_rows` are.
+* **Probes**: `int8_faster` / `batch_rows` live in `probe.rs` and are wired by the loader (chapter 46); explicit
+  booleans and numeric `configure_batch_int8_rows` came before them and still work.
 * **Paged q4** remains unsupported, as in Java (`CpuKvStorage` rejects q4 blocks; `kvDtype = q4` falls back to q8 or
   rejects as in Java's `newKvPool` returning null; `CpuModel` q4 options for flat caches still work through `KvCache`).
+
+
+## 21.8 Real Gemma 4 12B on the CPU NEON backend
+
+The 7.1 GB `unsloth/gemma-4-12b-it-GGUF` **Q4_K_M** file (48 layers, hidden 3840, 16 heads, local 256-wide / 8 KV
+heads, full 512-wide / 1 KV head, 5:1 local:full pattern, parameterless V-norm, K = V on full layers, proportional
+RoPE 64 of 256 pairs, `layer_scalar`, soft-cap 30) was loaded through the normal `ModelLoader` and run on the
+Apple M1 Pro CPU with the `neon-dotprod` level, int8 activations, 10 threads, `ctx=512`, `batch=32`,
+`kv=f32`, `--engine.speculative off`. No code path was special-cased for the checkpoint:
+
+- The GGUF reader produced the same description Java prints:
+  `Gemma4ForCausalLM dim=3840 ffn=15360 layers=48 heads=16/8 headDim=256 vocab=262144 theta=1000000 window=1024
+  postnorms gemma(softcap=0.0/30.0 qscalar=1.0 localRope=10000.0 layers=LLLLLG...LLLLLG) gemma4(fullDim=512
+  fullKv=1 proportional=64)`.
+- The `tokenizer.ggml.model = gemma4` vocabulary fell back to `google/gemma-4-12b-it`'s `tokenizer.json` as in
+  Java; the chat template is the 20-format `gemma4` renderer (`render_chat`).
+- `CpuModel` selected `PerLayer(Vec<KvCache>)`: one flat f32 cache per layer with that layer's head shape (47 local
+  256-wide 8-KV-head caches and one 512-wide 1-KV-head cache); paged/batched/tiered KV remain unavailable for
+  per-layer shapes as designed.
+- Full layers took `k_eq_v`, `v_norm` and the 64-pair proportional RoPE; every layer took the O-proj and post-FFN
+  norms and `layer_scalar`; the final soft-cap 30 applied before the LM head.
+
+Checks and measurements (shared machine, load 2.8, release build):
+
+| Run | Rust CPU NEON | Java 26 CPU (native `neon-dotprod`) |
+|---|---|---|
+| Left-to-right chat "What is the capital of France?" (greedy, 8 tokens) | `The capital of France is **Paris**.` | `The capital of France is **Paris**.` |
+| 32-token chat continuation, median of 3 | prefill 2460 ms, decode **8.1 tok/s** | prefill 2865 ms, decode **8.3 tok/s** |
+| Same generated text as Java (first paragraph) | identical | identical |
+
+The single-token `batch int8 rows` probe selected 16 (one pass's matmuls) and int8 activations auto turned on; the
+first `rows_q4_k` / `rows_q5_k` whole-row-range NEON entry points were added in `int8/arm.rs` (matching Java
+`rows_q4_k` / `rows_q5_k`; `int8_levels` and `java_parity` pass on every level). The first 4-token raw continuation
+was also checked (`--raw --prompt "The capital of France is"` -> `a<|channel>thought`), and the same checkpoint run
+with `--backend metal` on the M1 Pro real GPU completed with `The capital of France is Paris.` (no crash; the 512-wide
+tuner chose plain `attention_g1_d512`, logging the expected missing `attention_fb_d512` f32 flash kernel).
+
+The committed acceptance test is `crates/jllm-engine/tests/gemma4_real.rs`; it skips cleanly unless
+`JLLM_GEMMA4_GGUF` points at the checkpoint, asserts the 8 greedy ids `[818, 5279, 529, 7001, 563, 5213, 50429,
+84750]` decode to `The capital of France is **Paris**.`, and `scripts/rust-gemma4-check.sh` runs it with the
+checkpoint in `models/unsloth_gemma-4-12b-it-GGUF/`. The tokenizer files are cached under
+`models/unsloth_gemma-4-12b-it-GGUF/tokenizers/google_gemma-4-12b-it` (not committed; large fixture).

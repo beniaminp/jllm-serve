@@ -313,6 +313,29 @@ macro_rules! level_mod {
                     *o = if acc { *o + v } else { v };
                 }
             }
+            /// Whole-row-range entry point for Q4_K (Java `rows_q4_k`): one NEON kernel call per row, all rows
+            /// in one contiguous output slice (Q4_K_M Gemma 4 matrices).
+            #[target_feature(enable = $feat)]
+            unsafe fn rows_q4_k(w: *const u8, _soff: usize, r0: usize, r1: usize, cols: usize, x: &X, out: *mut f32, acc: bool) {
+                let nsb = cols / QK_K;
+                let rb = nsb * 144;
+                for r in r0..r1 {
+                    let v = q4_k(w.add(r * rb), std::ptr::null(), nsb, x);
+                    let o = out.add(r - r0);
+                    *o = if acc { *o + v } else { v };
+                }
+            }
+            /// Whole-row-range entry point for Q5_K (Java `rows_q5_k`).
+            #[target_feature(enable = $feat)]
+            unsafe fn rows_q5_k(w: *const u8, _soff: usize, r0: usize, r1: usize, cols: usize, x: &X, out: *mut f32, acc: bool) {
+                let nsb = cols / QK_K;
+                let rb = nsb * 176;
+                for r in r0..r1 {
+                    let v = q5_k(w.add(r * rb), std::ptr::null(), nsb, x);
+                    let o = out.add(r - r0);
+                    *o = if acc { *o + v } else { v };
+                }
+            }
 
             #[target_feature(enable = $feat)]
             unsafe fn q4_k(blk: *const u8, _s: *const u8, nsb: usize, x: &X) -> f32 {
@@ -537,6 +560,8 @@ macro_rules! level_mod {
                     QType::Q8_0G => rows_q8_0g as RowsFn,
                     QType::Q4_1 => rows_q4_1 as RowsFn,
                     QType::Q5_1 => rows_q5_1 as RowsFn,
+                    QType::Q4_K => rows_q4_k as RowsFn,
+                    QType::Q5_K => rows_q5_k as RowsFn,
                     QType::Q6_K => rows_q6_k as RowsFn,
                     _ => return None,
                 })

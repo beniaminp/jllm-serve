@@ -372,11 +372,12 @@ decoder plus const-generic/rows kernels (~2× GGUF int8 decode).
   baseline). The same-machine Java comparison is the solid part; absolute tok/s should be re-measured on an idle
   Mac before quoting against docs/11's quiet-machine rows. `scripts/cpu-validate-rust.sh` prints the load and
   makes that one command.
-- **Model coverage.** Only Qwen3-0.6B was present. No Q8_0 / Q4_1 / Q4_K_M / Q5_K_M / Q6_K full model GGUF files,
-  no Qwen3-30B-A3B MoE weights, no Qwen3.5/Qwen3-Next or Gemma 4/Jamba/Nemotron-H/Mamba real weights and no
-  DeepSeek MLA real weights were measured; their kernels are covered by the synthetic `bench_matvec` /
-  `native_cpu_bench`, the tiny fixtures and the C6b/C7/C5 tests. The MoE and MLA loops still run sequentially over
-  experts/tiles (noted in C6b); a real MoE model would need the same profiling and thread-pool tuning.
+- **Model coverage.** Qwen3-0.6B (cache and Q4_0 GGUF) and the full **Gemma 4 12B Q4_K_M** GGUF were measured.
+  No Q8_0 / Q4_1 / Q5_K_M / Q6_K full model GGUF files, no Qwen3-30B-A3B MoE weights, no Qwen3.5/Qwen3-Next or
+  Jamba/Nemotron-H/Mamba real weights and no DeepSeek MLA real weights were measured; their kernels are covered by
+  the synthetic `bench_matvec` / `native_cpu_bench`, the tiny fixtures and the C6b/C7/C5 tests. The MoE and MLA
+  loops still run sequentially over experts/tiles (noted in C6b); a real MoE model would need the same profiling
+  and thread-pool tuning.
 - **x86-64.** This machine is AArch64. The x86-64 AVX2 / AVX-VNNI / AVX-512 VNNI kernels were not benchmarked
   here; the shared float dequantizer, fused dot, probe and pinning code compile on x86-64 (the `dequant_*` /
   `dot_fused_engine` scalar fallbacks), and the existing x86 parity tests pass, but x86 tok/s parity with Java is
@@ -401,3 +402,25 @@ decoder plus const-generic/rows kernels (~2× GGUF int8 decode).
   tile fixed the spill; no further tile change was needed for parity). The auto probe timings vary with machine
   load (GGUF `batch int8 rows` chose 8 here vs Java's 12–16 under a different load); both choices produce
   bit-identical results and only affect pass size.
+
+
+## 46.9 Real Gemma 4 12B Q4_K_M on the NEON CPU backend
+
+The 12B is a different shape from Qwen3-0.6B: 48 layers of 3840 hidden, 16 heads with per-layer head width
+(47 local 256-wide / 8 KV heads and one full 512-wide / 1 KV head), 15360 FFN, Q4_K_M (Q6_K output/embedding),
+7.1 GB. On the shared M1 Pro (load 2.8) with release `jllm run --backend cpu --backend.ctx 512 --backend.batch 32
+--engine.speculative off`, the same Java 26 command on the same model and prompt gave:
+
+| Gemma 4 12B Q4_K_M, CPU NEON dotprod + int8 activations | Rust | Java 26 |
+|---|---:|---:|
+| Prompt "What is the capital of France?" (8 greedy tokens) | `The capital of France is **Paris**.` (ids 818, 5279, 529, 7001, 563, 5213, 50429, 84750) | same text |
+| 32-token chat, prefill | **2460 ms** | 2865 ms |
+| 32-token chat, decode (median of 3) | **8.1 tok/s** | 8.3 tok/s |
+| 32-token generated text (first paragraph) | identical | identical |
+
+`scripts/rust-gemma4-check.sh` runs `crates/jllm-engine/tests/gemma4_real.rs` (8-token exact text assertion;
+skips when the 7.1 GB checkpoint is absent from `models/unsloth_gemma-4-12b-it-GGUF/`). The new AArch64
+`rows_q4_k` / `rows_q5_k` entry points in `int8/arm.rs` make the whole-row-range calls match Java's `rows_q4_k` /
+`rows_q5_k`; `int8_levels` (all 15 types, all widths, row ranges) and `java_parity` pass on every level. Gemma 4
+uses only the existing Q4_K / Q6_K kernels plus the per-layer flat caches; the CPU path does not hit MoE, MLA or
+paged KV.

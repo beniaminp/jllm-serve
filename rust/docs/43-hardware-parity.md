@@ -379,9 +379,9 @@ The remaining Metal backend gaps were closed and checked on both the emulator an
   Jamba, Nemotron-H, Qwen3-Next, Qwen3.5, MTP ids), plus DeepSeek f16/q8 caches, one CPU-expert split, the Gemma 4
   per-layer / d512 shapes, sparse decode selection parity, Qwen3-VL deepstack forward embeds and live expert
   re-placement; the remaining family state-save / rollback / copy paths stay emulator-tested.
-- **Real Gemma 4 12B / Qwen3-VL checkpoints** were absent from the downloaded model directories in this checkout
-  (only empty `.jllm-web.json` placeholders), so the real-model load-plus-token smoke remains an external-fixture check;
-  the exactness md5 gate also stayed unrun for the same reason.
+- **Real Gemma 4 12B** is now exercised (§43.6.3: CPU NEON and Metal real-Metal run; CPU = Java text, ids and
+  tok/s parity). Real **Qwen3-VL**, Gemma 4 with ctx > 1024 (sliding window), and the Qwen3-0.6B exactness md5
+  checkpoint remain external-fixture checks; only tiny fixtures cover the vision and Qwen3 models here.
 - **Vision SigLIP / Gemma 3 / Idefics3** still have no tiny fixture (chapter 28); **Whisper real `small`**
   weights are not in the checkout (only configs/tokenizers), so the hardware Whisper check is the tiny
   checkpoint. **Diffusion** hardware checks are the tiny SD/SDXL stage tests, not a full image pipeline
