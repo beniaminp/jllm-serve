@@ -237,6 +237,28 @@ is identical to `dot4`/`dot4x4`; a new unit test (`dot4x4_matches_dot4_bit_for_b
 after. After the fix CPU prefill is 332–338 tok/s (matching Java's 316–330), with no change to the Metal
 numbers.
 
+### 43.5.1 Post-merge rerun (2026-12-18, final `main`)
+
+After C8 and the Metal gap fixes were merged, the same commands were rerun on the shared machine (load average
+5–10; Qwen3-0.6B Q4_0 cache under `rust/fixtures/cache`, release binary built from final `main`, Java 26 classes
+and native libraries from the main checkout, `--temp 0 --bench.rounds 3 --engine.speculative off`). Exactness
+md5 matched on CPU and Metal (`79472f690f73bd28598d5d7fb5dee1a4`).
+
+| Metal configuration (median of 3) | Rust prefill tok/s | Rust decode tok/s | Java prefill tok/s | Java decode tok/s |
+|---|---:|---:|---:|---:|
+| defaults (f32 KV) | 1930.3 | 117.1 | 1922.9 | 129.3 |
+| f16 KV | 2020.2 | 125.0 | 2010.0 | 137.9 |
+| q8 KV (rotated keys) | 1966.1 | 119.7 | 1954.7 | 135.5 |
+
+The paired default row was repeated twice (load 5.4–5.9): Rust 1930/117 and 1926/117 against Java 1923/129 and
+1927/129. Prefill is equal; Java's Metal decode measured about 9–12 % faster in this shared-load window than the
+Rust binary, unlike the earlier X8 window where Rust measured at parity or slightly ahead (130 vs 125–133).
+The CPU table from the same final tree (`scripts/cpu-validate-rust.sh --skip-build --skip-micro`, load 6.8–12.1)
+is in [46 §46.5](46-cpu-performance.md): Rust int8/f32 389.4 prefill and 110.2 decode tok/s vs Java 323.5 / 104.0;
+f16 377.6/102.8 vs 322.5/98.0; q8 331.4/111.6 vs 297.3/104.7; q4 285.0/74.1 vs 250.1/62.8; float/f32 387.4/60.7
+vs 327.0/18.8; GGUF Q4_0 int8 386.6/109.0 vs 350.1/98.8. CPU is consistently ahead (≈ 5–18 % decode, ≈ 9–22 %
+prefill) on this machine; the shared load and absence of a quiet machine remain caveats.
+
 ## 43.6 Bugs and harness gaps found on real hardware
 
 These are the concrete things the emulator could not catch, and what changed:

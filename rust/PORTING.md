@@ -85,16 +85,28 @@ started, ◐ in progress, ☑ done (its acceptance checks pass in `cargo test`),
 | SV3 | `OpenAiFeatures` port: options parsing, `logit_bias`, `response_format` schemas, logprobs, `n`/`best_of`/`select`/`total`, `echo`/`suffix`/FIM, stop, priority | ☑ | `crates/jllm-server/src/openai.rs`, `tests/api.rs` | `OpenAiFeatures.java`, `ServerTest.java` | Uses `jllm-engine` `JsonConstraint`/`Sampler`/`Decoding`/logprob types; `tools` remains the Java API-server 400 (tool loop belongs to console W3) |
 | SV4 | `ImageHttp`, `VideoHttp`, `AudioRoutes`, shared `Multipart` | ☑ | `crates/jllm-server/src/{multipart,image_http,video_http,audio_routes,media_common}.rs`, `tests/media.rs` | Java protocols, `AudioTest`/`ImageTest`/`VideoTest` coverage; real tiny-sd image HTTP generation and tiny AnimateDiff GIF generation | `MediaImagePipeline`, `MediaVideoPipeline`, `MediaVideoEncoder` are the real D4/D6 adapters used by `serve`; legacy `Unavailable*` seams remain for old fallback tests; Whisper/speech routes real |
 
-## Handover state (2026-12-17)
+## Handover state (2026-12-18)
 
-The last commit on `main` includes work that was still in progress when it was handed over. What is safe to
-build on and what is not:
+The last commit on `main` includes the complete Rust port; `cargo test --workspace` passes 1,054 tests (0 failed, 6 ignored).
 
-- Everything marked ☑ passed its acceptance tests and a separate review.
-- ◐ rows were written but are not reviewed (C6a, X5) or not finished (A3). `cargo build --workspace` passes;
-  their tests may fail or be ignored as described in the Notes column.
-- Not started: SV2–SV4, E3, E5, C5, C6b, C7, C8, X3, X4, X6, X8, the media models after A3 (A4–A6,
-  V2–V4, D1–D8), the console (W1–W7), R1, R2. See docs/30 §30.9.4 for each.
+- Every package in docs/30 §30.9.4 is ☑ except **R2**, which is ◐ only for the environment checks that cannot run
+  here: Docker daemon is unavailable so `Dockerfile.rust`/`docker-build-rust.sh` were not built or run, and the
+  Linux x86-64 / arm64 Rust targets and cross linkers are not installed, so foreign release binaries were not
+  built. The native `aarch64-apple-darwin` release binaries (`jllm`, `jllm-console`), launcher `jllm-rust` /
+  `jllm-web-rust.sh`, Docker entrypoint tests and all Rust tests are verified.
+- **X7** is ◐ only for the absence of a hosted CI job (no `.github/workflows` in this repository); the emulator
+  build, kernel tests (`kernel_tests.py`, 1,172 ok / 0 FAIL), emulator arch smoke and Rust tests run locally on
+  Linux/macOS through the scripts of docs/07 and docs/00.
+- Rows marked ☑ with limits name the remaining measurement/fixture gaps in their Notes column: real full-size
+  model weights (OuteTTS / WavTokenizer / Wan / SD / SDXL / Qwen3.8-27B / Qwen3-30B-A3B / Gemma 4 12B) are not
+  committed, so those runs are gated by missing fixtures; x86-64 Rust throughput was not measured on this Mac;
+  the 24 h soak variants are ignored; PGO's final link hit a full disk; llama.cpp/diffusers/whisper.cpp live
+  media comparisons skip when those external tools/models are absent.
+- The final same-machine Java 26 vs Rust comparison on Qwen3-0.6B (CPU `scripts/cpu-validate-rust.sh`: Rust
+  int8/f32 389.4 prefill / 110.2 decode tok/s vs Java 323.5 / 104.0; Metal paired runs at load ≈ 6–10: prefill
+  1930 vs 1923, decode 117 vs 129 tok/s — Java faster on Metal decode in this shared-load run; the earlier X8
+  hardware run showed parity) is recorded in `rust/docs/43-hardware-parity.md` §43.5.1 and the CPU table of
+  `rust/docs/46-cpu-performance.md`.
 - Large test inputs (model files, the Metal emulator library, Hugging Face tokenizers) live in the
   git-ignored `fixtures/cache/`; recreate them with `cargo run -p xtask -- fetch-models` and
   `scripts/build-metal-emu.sh` (see docs/00 and docs/07). Tests that need them skip when they are absent.
