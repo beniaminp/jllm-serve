@@ -53,6 +53,7 @@ the math, they say what is different in Rust and why.
 | 42 | [Console media: image, video and audio controllers](42-console-media.md) | Image/video/audio HTTP controllers, services and stores, media load/download/inspect jobs, media chat tools, SSE/JSON layouts, tiny fixtures and skipped large models |
 | 43 | [Hardware parity and tuning on Apple Silicon](43-hardware-parity.md) | real-Metal parity for dense/families/kernels/vision/diffusion/Whisper, Gemma 4 per-layer/d512 and sparse/planner checks, exactness md5 on CPU and Metal, Qwen3-0.6B tok/s against Java, the NEON prefill tile tune, and remaining caveats |
 | 44 | [Console MCP client: stdio, Streamable HTTP and legacy SSE transports](44-console-mcp.md) | JSON-RPC 2.0 transport base, stdio/HTTP/SSE transports with worked handshakes, manager lifecycle/namespacing/secret masking, `/api/tools/mcp*`, MCP tools in the registry and chat loop, media result parts |
+| 46 | [CPU performance parity, profiling and core pinning](46-cpu-performance.md) | C8 profiling and kernel tuning, auto probes, Rust vs Java Qwen3-0.6B tables, PGO script and core pinning |
 | 45 | [Console front end unchanged](45-console-frontend.md) | static byte parity with jllm-web, HTTP delivery, tab endpoint pass, node JS tests, and what the browser bench needs |
 
 The plan the port follows is [docs/30](../../docs/30-rust-rewrite.md); the status of every work package is in
