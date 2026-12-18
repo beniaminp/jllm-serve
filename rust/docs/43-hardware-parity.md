@@ -269,16 +269,23 @@ implements it for `MetalBackend` by reusing the `MetalPipe` state, and makes `Sl
 `MemberGreedyPipe` when `members.len() == 1` (and `None` with more than one, as Java). Same-machine Qwen3-0.6B
 commands (`--backend metal --temp 0 --bench.max-tokens 40 --bench.rounds 2 --engine.speculative off`, load 5–6):
 
-| binary | prefill tok/s | decode tok/s |
+| binary / configuration | prefill tok/s | decode tok/s |
 |---|---:|---:|
-| Rust before fix (main) | 1930.9 | 120.0 |
-| Rust after fix | 1928.6–1932.9 | 133.7 |
-| Java 26 baseline | 1929.9 | 134.4 |
+| Rust before fix, f32 KV | 1930.9 | 120.0 |
+| Rust final, f32 KV | 1912.5 | 131.5 |
+| Java 26, f32 KV | 1923.4 | 129.2 |
+| Rust final, f16 KV | 2013.4 | 136.4 |
+| Java 26, f16 KV | 2007.8 | 134.5 |
+| Rust final, q8 KV | 1966.8 | 133.8 |
+| Java 26, q8 KV | 1901.2 | 133.1 |
+| Rust final CPU int8, f32 KV | 389.6 | 110.9 |
+| Java 26 CPU int8, f32 KV | 325.6 | 104.3 |
 
-A `run` with the 25-token prompt and 40 tokens improved from 129.2 to 145.7 tok/s (Java 141–148). The single-slot
-batched decode path still uses the `BatchGroup` (mixed scheduler and multi-slot paths are unchanged); CPU dense
-models keep their older borrowed pipe and are already ahead of Java on the same machine (§43.5.2 / chapter 46).
-Regression test: `jllm-engine/tests/batch_group.rs::a_lone_member_gets_the_inner_greedy_pipe`.
+The final rows are medians of 3 rounds (`--bench.rounds 3`) at load 5.9–6.7 on the merged tree; a `run` with the
+25-token prompt and 40 tokens improved from 129.2 to 145.7 tok/s (Java 141–148). The single-slot batched decode path
+still uses the `BatchGroup` (mixed scheduler and multi-slot paths are unchanged); CPU dense models keep their older
+borrowed pipe and are already ahead of Java on the same machine (§43.5.2 / chapter 46). Regression test:
+`jllm-engine/tests/batch_group.rs::a_lone_member_gets_the_inner_greedy_pipe`.
 
 ## 43.6 Bugs and harness gaps found on real hardware
 
