@@ -425,9 +425,9 @@ without a GPU the GPU tests print `SKIP: no Metal GPU...` / `SKIP: Metal GPU una
 * **Debug profiling hooks are not ported.** `-Djllm.vision.profile` (per-kernel timing) has no environment
   equivalent; there is no `vision.profile` counter map in `ClipMetal`. `vision.dump` / `vision.inject` were
   already left out in V3.
-* **Only the encoder path is covered, not the real text backend's `forwardEmbeds`.** V4's acceptance is
-  CPU = Metal embeddings; the engine's actual CPU/Metal text backends and multimodal attention checks belong to
-  C6b / X3 and are tested through the mock backend in `vision_v2_v3.rs`.
+* **The real text backend's `forwardEmbeds` is covered by `media_parity.rs`**: the Qwen3-VL deepstack check now runs
+  through `MetalBackend` as well as the CPU backend on the emulator and real hardware (`~7e-7` / `6e-7` max difference);
+  the engine's other multimodal attention checks still use the mock backend in `vision_v2_v3.rs`.
 * **`JLLM_METAL_EMULATOR` / library discovery follows the existing `jllm-metal` conventions.** Java's
   `-Djllm.metal.lib`/`Metal.available(explicitLib)` checked a dynamic library path on macOS; the Rust port uses
   the statically linked shim on macOS and treats `backend.metal.lib` as an emulator library path, as documented

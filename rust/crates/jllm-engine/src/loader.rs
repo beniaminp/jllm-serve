@@ -5,16 +5,13 @@
 //! Work package L1 of docs/30 §30.9.4; the chapter is `rust/docs/20-loader-and-budget.md`.
 //!
 //! What is wired here is the complete Java loader path: dense CPU models (`CpuModel`), the hybrids / Mamba /
-//! Qwen3-Next CPU backends (`CpuModel` selection, WP C7), dense Metal (`jllm_metal::MetalBackend`, WP X3), the paged /
-//! sparse / tiered KV pools (`KvPools`, `CpuModel::new_with_pool`, `MetalBackend::new_kv_pool`, WP C5/X6), the batch
-//! group for batched and mixed passes (`BatchGroup`, WP E3), speculative decoding (`Speculator`, `DraftModel`, WP E5),
-//! and the multimodal projector (`Mmproj` + the `VisionContext` opener hook over `VisionContext.open`, WP V2/V3/V4).
-//!
-//! What still returns a clear `Error::Unsupported` naming the package instead of pretending to work:
-//!
-//! * the Metal backends of the X4 families (`Qwen3NextMetalBackend`, `HybridMetalBackend`, `MambaMetalBackend`,
-//!   `MLAMetal`, MoE host routing and per-layer head shapes): WP X4. Dense grouped-query attention `MetalBackend`
-//!   is WP X3 and wired here.
+//! Qwen3-Next CPU backends (`CpuModel` selection), Metal backends for dense grouped-query attention, latent attention
+//! (MLA), mixture-of-experts with the CPU-expert split / memory planner, per-layer head shapes, and the
+//! Qwen3-Next / hybrid / Mamba families (`MetalBackend`, `Qwen3NextMetalBackend`, `HybridMetalBackend`,
+//! `MambaMetalBackend`), the paged / sparse / tiered KV pools (`KvPools`, `CpuModel::new_with_pool`,
+//! `MetalBackend::new_kv_pool`), the batch group for batched and mixed passes (`BatchGroup`), speculative decoding
+//! (`Speculator`, `DraftModel`), and the multimodal projector (`Mmproj` + the `VisionContext` opener hook over
+//! `VisionContext.open`).
 #![forbid(unsafe_code)]
 
 use std::collections::{BTreeSet, HashMap};
@@ -921,7 +918,10 @@ impl ModelLoader {
             return Ok(Arc::new(model));
         }
         let Architecture::Decoder(_dec) = arch else {
-            return Err(Error::Unsupported(format!("this architecture ({}) is not supported — WP C6b", arch.core().architecture)));
+            return Err(Error::Unsupported(format!(
+                "this architecture ({}) is not supported by the loader",
+                arch.core().architecture
+            )));
         };
         let mut tier = if member { Self::tier_config(s)? } else { None };
         if let Some(t) = &tier
@@ -1190,27 +1190,45 @@ fn plan_streams(
     }
     let Some(g) = dec.attention().as_gqa() else { return false };
     let ws = jllm_metal::memory::working_set(opts).min(i64::MAX as u64) as i64;
-    let layers = dec.core.layers as i32;
+    let layers = dec.core.layers;
+    let mut expert_bytes = vec![0i64; layers];
+    let mut experts = vec![0i32; layers];
+    let mut top_k = vec![0i32; layers];
+    let mut expert_total = 0i64;
+    for l in 0..layers {
+        if let jllm_model::mlp::Mlp::Moe(m) = &dec.layers[l].mlp
+            && let jllm_model::weights::MlpWeights::Moe(mw) = &weights.decoder_layer(l).mlp
+        {
+            let bytes = mw.exp_gate_up.data().len() as i64
+                + mw.exp_gate_up.second().map_or(0, |s| s.data().len() as i64)
+                + mw.exp_down.data().len() as i64
+                + mw.exp_down.second().map_or(0, |s| s.data().len() as i64);
+            expert_bytes[l] = bytes / m.experts.max(1) as i64;
+            experts[l] = m.experts as i32;
+            top_k[l] = m.top_k as i32;
+            expert_total += bytes;
+        }
+    }
     let acts = (i64::from(jllm_metal::constants::ATT_TILE.min(max_batch as i32)) * g.heads as i64 * ctx as i64 * 4)
         + max_batch as i64 * (3 * dec.core.dim as i64 + 2 * g.q_dim() as i64 + 2 * dec.max_mlp_dim() as i64) * 4
         + weights.lm_head.rows() as i64 * 4 * 17
         + (128i64 << 20);
-    let fixed = weights.byte_size().min(i64::MAX as u64) as i64
+    let fixed = weights.byte_size().min(i64::MAX as u64) as i64 - expert_total
         + slots as i64 * acts
         + jllm_metal::ledger::DeviceLedger::global().total().min(i64::MAX as u64) as i64;
     let row_bytes = kv_dtype.row_bytes(g.kv_dim(), g.kv_heads) as i64;
     let inputs = jllm_metal::planner::Inputs {
         budget: ws,
         fixed,
-        expert_bytes: vec![0; layers as usize],
-        experts: vec![0; layers as usize],
-        top_k: vec![0; layers as usize],
+        expert_bytes,
+        experts,
+        top_k,
         usage: None,
         kv_per_position: per_pos,
         kv_positions: slots as i64 * ctx as i64,
         can_stream: true,
         window_bytes: slots as i64 * 4 * ctx as i64 * row_bytes,
-        layers,
+        layers: layers as i32,
         typical_positions: 1.max(ctx as i64 / 2),
         stage_bytes_per_us: jllm_metal::planner::STAGE_BYTES_PER_US,
     };

@@ -10,6 +10,8 @@ use crate::emu::{EmuDevice, find_emulator_library};
 use crate::shader::{self, Shader};
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 /// Metal wraps whole pages; Apple Silicon's are 16 KiB (the quant cache's `QTensor.PAGE` is the same number).
 pub const PAGE: usize = 16384;
@@ -184,7 +186,9 @@ pub struct Metal {
     dev: Box<dyn GpuDevice>,
     buffers: HashSet<BufHandle>,
     pipelines: HashMap<String, u32>,
-    allocated: u64,
+    /// Bytes of buffers created through this context, shared with [`DeviceLedger`] residents so the live value can be
+    /// read without borrowing the context.
+    allocated: Arc<AtomicU64>,
     downcalls: u64,
     dispatches: u64,
     /// Identifies the compiled kernel source (MetalTuner caches its decisions per device and source): Java's
@@ -217,7 +221,7 @@ impl Metal {
             dev,
             buffers: HashSet::new(),
             pipelines: HashMap::new(),
-            allocated: 0,
+            allocated: Arc::new(AtomicU64::new(0)),
             downcalls: 0,
             dispatches: 0,
             source_hash,
@@ -271,7 +275,12 @@ impl Metal {
     /// Bytes of the buffers [`new_buffer`](Self::new_buffer) has created: KV caches, activations, uploaded norms and
     /// tables (not the wrapped weights).
     pub fn allocated_bytes(&self) -> u64 {
-        self.allocated
+        self.allocated.load(Ordering::Relaxed)
+    }
+
+    /// The counter behind [`allocated_bytes`](Self::allocated_bytes), for a `DeviceLedger` resident.
+    pub fn allocated_counter(&self) -> Arc<AtomicU64> {
+        self.allocated.clone()
     }
 
     /// New shared buffer. With `zero == false` the contents are left uninitialised, which skips a memset (and the page
@@ -279,7 +288,7 @@ impl Metal {
     pub fn new_buffer_zeroed(&mut self, bytes: u64, zero: bool) -> Result<Buffer> {
         let len = bytes.max(16);
         let h = self.dev.buffer_new(len, zero).ok_or(MetalError::OutOfMemory(bytes))?;
-        self.allocated += len;
+        self.allocated.fetch_add(len, Ordering::Relaxed);
         Ok(self.track(h, bytes))
     }
 

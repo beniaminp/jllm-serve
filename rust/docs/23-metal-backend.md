@@ -272,7 +272,7 @@ so its golden is intentionally not compared).
 | Java `GgufMetalCheck` uses `MemorySegment` at offset 96 | Rust test places a slice at byte 96 inside a page-aligned `AlignedBuf` with spare pages | `Metal::wrap_range` page rounding needs the whole touched pages mapped |
 | X5 `prefillMatmuls` uses Java `Random(7)` and `key` strings | `Tuner::prefill_matmuls` uses `JavaRandom::new(7)`, probes with `n = 37` on the emulator and `n = 128` on a GPU, and the same per-shape cache keys | same decisions, quantities and logs; the emulator path reports agreement and keeps the exact f32 form because there are no GPU timings |
 | `java::Formatter` rounding issue in X5 unit test | expected value fixed to Java's `1.2e-07` (the formatter itself already matched Java) | the test had a wrong hand-written constant, not a code bug |
-| `MetalBackend.java` 3,436 lines including MLA/MoE/hybrid | `backend.rs` dense GQA decoder, wired by `ModelLoader.new_backend` for `backend=metal` / `auto` on macOS; MLA, MoE, per-layer head shapes and the hybrid/Mamba/Qwen3-Next backends return `Error::Unsupported` naming WP X4 | X3 is merged; X4 (MLAMetal, Hybrid/Mamba/Qwen3Next, MoeSplit) remains |
+| `MetalBackend.java` 3,436 lines including MLA/MoE/hybrid | `backend.rs` GQA + MLA decoders, per-layer head shapes, MoE with `MoeSplit` CPU experts, live expert re-placement and the memory planner, sparse decode attention, deepstack `forward_embeds`, flat / paged / streamed caches, wired by `ModelLoader.new_backend` for `backend=metal` / `auto` on macOS; the family backends are separate modules | the Rust model / slot split keeps shared buffers and weights in `MetalBackend`; Java-only q4 special-attention kernels and MLA mixed passes remain as in Java (see §23.6) |
 
 **Safety.** `backend.rs`, `streamed_kv.rs`, `kv_storage.rs` and `tuner.rs` contain no `unsafe` blocks. The only `unsafe`
 is in `device.rs` (`JMCmd: Send` with a SAFETY note: the command struct is only used with the context's mutex),
@@ -317,45 +317,53 @@ library is absent (build with `scripts/build-metal-emu.sh`, copy `libjllm_metal_
 * **X6**: `tests/tier_checks.rs` (port of `TierChecks.poolTiers` for Metal): F32/F16/Q8/Q8-rotated with a hot cap of 5
   blocks and a 2-block host tier in front of block files: committed blocks ≤ 5, evictions and demotions > 0, adoption of
   32 positions reloads from the tiers, and the paged logits equal the flat cache bit for bit.
+* **X2/X3/X4/X6/X8 completion** (`tests/metal_extensions.rs`, plus the hardware cases in `tests/hardware_parity.rs` and
+  `crates/jllm-media/tests/media_parity.rs`):
+  * `gemma4_per_layer_head_shapes_metal_matches_cpu` — tiny Gemma 4 local 64-wide / full 32-wide head shapes, f32 / f16
+    / q8 caches: CPU = Metal logits and argmax, decode continuation, no single saved-state format, q4 falls back to q8;
+  * `gemma4_d512_attention_family_metal_matches_cpu` — the same tiny config widened to 512-wide full layers: the generic
+    and d512 kernels agree with CPU;
+  * `sparse_decode_metal_matches_cpu_and_state_roundtrip` — a paged `tiny-glm4` cache with `KvSparse` on: Metal and CPU
+    select the same blocks per kv head, sparse logits agree (`~2e-6`), a saved/loaded cache recomputes summaries and
+    continues exactly with the same selection, and flat / q4 models fall back to dense attention with no sparse selection;
+  * `rebalance_experts_moves_whole_layers_to_hot_experts_and_back_to_gpu` and
+    `memory_tick_grows_the_hot_cap_and_memory_report_lists_the_plan` — live `rebalanceExperts` / `replaceExperts` moves
+    split experts from usage statistics, releases the old packed copies, restores replayability when all experts return
+    to the GPU, and `memoryTick` grows the pool's hot cap (3 → 5 blocks) with the load / grow / plan history in
+    `memory_report`;
+  * `vision_test_qwen3vl_deepstack_metal_matches_cpu` (emulator) and
+    `vision_test_qwen3vl_deepstack_metal_hardware_matches_cpu` (real GPU) — Qwen3-VL image embeddings with and without
+    the Qwen3-VL deepstack features agree with the CPU backend (`~7e-7` plain, `~6e-7` with deepstack) and the bad-length
+    error matches;
+  * hardware counterparts `hardware_gemma4_per_layer_and_d512_match_cpu`, `hardware_sparse_decode_matches_cpu`,
+    `hardware_rebalance_and_memory_plan_run` in `tests/hardware_parity.rs` run on the Apple M1 Pro.
 
 Commands run in `rust/` with Rust 1.97 (`PATH="$HOME/.cargo/bin:$PATH"`):
 
 | command | result |
 |---|---|
-| `cargo build --workspace` | success |
-| `cargo clippy -p jllm-metal` | success (only the pre-existing `jllm_metal.m` warning about an unused variable `b`) |
-| `cargo test -p jllm-metal` | **65 passed, 0 failed, 0 ignored**: 12 lib unit tests, 8 `emu_kernels`, 2 `expert_placement_check`, 2 `gguf_metal_check`, 11 `java_x5`, 8 `memory_planner`, 9 `metal_backend`, 3 `params`, 1 `tier_checks`, 9 `tuner_emu` |
+| `cargo build --workspace --all-targets` | success (pre-existing unused-import warning in `jllm-server`'s `console_tools` test) |
+| `cargo clippy -p jllm-metal --all-targets` | success (only the pre-existing `jllm_metal.m` unused `b`, `moe_split.rs` literal unwrap and `family_smoke.rs` loop / bool-assert warnings) |
+| `cargo test -p jllm-metal -p jllm-model` | **92 passed** in `jllm-metal` (0 failed, 0 ignored): 15 lib, 8 `emu_kernels`, 2 `emu_vision`, 2 `expert_placement_check`, 6 `family_smoke`, 2 `gguf_metal_check`, 8 `hardware_parity`, 11 `java_x5`, 8 `memory_planner`, 9 `metal_backend`, 5 `metal_extensions`, 6 `params`, 1 `tier_checks`, 9 `tuner_emu`; `jllm-model`: **134 passed**, 1 ignored (live network) |
 
-The emulator tests share the process-global `emu_lock()`, so they run one at a time; `metal_backend` and `tier_checks`
-take about 2.5 minutes each on the emulator. Tests that need the emulator library skip with the explicit message
+The emulator tests share the process-global `emu_lock()`, so they run one at a time; `metal_backend`, `metal_extensions`
+and `tier_checks` take about 2.5–3 minutes each on the emulator. Tests that need the emulator library skip with the explicit message
 `SKIP: libjllm_metal_emu not found ...` when it is absent. `gguf_metal_check` also skips individual format fixtures when
 `src/test/resources/gguf/<TYPE>.blocks` is missing; in this worktree all of them are present and the test ran all 13
 formats and the mixed matmul.
 
 ## 23.6 What is left
 
-* **X4 families**: DeepSeek MLA (`MlaMetal`), mixture-of-experts layers and the CPU-expert split (`MoeSplit`), hybrid
-  attention/SSM (`HybridMetalBackend`), Mamba (`MambaMetalBackend`) and Qwen3-Next (`Qwen3NextMetalBackend`). These
-  constructors return a clear `Unsupported` naming WP X4 today; `MetalBackend` runs dense grouped-query-attention
-  decoders (Llama, Mistral, Qwen2, Qwen3, Gemma, GLM-Phi dense variants with GQA) and is wired into `ModelLoader` for
-  `backend=metal` (and `auto` on macOS). The kernel writers for MoE
-  (`moe_up`, `moe_down`, tiles) are tested by `gguf_metal_check`; the host pass that routes tokens and splits experts is
-  part of X4.
-* **Sparse decode attention**: `MetalKvStorage` allocates and updates the key-summary buffers, but `gqa_run` still runs
-  dense attention over the selected blocks; the block selection path (docs/27) waits for the sparse backend work.
-* **Deepstack / multimodal Metal** (`forward_embeds` with deepstack features): returns `Unsupported` on the Metal text
-  backend until that part of X4 is ported (the vision encoder `ClipMetal` itself is V4 and merged).
-* **q4 KV on the GPU with special attention** and **per-layer head shapes** (Gemma 4): fall back to q8 / refused as in
-  Java; the q4 special kernels and per-shape plans are not written.
-* **Memory planner at runtime**: X5's planner/governor/ledger are ported and tested, but `MetalBackend` only registers
-  the paged pool in the ledger and uses the tier's hot cap; the live re-planning that moves experts while contexts grow
-  belongs to X4's MoE split.
-* **Real Apple Silicon (X8)**: every check above runs on the emulator. `macos.rs` / the Objective-C shim were compiled
-  only on macOS, not run on an Apple GPU here; performance parity, the `MetalDevice` path, `GgufMetalReal` and exactness
-  md5 are X8.
-* **X2 writers**: the dense, GQA, KV-store, attention, MoE, Mamba/MLA/Hybrid writers that compile are covered where used
-  by `gguf_metal_check` and `metal_backend`; the remaining family-specific writers (MLA store, Mamba scan, Qwen3Next)
-  are untested until X4.
-* **CPU side**: cross-backend acceptance against Java is limited to the CPU dense `CpuModel` state and forward checks in
-  `metal_backend`; the CPU paged backend (C5) and CPU MoE (C6b) are being ported in parallel, so the CPU half of
-  `TierChecks` / `MixedPassChecks` is covered on the Metal side only.
+* **MLA mixed passes** (`MetalBackend.forwardMixed` with latent attention) are rejected as in Java; MLA batched decode
+  works on flat caches and paged MLA is not offered (also as in Java).
+* **q4 special-attention kernels** (attention sinks / chunked / temperature) do not exist in Java either: `MetalBackend`
+  logs Java's note and falls back to q8 for gpt-oss and Llama 4; per-layer head shapes and Gemma 4 q4 also fall back to
+  q8 with Java's note. This is intentional parity, not a missing port.
+* **Real-weight smoke**: the local `unsloth_gemma-4-12b-it-GGUF` and Qwen3-VL model directories in the reference
+  checkout were empty, and the Qwen3-0.6B cache used by the exactness gate is not in this worktree; the 12B Gemma 4 /
+  real Qwen3-VL load-plus-token smoke and the md5 rerun therefore remain external-fixture checks. The tiny synthetic
+  Gemma 4 (including d512) and Qwen3-VL deepstack checks run on both the emulator and real Metal.
+* **Hardware MTP state paths**: tiny MTP greedy ids run on hardware (`hardware_parity`); the MTP state save / rollback /
+  copy paths and the remaining family state tests stay emulator-tested.
+* **CPU/Java cross-acceptance**: the CPU half of `TierChecks` / `MixedPassChecks` is covered by the C5/C6b CPU suites;
+  Java-vs-Rust byte/state checks remain in the CPU and Metal test suites separately rather than as one Java harness.

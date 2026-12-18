@@ -34,7 +34,7 @@ pub struct MetalKvStorage {
     pub(crate) sums: Vec<Buffer>,
     committed_blocks: AtomicUsize,
     /// The memory planner's state for this pool's model (docs/26).
-    pub governor: MemoryGovernor,
+    pub governor: Arc<MemoryGovernor>,
     ledger: Mutex<Option<Arc<dyn Resident>>>,
 }
 
@@ -83,7 +83,7 @@ impl MetalKvStorage {
             vals,
             sums,
             committed_blocks: AtomicUsize::new(0),
-            governor: MemoryGovernor::new(),
+            governor: Arc::new(MemoryGovernor::new()),
             ledger: Mutex::new(None),
         }))
     }
