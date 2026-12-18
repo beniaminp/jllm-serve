@@ -30,6 +30,98 @@ pub(crate) struct Q8 {
     decode_scores: Vec<f32>,
 }
 
+/// `d[v] = kb[v] as f32 * sc[v]` with NEON, bit-identical to the scalar loop (`i8 -> i16 -> i32 -> f32`, then one
+/// multiply by the scale). Used for the q8 key expansion of the tiled and decode attention kernels.
+#[cfg(target_arch = "aarch64")]
+#[target_feature(enable = "neon")]
+unsafe fn expand_key_chunk_neon(kb: &[i8], sc: &[f32], d: &mut [f32]) {
+    use std::arch::aarch64::*;
+    let n = d.len().min(kb.len()).min(sc.len());
+    let mut v = 0;
+    // SAFETY: every load/store is inside the three slices (`v + 8 <= n` in the loop and `v..n` in the tail), with
+    // unaligned vector accesses and baseline NEON.
+    unsafe {
+        while v + 8 <= n {
+            let x = vmovl_s8(vld1_s8(kb.as_ptr().add(v)));
+            let lo = vcvtq_f32_s32(vmovl_s16(vget_low_s16(x)));
+            let hi = vcvtq_f32_s32(vmovl_s16(vget_high_s16(x)));
+            vst1q_f32(d.as_mut_ptr().add(v), vmulq_f32(lo, vld1q_f32(sc.as_ptr().add(v))));
+            vst1q_f32(d.as_mut_ptr().add(v + 4), vmulq_f32(hi, vld1q_f32(sc.as_ptr().add(v + 4))));
+            v += 8;
+        }
+    }
+    for j in v..n {
+        d[j] = f32::from(kb[j]) * sc[j];
+    }
+}
+
+/// `d[v] = b[v] as f32 * sc` with NEON, bit-identical to the scalar loop.
+#[cfg(target_arch = "aarch64")]
+#[target_feature(enable = "neon")]
+unsafe fn expand_row_neon(b: &[i8], sc: f32, d: &mut [f32]) {
+    use std::arch::aarch64::*;
+    let n = d.len().min(b.len());
+    let scv = vdupq_n_f32(sc);
+    let mut v = 0;
+    // SAFETY: as in `expand_key_chunk_neon`; `scv` is a register broadcast of the scalar scale.
+    unsafe {
+        while v + 8 <= n {
+            let x = vmovl_s8(vld1_s8(b.as_ptr().add(v)));
+            let lo = vcvtq_f32_s32(vmovl_s16(vget_low_s16(x)));
+            let hi = vcvtq_f32_s32(vmovl_s16(vget_high_s16(x)));
+            vst1q_f32(d.as_mut_ptr().add(v), vmulq_f32(lo, scv));
+            vst1q_f32(d.as_mut_ptr().add(v + 4), vmulq_f32(hi, scv));
+            v += 8;
+        }
+    }
+    for j in v..n {
+        d[j] = f32::from(b[j]) * sc;
+    }
+}
+
+#[cfg(all(test, target_arch = "aarch64"))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn neon_q8_expansion_matches_the_scalar_loop_bit_for_bit() {
+        let mut r = 0x1234_5678_9abc_def1u64;
+        let mut rnd = || {
+            r ^= r << 13;
+            r ^= r >> 7;
+            r ^= r << 17;
+            r
+        };
+        for len in [1usize, 3, 7, 8, 9, 15, 16, 32, 65] {
+            let kb: Vec<i8> = (0..len).map(|_| (rnd() % 256) as u8 as i8).collect();
+            let sc: Vec<f32> = (0..len).map(|_| ((rnd() % 2000) as f32 - 1000.0) * 1e-3).collect();
+            let mut got = vec![0f32; len];
+            let mut want = vec![0f32; len];
+            // SAFETY: the test slices cover `len` elements and the kernel checks its bounds.
+            unsafe { expand_key_chunk_neon(&kb, &sc, &mut got) };
+            for j in 0..len {
+                want[j] = f32::from(kb[j]) * sc[j];
+            }
+            assert_eq!(
+                got.iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
+                want.iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
+                "keys len {len}"
+            );
+            let one = sc[0];
+            got.fill(0.0);
+            unsafe { expand_row_neon(&kb, one, &mut got) };
+            for j in 0..len {
+                want[j] = f32::from(kb[j]) * one;
+            }
+            assert_eq!(
+                got.iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
+                want.iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
+                "values len {len}"
+            );
+        }
+    }
+}
+
 fn max_abs(x: &[f32]) -> f32 {
     let mut m = 0f32;
     for &v in x {
@@ -87,6 +179,14 @@ impl Q8 {
             for i in 0..hd {
                 let kb: &[i8; CHUNK] = kc[src + i * CHUNK..src + (i + 1) * CHUNK].try_into().unwrap();
                 let d: &mut [f32; CHUNK] = (&mut dst[o + i * CHUNK..o + (i + 1) * CHUNK]).try_into().unwrap();
+                #[cfg(target_arch = "aarch64")]
+                {
+                    // SAFETY: `kb` and `sc` / `d` are CHUNK elements long; the NEON loop handles the first
+                    // CHUNK / 8 * 8 elements with the same per-element multiply as the scalar loop.
+                    unsafe { expand_key_chunk_neon(kb, sc, d) };
+                    continue;
+                }
+                #[cfg(not(target_arch = "aarch64"))]
                 for v in 0..CHUNK {
                     d[v] = f32::from(kb[v]) * sc[v];
                 }
@@ -100,7 +200,16 @@ impl Q8 {
         for s in s0..s1 {
             let src = s * self.g.kv_dim + g * self.g.head_dim + i0;
             let sc = self.val_scale[layer][s * self.g.kv_heads + g];
-            for (d, &b) in dst[(s - s0) * w..(s - s0 + 1) * w].iter_mut().zip(&self.val[layer][src..src + w]) {
+            let out = &mut dst[(s - s0) * w..(s - s0 + 1) * w];
+            let src_bytes = &self.val[layer][src..src + w];
+            #[cfg(target_arch = "aarch64")]
+            {
+                // SAFETY: both slices have length `w`; the NEON loop covers the multiple of 8, the tail is scalar.
+                unsafe { expand_row_neon(src_bytes, sc, out) };
+                continue;
+            }
+            #[cfg(not(target_arch = "aarch64"))]
+            for (d, &b) in out.iter_mut().zip(src_bytes) {
                 *d = f32::from(b) * sc;
             }
         }

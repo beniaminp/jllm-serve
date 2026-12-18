@@ -471,6 +471,28 @@ fn serve_starts_and_answers_health() {
 }
 
 #[test]
+fn cpu_pin_option_is_validated_and_does_not_change_the_java_usage_text() {
+    let cwd = TempDir::new("pin");
+    let out = run(cwd.path(), &["--cpu-pin", "bogus"], None);
+    assert_eq!(out.status.code(), Some(2), "{}", text(&out.stderr));
+    assert!(text(&out.stderr).starts_with("--cpu-pin: "), "{}", text(&out.stderr));
+    let out = run(cwd.path(), &["--cpu-pin"], None);
+    assert_eq!(out.status.code(), Some(2), "{}", text(&out.stderr));
+    assert!(text(&out.stderr).contains("--cpu-pin needs a value"), "{}", text(&out.stderr));
+    let out = run(cwd.path(), &["--cpu-pin=off", "--help"], None);
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+    assert_eq!(text(&out.stderr), format!("CPU pinning: off\n{USAGE}\n"));
+    let out = run(cwd.path(), &["--help"], None);
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+    assert_eq!(text(&out.stderr), format!("{USAGE}\n"));
+    let out = run(cwd.path(), &["--cpu-pin", "auto", "--help"], None);
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+    let err = text(&out.stderr);
+    assert!(err.starts_with("CPU pinning: on ("), "{err}");
+    assert!(err.ends_with(&format!("{USAGE}\n")), "{err}");
+}
+
+#[test]
 fn transcribe_tiny_whisper_when_present() {
     let audio_dir = manifest().join("../../../src/test/resources/audio");
     let whisper = audio_dir.join("tiny-whisper");

@@ -139,6 +139,20 @@ pub fn dot_rows(level: Level, w: &QTensor, r0: usize, r1: usize, act: &Activatio
         d: unsafe { act.d().as_ptr().add(x_block) },
         s: unsafe { act.s().as_ptr().add(x_block) },
     };
+    #[cfg(target_arch = "aarch64")]
+    {
+        let rowsf = match level {
+            Level::Neon => arm::neon::rows(t),
+            Level::NeonDotprod => arm::dotprod::rows(t),
+            _ => None,
+        };
+        if let Some(rf) = rowsf {
+            // SAFETY: the row range and activation were checked above, `out` holds `r1 - r0` floats, and the rows'
+            // blocks and scales lie inside `data` (asserted above); the level is supported by this CPU.
+            unsafe { rf(data.as_ptr(), w.scales_offset(), r0, r1, cols, &x, out.as_mut_ptr(), accumulate) };
+            return;
+        }
+    }
     for r in r0..r1 {
         // SAFETY: row r's blocks and scales lie inside `data` (asserted above), the activation has the blocks the row
         // multiplies, and `level` is supported by this CPU, so the kernel's target features exist.

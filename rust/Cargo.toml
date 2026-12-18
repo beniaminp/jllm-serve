@@ -33,6 +33,9 @@ jllm-engine = { path = "crates/jllm-engine" }
 jllm-media = { path = "crates/jllm-media" }
 jllm-server = { path = "crates/jllm-server" }
 
+# Tuned in C8 (docs/45-cpu-performance.md): one codegen unit and thin LTO let the CPU kernels inline across the
+# hot modules, debug line tables stay for profiling. Optional profile-guided builds use scripts/rust-pgo.sh with
+# `-Cprofile-generate` / `-Cprofile-use` (profiles of the same flags, trained on the CPU backend).
 [profile.release]
 debug = 1
 codegen-units = 1

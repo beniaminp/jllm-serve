@@ -17,7 +17,6 @@ use std::io::{Read, Write};
 
 use super::attention::{AttnOpts, KvRows, attend};
 use super::cache::Flat;
-use super::kernels::half_fast;
 use super::{CHUNK, Geom};
 use crate::pool::ThreadPool;
 use jllm_base::{Error, Result};
@@ -128,13 +127,21 @@ impl KvRows for Q4 {
         for s in s0..s1 {
             let src = s * (kvd / 2) + g * (hd / 2);
             let so = (s * self.g.kv_heads + g) * self.groups;
-            for i in i0..i1 {
-                let gi = i / q4::GROUP;
-                let j = i % q4::GROUP;
+            let out = &mut dst[(s - s0) * w..(s - s0 + 1) * w];
+            let mut e = i0;
+            while e < i1 {
+                let gi = e / q4::GROUP;
+                let ge = i1.min((gi + 1) * q4::GROUP);
                 let sc = f16_to_f32(self.val_scale[layer][so + gi]);
-                let b = self.val[layer][src + gi * 16 + (j & 15)];
-                let code = if j >= 16 { b >> 4 } else { b & 15 };
-                dst[(s - s0) * w + (i - i0)] = (f32::from(code) - 7.5) * sc;
+                let bytes = &self.val[layer][src + gi * 16..src + gi * 16 + 16];
+                let mut j = e % q4::GROUP;
+                while e < ge {
+                    let b = bytes[j & 15];
+                    let code = if j >= 16 { b >> 4 } else { b & 15 };
+                    out[e - i0] = (f32::from(code) - 7.5) * sc;
+                    e += 1;
+                    j += 1;
+                }
             }
         }
     }
@@ -175,9 +182,9 @@ impl KvRows for Q4 {
         let hd = self.g.head_dim;
         let src = if values { &self.ring_v[layer] } else { &self.ring_k[layer] };
         let o = (s % self.ring_cap) * self.g.kv_dim + g * hd;
-        for (d, &h) in dst[..hd].iter_mut().zip(&src[o..o + hd]) {
-            *d = half_fast(h);
-        }
+        // Same bits as the scalar `half_fast` loop, with the NEON / AVX2 widening kernel (this is the q4 recent
+        // window's row read, once per key and kv head of a decode step).
+        super::kernels::widen_halves(&src[o..o + hd], &mut dst[..hd]);
     }
 }
 

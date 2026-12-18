@@ -236,6 +236,7 @@ pub fn half_fast(h: u16) -> f32 {
 }
 
 #[inline(always)]
+#[allow(dead_code)] // the scalar reference; on AArch64 the NEON kernel is used
 fn widen_halves_imp(src: &[u16], dst: &mut [f32]) {
     for (d, &h) in dst.iter_mut().zip(src) {
         *d = half_fast(h);
@@ -277,6 +278,51 @@ unsafe fn widen_halves_avx2(src: &[u16], dst: &mut [f32]) {
     }
 }
 
+/// NEON form of [`half_fast`] on 8 halves at a time (two 4-lane vectors): the same shifts, masks, integer add and
+/// one exact float subtraction / select, so the bits are identical to [`half_fast`] for every input, including the
+/// Java-style "large finite" value for inf / NaN.
+#[cfg(target_arch = "aarch64")]
+#[target_feature(enable = "neon")]
+unsafe fn widen_halves_neon(src: &[u16], dst: &mut [f32]) {
+    use std::arch::aarch64::*;
+    let n = src.len().min(dst.len());
+    let mut i = 0;
+    // SAFETY: baseline NEON is always present on AArch64; every load reads 4 (or 8) u16 at `src[i..]`, every store
+    // writes the same count of f32 at `dst[i..]`, with `i + count <= n <= src.len(), dst.len()`.
+    unsafe {
+        let exp_mask = vdupq_n_u32(EXP_MASK);
+        let em_mask = vdupq_n_u32(0x0FFF_E000);
+        let rebias = vdupq_n_u32(REBIAS);
+        let rebias_sub = vdupq_n_u32(REBIAS + (1 << 23));
+        let sign = vdupq_n_u32(SIGN);
+        let magic = vdupq_n_f32(SUB_MAGIC);
+        let zero = vdupq_n_u32(0);
+        let store = |x: uint32x4_t, p: *mut f32| {
+            let em = vandq_u32(vshlq_n_u32(x, 13), em_mask);
+            let normal = vaddq_u32(em, rebias);
+            let sub = vsubq_f32(vreinterpretq_f32_u32(vaddq_u32(em, rebias_sub)), magic);
+            let is_sub = vceqq_u32(vandq_u32(em, exp_mask), zero);
+            let bits = vbslq_u32(is_sub, vreinterpretq_u32_f32(sub), normal);
+            let out = vorrq_u32(bits, vandq_u32(vshlq_n_u32(x, 16), sign));
+            vst1q_f32(p, vreinterpretq_f32_u32(out));
+        };
+        while i + 8 <= n {
+            let h0 = vld1_u16(src.as_ptr().add(i));
+            let h1 = vld1_u16(src.as_ptr().add(i + 4));
+            store(vmovl_u16(h0), dst.as_mut_ptr().add(i));
+            store(vmovl_u16(h1), dst.as_mut_ptr().add(i + 4));
+            i += 8;
+        }
+        while i + 4 <= n {
+            store(vmovl_u16(vld1_u16(src.as_ptr().add(i))), dst.as_mut_ptr().add(i));
+            i += 4;
+        }
+    }
+    for j in i..n {
+        dst[j] = half_fast(src[j]);
+    }
+}
+
 /// `dst[i] = half_fast(src[i])`. The cache layouts call this through `dyn KvRows`, so it is not inlined into the AVX2 copy of
 /// the tile tasks and needs its own run-time dispatch (the baseline loop is scalar and made f16 decode twice as slow as f32).
 /// Integer shifts and one exact float subtraction: the bits do not depend on the copy.
@@ -286,6 +332,12 @@ pub fn widen_halves(src: &[u16], dst: &mut [f32]) {
         // SAFETY: AVX2 was detected on this CPU.
         return unsafe { widen_halves_avx2(src, dst) };
     }
+    #[cfg(target_arch = "aarch64")]
+    {
+        // SAFETY: NEON is baseline on AArch64 and the kernel checks the slice lengths.
+        unsafe { widen_halves_neon(src, dst) };
+    }
+    #[cfg(not(target_arch = "aarch64"))]
     widen_halves_imp(src, dst)
 }
 
