@@ -237,7 +237,7 @@ is identical to `dot4`/`dot4x4`; a new unit test (`dot4x4_matches_dot4_bit_for_b
 after. After the fix CPU prefill is 332–338 tok/s (matching Java's 316–330), with no change to the Metal
 numbers.
 
-### 43.5.1 Post-merge rerun (2026-12-18, final `main`)
+### 43.5.2 Post-merge rerun (2026-12-18, final `main`)
 
 After C8 and the Metal gap fixes were merged, the same commands were rerun on the shared machine (load average
 5–10; Qwen3-0.6B Q4_0 cache under `rust/fixtures/cache`, release binary built from final `main`, Java 26 classes

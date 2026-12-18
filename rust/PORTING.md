@@ -105,7 +105,7 @@ The last commit on `main` includes the complete Rust port; `cargo test --workspa
 - The final same-machine Java 26 vs Rust comparison on Qwen3-0.6B (CPU `scripts/cpu-validate-rust.sh`: Rust
   int8/f32 389.4 prefill / 110.2 decode tok/s vs Java 323.5 / 104.0; Metal paired runs at load ≈ 6–10: prefill
   1930 vs 1923, decode 117 vs 129 tok/s — Java faster on Metal decode in this shared-load run; the earlier X8
-  hardware run showed parity) is recorded in `rust/docs/43-hardware-parity.md` §43.5.1 and the CPU table of
+  hardware run showed parity) is recorded in `rust/docs/43-hardware-parity.md` §43.5.2 and the CPU table of
   `rust/docs/46-cpu-performance.md`.
 - Large test inputs (model files, the Metal emulator library, Hugging Face tokenizers) live in the
   git-ignored `fixtures/cache/`; recreate them with `cargo run -p xtask -- fetch-models` and
