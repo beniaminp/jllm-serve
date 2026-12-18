@@ -66,10 +66,35 @@ macro_rules! level_mod {
             unsafe fn s8(v: uint8x16_t) -> int8x16_t {
                 vreinterpretq_s8_u8(v)
             }
+            /// The f16 at `p` widened with the bit arithmetic of `jllm_formats::halves::f16_to_f32`, inlined here:
+            /// the hot loops call it once per 32-weight block, and a cross-crate call there costs more than the
+            /// conversion itself (the SWAR form matches the scalar and all other levels bit for bit).
             #[target_feature(enable = $feat)]
             #[inline]
             unsafe fn h16(p: *const u8) -> f32 {
-                f16(sl(p, 2))
+                let h = u16::from_le(std::ptr::read_unaligned(p as *const u16)) as u32;
+                let sign = (h & 0x8000) << 16;
+                let exp = (h >> 10) & 0x1f;
+                let man = h & 0x3ff;
+                let bits = if exp == 0 {
+                    if man == 0 {
+                        sign
+                    } else {
+                        // exact: mant * 2^-24, as the C library computes it
+                        ((man as f32) * 5.960_464_5e-8f32).to_bits() | sign
+                    }
+                } else if exp == 31 {
+                    sign | 0x7f80_0000 | (man << 13)
+                } else {
+                    sign | ((exp + 112) << 23) | (man << 13)
+                };
+                f32::from_bits(bits)
+            }
+
+            #[target_feature(enable = $feat)]
+            #[inline]
+            unsafe fn f32_at(p: *const u8) -> f32 {
+                f32::from_bits(u32::from_le(std::ptr::read_unaligned(p as *const u32)))
             }
             #[target_feature(enable = $feat)]
             #[inline]
@@ -92,47 +117,202 @@ macro_rules! level_mod {
                 vandq_u8(vtstq_u8(sel, vld1q_u8(BITS.as_ptr())), vdupq_n_u8(16))
             }
 
+            /// Q4_0 / Q4_0G: `STRIDE` bytes per 32-weight block, nibble bytes at offset `QOFF`; `ENGINE` selects the
+            /// engine layout (scales in a separate f32 region at `sc`, addressed by block) versus the GGUF block
+            /// layout (f16 scale at the block start). The layout choices are const generics so every monomorphized
+            /// kernel has no per-block branches or stride multiplies, as the inlined C functions of `rows_*` in
+            /// `jllm_cpu.c`. Two blocks per iteration go into the two accumulators, even blocks to `a0` and odd ones
+            /// to `a1` in ascending order, bit-identical to the single-block loop.
             #[target_feature(enable = $feat)]
-            unsafe fn q4_0_core(blk0: *const u8, stride: usize, qoff: usize, sc: *const u8, nb: usize, x: &X) -> f32 {
+            unsafe fn q4_0_core<const STRIDE: usize, const QOFF: usize, const ENGINE: bool>(
+                blk0: *const u8, sc: *const u8, nb: usize, x: &X,
+            ) -> f32 {
                 let m4 = vdupq_n_u8(0x0F);
                 let c8 = vdupq_n_s8(8);
                 let (mut a0, mut a1) = (vdupq_n_f32(0.0), vdupq_n_f32(0.0));
-                for b in 0..nb {
-                    let k = blk0.add(b * stride);
-                    let r = ld(k.add(qoff));
+                let q4_block = |b: usize| -> (int32x4_t, f32) {
+                    let k = blk0.add(b * STRIDE);
+                    let r = ld(k.add(QOFF));
                     let xb = x.q.add(b * QK);
                     let mut p = dot16(zero(), vsubq_s8(s8(vandq_u8(r, m4)), c8), ldx(xb));
                     p = dot16(p, vsubq_s8(s8(vshrq_n_u8(r, 4)), c8), ldx(xb.add(16)));
-                    let w = if sc.is_null() { h16(k) } else { ld_f32(sl(sc.add(4 * b), 4)) };
-                    let f = w * *x.d.add(b);
-                    if b & 1 == 0 { a0 = fma(a0, p, f) } else { a1 = fma(a1, p, f) }
+                    let w = if ENGINE { f32_at(sc.add(4 * b)) } else { h16(k) };
+                    (p, w * *x.d.add(b))
+                };
+                let mut b = 0;
+                // four blocks per iteration: a0 takes b then b+2, a1 takes b+1 then b+3 (same ascending order as
+                // the single-block loop, so the bits do not change); loads of the group are independent
+                while b + 4 <= nb {
+                    let (p0, f0) = q4_block(b);
+                    let (p1, f1) = q4_block(b + 1);
+                    let (p2, f2) = q4_block(b + 2);
+                    let (p3, f3) = q4_block(b + 3);
+                    a0 = fma(a0, p0, f0);
+                    a1 = fma(a1, p1, f1);
+                    a0 = fma(a0, p2, f2);
+                    a1 = fma(a1, p3, f3);
+                    b += 4;
+                }
+                if b + 2 <= nb {
+                    let (p0, f0) = q4_block(b);
+                    let (p1, f1) = q4_block(b + 1);
+                    a0 = fma(a0, p0, f0);
+                    a1 = fma(a1, p1, f1);
+                    b += 2;
+                }
+                if b < nb {
+                    let (p0, f0) = q4_block(b);
+                    a0 = fma(a0, p0, f0);
                 }
                 hsum(a0, a1)
             }
 
             #[target_feature(enable = $feat)]
-            unsafe fn q8_0_core(blk0: *const u8, stride: usize, qoff: usize, sc: *const u8, nb: usize, x: &X) -> f32 {
+            unsafe fn q8_0_core<const STRIDE: usize, const QOFF: usize, const ENGINE: bool>(
+                blk0: *const u8, sc: *const u8, nb: usize, x: &X,
+            ) -> f32 {
                 let (mut a0, mut a1) = (vdupq_n_f32(0.0), vdupq_n_f32(0.0));
-                for b in 0..nb {
-                    let k = blk0.add(b * stride);
-                    let w = k.add(qoff) as *const i8;
+                let q8_block = |b: usize| -> (int32x4_t, f32) {
+                    let k = blk0.add(b * STRIDE);
+                    let wp = k.add(QOFF) as *const i8;
                     let xb = x.q.add(b * QK);
-                    let p = dot16(dot16(zero(), ldx(w), ldx(xb)), ldx(w.add(16)), ldx(xb.add(16)));
-                    let ws = if sc.is_null() { h16(k) } else { ld_f32(sl(sc.add(4 * b), 4)) };
-                    let f = ws * *x.d.add(b);
-                    if b & 1 == 0 { a0 = fma(a0, p, f) } else { a1 = fma(a1, p, f) }
+                    let p = dot16(dot16(zero(), ldx(wp), ldx(xb)), ldx(wp.add(16)), ldx(xb.add(16)));
+                    let w = if ENGINE { f32_at(sc.add(4 * b)) } else { h16(k) };
+                    (p, w * *x.d.add(b))
+                };
+                let mut b = 0;
+                while b + 4 <= nb {
+                    let (p0, f0) = q8_block(b);
+                    let (p1, f1) = q8_block(b + 1);
+                    let (p2, f2) = q8_block(b + 2);
+                    let (p3, f3) = q8_block(b + 3);
+                    a0 = fma(a0, p0, f0);
+                    a1 = fma(a1, p1, f1);
+                    a0 = fma(a0, p2, f2);
+                    a1 = fma(a1, p3, f3);
+                    b += 4;
+                }
+                if b + 2 <= nb {
+                    let (p0, f0) = q8_block(b);
+                    let (p1, f1) = q8_block(b + 1);
+                    a0 = fma(a0, p0, f0);
+                    a1 = fma(a1, p1, f1);
+                    b += 2;
+                }
+                if b < nb {
+                    let (p0, f0) = q8_block(b);
+                    a0 = fma(a0, p0, f0);
                 }
                 hsum(a0, a1)
             }
 
             #[target_feature(enable = $feat)]
-            unsafe fn q4_0(blk: *const u8, sc: *const u8, nb: usize, x: &X) -> f32 { q4_0_core(blk, 16, 0, sc, nb, x) }
+            unsafe fn q4_0(blk: *const u8, sc: *const u8, nb: usize, x: &X) -> f32 { q4_0_core::<16, 0, true>(blk, sc, nb, x) }
             #[target_feature(enable = $feat)]
-            unsafe fn q8_0(blk: *const u8, sc: *const u8, nb: usize, x: &X) -> f32 { q8_0_core(blk, 32, 0, sc, nb, x) }
+            unsafe fn q8_0(blk: *const u8, sc: *const u8, nb: usize, x: &X) -> f32 { q8_0_core::<32, 0, true>(blk, sc, nb, x) }
             #[target_feature(enable = $feat)]
-            unsafe fn q4_0g(blk: *const u8, _s: *const u8, nb: usize, x: &X) -> f32 { q4_0_core(blk, 18, 2, std::ptr::null(), nb, x) }
+            unsafe fn q4_0g(blk: *const u8, _s: *const u8, nb: usize, x: &X) -> f32 {
+                q4_0_core::<18, 2, false>(blk, std::ptr::null(), nb, x)
+            }
             #[target_feature(enable = $feat)]
-            unsafe fn q8_0g(blk: *const u8, _s: *const u8, nb: usize, x: &X) -> f32 { q8_0_core(blk, 34, 2, std::ptr::null(), nb, x) }
+            unsafe fn q8_0g(blk: *const u8, _s: *const u8, nb: usize, x: &X) -> f32 {
+                q8_0_core::<34, 2, false>(blk, std::ptr::null(), nb, x)
+            }
+
+            // Whole-row-range kernels: the row loop stays inside the target-feature function instead of an
+            // indirect `DotFn` call per row (the C library's `rows_*` functions).
+            #[target_feature(enable = $feat)]
+            unsafe fn rows_q4_engine<const STRIDE: usize, const QOFF: usize>(
+                w: *const u8, soff: usize, r0: usize, r1: usize, cols: usize, x: &X, out: *mut f32, acc: bool,
+            ) {
+                let nb = cols / QK;
+                let (rb, sb) = (nb * STRIDE, nb * 4);
+                for r in r0..r1 {
+                    let v = q4_0_core::<STRIDE, QOFF, true>(w.add(r * rb), w.add(soff + r * sb), nb, x);
+                    let o = out.add(r - r0);
+                    *o = if acc { *o + v } else { v };
+                }
+            }
+            #[target_feature(enable = $feat)]
+            unsafe fn rows_q8_engine<const STRIDE: usize, const QOFF: usize>(
+                w: *const u8, soff: usize, r0: usize, r1: usize, cols: usize, x: &X, out: *mut f32, acc: bool,
+            ) {
+                let nb = cols / QK;
+                let (rb, sb) = (nb * STRIDE, nb * 4);
+                for r in r0..r1 {
+                    let v = q8_0_core::<STRIDE, QOFF, true>(w.add(r * rb), w.add(soff + r * sb), nb, x);
+                    let o = out.add(r - r0);
+                    *o = if acc { *o + v } else { v };
+                }
+            }
+            #[target_feature(enable = $feat)]
+            unsafe fn rows_q4_gguf<const STRIDE: usize, const QOFF: usize>(
+                w: *const u8, _soff: usize, r0: usize, r1: usize, cols: usize, x: &X, out: *mut f32, acc: bool,
+            ) {
+                let nb = cols / QK;
+                let rb = nb * STRIDE;
+                for r in r0..r1 {
+                    let v = q4_0_core::<STRIDE, QOFF, false>(w.add(r * rb), std::ptr::null(), nb, x);
+                    let o = out.add(r - r0);
+                    *o = if acc { *o + v } else { v };
+                }
+            }
+            #[target_feature(enable = $feat)]
+            unsafe fn rows_q8_gguf<const STRIDE: usize, const QOFF: usize>(
+                w: *const u8, _soff: usize, r0: usize, r1: usize, cols: usize, x: &X, out: *mut f32, acc: bool,
+            ) {
+                let nb = cols / QK;
+                let rb = nb * STRIDE;
+                for r in r0..r1 {
+                    let v = q8_0_core::<STRIDE, QOFF, false>(w.add(r * rb), std::ptr::null(), nb, x);
+                    let o = out.add(r - r0);
+                    *o = if acc { *o + v } else { v };
+                }
+            }
+            #[target_feature(enable = $feat)]
+            unsafe fn rows_q4_0(w: *const u8, soff: usize, r0: usize, r1: usize, cols: usize, x: &X, out: *mut f32, acc: bool) {
+                rows_q4_engine::<16, 0>(w, soff, r0, r1, cols, x, out, acc)
+            }
+            #[target_feature(enable = $feat)]
+            unsafe fn rows_q8_0(w: *const u8, soff: usize, r0: usize, r1: usize, cols: usize, x: &X, out: *mut f32, acc: bool) {
+                rows_q8_engine::<32, 0>(w, soff, r0, r1, cols, x, out, acc)
+            }
+            #[target_feature(enable = $feat)]
+            unsafe fn rows_q4_0g(w: *const u8, soff: usize, r0: usize, r1: usize, cols: usize, x: &X, out: *mut f32, acc: bool) {
+                rows_q4_gguf::<18, 2>(w, soff, r0, r1, cols, x, out, acc)
+            }
+            #[target_feature(enable = $feat)]
+            unsafe fn rows_q8_0g(w: *const u8, soff: usize, r0: usize, r1: usize, cols: usize, x: &X, out: *mut f32, acc: bool) {
+                rows_q8_gguf::<34, 2>(w, soff, r0, r1, cols, x, out, acc)
+            }
+            #[target_feature(enable = $feat)]
+            unsafe fn rows_q41<const Q5: bool>(w: *const u8, _soff: usize, r0: usize, r1: usize, cols: usize, x: &X, out: *mut f32, acc: bool) {
+                let nb = cols / QK;
+                let rb = nb * if Q5 { 24 } else { 20 };
+                for r in r0..r1 {
+                    let v = q41_core::<Q5>(w.add(r * rb), nb, x);
+                    let o = out.add(r - r0);
+                    *o = if acc { *o + v } else { v };
+                }
+            }
+            #[target_feature(enable = $feat)]
+            unsafe fn rows_q4_1(w: *const u8, soff: usize, r0: usize, r1: usize, cols: usize, x: &X, out: *mut f32, acc: bool) {
+                rows_q41::<false>(w, soff, r0, r1, cols, x, out, acc)
+            }
+            #[target_feature(enable = $feat)]
+            unsafe fn rows_q5_1(w: *const u8, soff: usize, r0: usize, r1: usize, cols: usize, x: &X, out: *mut f32, acc: bool) {
+                rows_q41::<true>(w, soff, r0, r1, cols, x, out, acc)
+            }
+            #[target_feature(enable = $feat)]
+            unsafe fn rows_q6_k(w: *const u8, _soff: usize, r0: usize, r1: usize, cols: usize, x: &X, out: *mut f32, acc: bool) {
+                let nsb = cols / QK_K;
+                let rb = nsb * 210;
+                for r in r0..r1 {
+                    let v = q6_k(w.add(r * rb), std::ptr::null(), nsb, x);
+                    let o = out.add(r - r0);
+                    *o = if acc { *o + v } else { v };
+                }
+            }
 
             #[target_feature(enable = $feat)]
             unsafe fn q4_k(blk: *const u8, _s: *const u8, nsb: usize, x: &X) -> f32 {
@@ -226,16 +406,16 @@ macro_rules! level_mod {
             }
 
             #[target_feature(enable = $feat)]
-            unsafe fn q41_core(q: *const u8, nb: usize, x: &X, q5: bool) -> f32 {
+            unsafe fn q41_core<const Q5: bool>(q: *const u8, nb: usize, x: &X) -> f32 {
                 let m4 = vdupq_n_u8(0x0F);
                 let mut acc = vdupq_n_f32(0.0);
                 let mut minus = 0f32;
-                let bytes = if q5 { 24 } else { 20 };
+                let bytes = if Q5 { 24usize } else { 20usize };
                 for b in 0..nb {
                     let k = q.add(b * bytes);
-                    let r = ld(k.add(if q5 { 8 } else { 4 }));
+                    let r = ld(k.add(if Q5 { 8 } else { 4 }));
                     let (mut lo, mut hi) = (vandq_u8(r, m4), vshrq_n_u8(r, 4));
-                    if q5 {
+                    if Q5 {
                         let qhv = ld(k.add(4));
                         lo = vorrq_u8(lo, qh_bits(qhv, false));
                         hi = vorrq_u8(hi, qh_bits(qhv, true));
@@ -249,9 +429,9 @@ macro_rules! level_mod {
                 vaddvq_f32(acc) + minus
             }
             #[target_feature(enable = $feat)]
-            unsafe fn q4_1(blk: *const u8, _s: *const u8, nb: usize, x: &X) -> f32 { q41_core(blk, nb, x, false) }
+            unsafe fn q4_1(blk: *const u8, _s: *const u8, nb: usize, x: &X) -> f32 { q41_core::<false>(blk, nb, x) }
             #[target_feature(enable = $feat)]
-            unsafe fn q5_1(blk: *const u8, _s: *const u8, nb: usize, x: &X) -> f32 { q41_core(blk, nb, x, true) }
+            unsafe fn q5_1(blk: *const u8, _s: *const u8, nb: usize, x: &X) -> f32 { q41_core::<true>(blk, nb, x) }
 
             #[target_feature(enable = $feat)]
             unsafe fn q5_0(blk: *const u8, _s: *const u8, nb: usize, x: &X) -> f32 {
@@ -347,6 +527,19 @@ macro_rules! level_mod {
                     }
                 }
                 vaddvq_f32(acc)
+            }
+
+            pub fn rows(t: QType) -> Option<RowsFn> {
+                Some(match t {
+                    QType::Q4_0 => rows_q4_0 as RowsFn,
+                    QType::Q8_0 => rows_q8_0 as RowsFn,
+                    QType::Q4_0G => rows_q4_0g as RowsFn,
+                    QType::Q8_0G => rows_q8_0g as RowsFn,
+                    QType::Q4_1 => rows_q4_1 as RowsFn,
+                    QType::Q5_1 => rows_q5_1 as RowsFn,
+                    QType::Q6_K => rows_q6_k as RowsFn,
+                    _ => return None,
+                })
             }
 
             pub fn kernel(t: QType) -> Option<DotFn> {

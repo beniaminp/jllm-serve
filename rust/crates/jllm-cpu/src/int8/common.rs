@@ -25,6 +25,11 @@ pub struct X {
 /// null), `nb` the number of 32-blocks (super-blocks for the K types).
 pub type DotFn = unsafe fn(blk: *const u8, sc: *const u8, nb: usize, x: &X) -> f32;
 
+/// A whole row range in one call, matching the C library's `rows_*` functions: writes `out[r - r0] (+)= dot(row r, x)`
+/// for `r0 <= r < r1`. The AArch64 kernels use this to keep the kernel loop instead of an indirect call per row.
+pub type RowsFn =
+    unsafe fn(w: *const u8, scales_off: usize, r0: usize, r1: usize, cols: usize, x: &X, out: *mut f32, acc: bool);
+
 #[inline(always)]
 pub fn f16(p: &[u8]) -> f32 {
     f16_to_f32(u16::from_le_bytes([p[0], p[1]]))

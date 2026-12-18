@@ -873,17 +873,32 @@ impl ModelLoader {
         } else {
             std::thread::available_parallelism().map_or(1, |n| n.get())
         };
-        // Before any CPU matmul exists (slots read the process-wide setting in `CpuMatmul::new`): the numeric setting
-        // always applies; `auto` takes the measured default here because the Rust port has no timing probe (Java
-        // `CpuBackend.configureBatchInt8Rows` lines 673-679).
-        let few_rows = s.get("backend.cpu.batch-int8-rows")?.trim().to_string();
-        if !few_rows.eq_ignore_ascii_case("auto")
-            || (backend_name == "cpu"
-                && !s.get("backend.cpu.int8-activations")?.trim().eq_ignore_ascii_case("false"))
+        // Java `ModelLoader.newBackend`: before any CPU matmul exists, apply the process-wide few-rows setting and
+        // resolve the int8-activations probe on these weights (cached per weights like Java's WeakHashMaps).
+        let int8_setting = s.get("backend.cpu.int8-activations")?.to_string();
+        let few_setting = s.get("backend.cpu.batch-int8-rows")?.trim().to_string();
+        if !few_setting.eq_ignore_ascii_case("auto")
+            || (backend_name == "cpu" && !int8_setting.trim().eq_ignore_ascii_case("false"))
         {
-            let rows = Self::batch_int8_rows(s)?;
+            let rows = if few_setting.eq_ignore_ascii_case("auto") {
+                jllm_cpu::probe::batch_rows(weights, threads)
+            } else {
+                few_setting.parse::<usize>().map_err(|_| {
+                    Error::invalid(format!("backend.cpu.batch-int8-rows must be auto or 0 (off) .. 64, got '{}'", few_setting))
+                })?
+            };
             jllm_cpu::CpuModel::configure_batch_int8_rows(rows);
         }
+        let int8 = match int8_setting.trim().to_lowercase().as_str() {
+            "true" => true,
+            "false" => false,
+            "auto" => jllm_cpu::probe::int8_faster(weights, threads),
+            _ => {
+                return Err(Error::invalid(format!(
+                    "backend.cpu.int8-activations must be auto, true or false, got '{int8_setting}'"
+                )));
+            }
+        };
         let kv_dtype = KvDtype::parse(s.get("backend.kv-dtype")?)?;
         jllm_kv::dtype::set_q4_recent(s.get_int("backend.kv-q4-recent")?)?;
         jllm_kv::dtype::set_q8_rotate(s.get_bool("backend.kv-q8-rotate")?);
@@ -931,7 +946,6 @@ impl ModelLoader {
             if backend_name != "cpu" {
                 return Err(Error::invalid(format!("unknown backend '{backend_name}' (cpu|metal|auto)")));
             }
-            let int8 = Self::int8_activations(s.get("backend.cpu.int8-activations")?)?;
             let deterministic = std::env::var("JLLM_CPU_DETERMINISTIC")
                 .is_ok_and(|v| v.eq_ignore_ascii_case("true"));
             let opts = CpuOptions {
@@ -1004,8 +1018,7 @@ impl ModelLoader {
             };
             let split_layers = jllm_metal::MoeSplit::parse_layers(s.get("backend.metal.cpu-moe")?)
                 .map_err(|e| Error::invalid(format!("backend.metal.cpu-moe {e}")))?;
-            let int8_split = Self::int8_activations(s.get("backend.cpu.int8-activations")?)?;
-            let split = jllm_metal::MoeSplit::with(split_layers, threads, int8_split, None, slots.max(1) as usize);
+            let split = jllm_metal::MoeSplit::with(split_layers, threads, int8, None, slots.max(1) as usize);
             let mut opts = jllm_metal::MetalOptions::new(ctx_usize, max_batch, kv_dtype);
             opts.open = open_opts;
             opts.tier = model_tier;
@@ -1022,7 +1035,6 @@ impl ModelLoader {
         } else {
             None
         };
-        let int8 = Self::int8_activations(s.get("backend.cpu.int8-activations")?)?;
         let deterministic = std::env::var("JLLM_CPU_DETERMINISTIC")
             .is_ok_and(|v| v.eq_ignore_ascii_case("true"));
         let opts = CpuOptions {

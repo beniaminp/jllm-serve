@@ -77,12 +77,22 @@ impl ThreadPool {
             handles: OnceLock::new(),
         });
         let mut workers = Vec::with_capacity(threads - 1);
+        if crate::pinning::enabled() {
+            // slot 0 is the caller (which takes part in every job); workers take slots 1..
+            crate::pinning::apply_current(0);
+        }
         for i in 0..threads - 1 {
             let s = Arc::clone(&shared);
+            let slot = i + 1;
             workers.push(
                 thread::Builder::new()
                     .name(format!("jllm-cpu-{i}"))
-                    .spawn(move || worker_main(&s, i))
+                    .spawn(move || {
+                        if crate::pinning::enabled() {
+                            crate::pinning::apply_current(slot);
+                        }
+                        worker_main(&s, i)
+                    })
                     .expect("cannot start a pool thread"),
             );
         }

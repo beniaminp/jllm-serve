@@ -31,7 +31,9 @@ pub mod level;
 pub mod matmul;
 pub mod mla;
 pub mod moe;
+pub mod pinning;
 pub mod pool;
+pub mod probe;
 pub mod vector;
 
 pub use act::Activation;
