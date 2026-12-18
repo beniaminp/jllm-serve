@@ -1,4 +1,4 @@
-# 45. CPU performance parity, profiling and core pinning (C8)
+# 46. CPU performance parity, profiling and core pinning (C8)
 
 This chapter covers work package **C8** of [docs/30 §30.9.4](../../docs/30-rust-rewrite.md#3094-work-packages):
 measuring the Rust CPU backend against the Java numbers of [docs/07](../../docs/07-cpu-backend.md) and
@@ -12,7 +12,7 @@ adding profile-guided build tooling and best-effort core pinning. The Java speci
 Qwen3-Next), [43](43-hardware-parity.md) (X8's NEON prefill tile fix and the Metal side) and [27](27-xtask-and-benches.md)
 (the benchmark examples). Rules: [AGENTS.md](../AGENTS.md).
 
-## 45.1 In plain words
+## 46.1 In plain words
 
 🧸 The CPU backend was correct but had three measurable performance leaks compared with the Java build on the same
 Mac. First, the float-activation path decoded every quantized weight row into a scratch array and then ran the
@@ -34,7 +34,7 @@ After the changes Rust is at or above the same-machine Java build in every measu
 md5 is still `79472f690f73bd28598d5d7fb5dee1a4`, and the new kernels are tested bit-for-bit against the scalar and
 generic paths.
 
-## 45.2 The machine and the environment
+## 46.2 The machine and the environment
 
 📐 Measured on the Mac in this worktree:
 
@@ -62,7 +62,7 @@ MXFP4 / Q3_K / Q2_K kernel shapes synthetically.
 `sample` profile of float decode put most time in `QTensor::dequantize_row` / `QTensor::scale` and `dot4x4`; the
 profile of int8 decode showed the AArch64 `q4_0` / `q8_0` kernels and `dequantize_row` in prefill.
 
-## 45.3 Commands and harness
+## 46.3 Commands and harness
 
 📐 Run from the worktree's `rust/` directory with Rust 1.97; `JLLM_CONFIG=/dev/null` avoids picking up a local
 properties file.
@@ -117,7 +117,7 @@ not rerun here on the large model because this work package did not change the p
 new Rust port of Java's `cpu/NativeCpuBench` (`TYPE [rows] [cols] [threads] [rounds]`, best / median microseconds;
 it reports each Rust dispatch level and float rather than Java's `java-int8` column).
 
-### 45.3.1 Profile-guided build and core pinning
+### 46.3.1 Profile-guided build and core pinning
 
 The release profile already has `codegen-units = 1`, `lto = "thin"` and `debug = 1` (Cargo.toml); the comment there
 now points to the PGO script. `scripts/rust-pgo.sh` builds an instrumented `jllm` with
@@ -150,9 +150,9 @@ summary line is printed before the backend line, e.g.:
 CPU pinning: on (auto; best effort: macOS has no CPU pinning, affinity tags only; 10 cpus) [0,1,2,3,4,5,6,7,8,9]
 ```
 
-## 45.4 What was tuned and why
+## 46.4 What was tuned and why
 
-### 45.4.1 Fast dequantization and fused float `dot_row` (`gguf_float.rs`)
+### 46.4.1 Fast dequantization and fused float `dot_row` (`gguf_float.rs`)
 
 The generic `QTensor::dequantize_row` reads each block's f32 scale through a bounds-checked `scale(r, b)` accessor
 and converts one weight at a time. The prefill profile showed `dequantize_row` and `scale` as the second hottest
@@ -167,7 +167,7 @@ semantic decoders of `jllm-formats`; F16 / BF16 already had the half-dot path.
 This is the change that lifted float-activation decode from ~14.5 to ~58 tok/s on the cache (Java 17–18) and the
 GGUF float decode from ~8 to ~19.5 tok/s.
 
-### 45.4.2 AArch64 int8 kernels (`int8/arm.rs`, `int8/common.rs`, `int8/mod.rs`)
+### 46.4.2 AArch64 int8 kernels (`int8/arm.rs`, `int8/common.rs`, `int8/mod.rs`)
 
 The C library compiles one inline `dot_q4_0` / `dot_q8_0` / `dot_q41` per row loop with literal stride and offset,
 and calls `rows_q4_0g` etc. that loop over rows without an indirect call per row. The Rust macros now do the same:
@@ -189,7 +189,7 @@ The AArch64 kernels were checked by the existing `int8_levels` (every level agai
 `java_parity` (row dots against the Java 21 kernel fixtures) tests; the x86-64 levels are untouched except for
 sharing `common.rs` and `mod.rs` dispatch.
 
-### 45.4.3 KV widening and the q4 recent window (`kv/kernels.rs`, `kv/flat_q8.rs`, `kv/flat_q4.rs`)
+### 46.4.3 KV widening and the q4 recent window (`kv/kernels.rs`, `kv/flat_q8.rs`, `kv/flat_q4.rs`)
 
 * `widen_halves` now has a NEON implementation (`widen_halves_neon`) of the same shift/mask/integer-add/select
   that `half_fast` uses for every finite half (and Java's large-finite value for inf/NaN). On AArch64 the
@@ -206,7 +206,7 @@ sharing `common.rs` and `mod.rs` dispatch.
 All four cache formats still pass `kv_java` (Java 21 saved/restored caches and outputs) and the tiled/decode
 bit-equality tests.
 
-### 45.4.4 The `auto` probes (`jllm-cpu/src/probe.rs`, `jllm-engine/src/loader.rs`)
+### 46.4.4 The `auto` probes (`jllm-cpu/src/probe.rs`, `jllm-engine/src/loader.rs`)
 
 `probe::int8_faster(weights, threads)` times one token's matmuls (first decoder layer's quantized tensors weighted
 by the layer count plus the LM head, 16 alternating rounds after 4 warm-up rounds) both ways and caches the
@@ -225,16 +225,16 @@ shared load (Java picked 12–16); the few-rows pass is bit-identical to per-tok
 Explicit `true` / `false` and explicit `backend.cpu.batch-int8-rows` values bypass the probes and keep Java's
 validation messages. `ModelLoader::int8_activations` remains the pure setting parser used by the loader tests.
 
-### 45.4.5 Build settings and pinning
+### 46.4.5 Build settings and pinning
 
 The release profile was already tuned for one codegen unit and thin LTO; C8 documented the choice and added the
-PGO script. Core pinning (`jllm-cpu/src/pinning.rs`) is described in §45.3.1; `main.rs` strips `--cpu-pin` before
+PGO script. Core pinning (`jllm-cpu/src/pinning.rs`) is described in §46.3.1; `main.rs` strips `--cpu-pin` before
 the settings parser so the Java usage text and `config` output do not change, and `ThreadPool::new` applies slot 0
 to the caller and slots 1.. to workers. The only `unsafe` added is the Linux `sched_setaffinity` and macOS
 `thread_policy_set` / `mach_thread_self` / `mach_port_deallocate` calls, each with a `SAFETY` comment; the tests
 check spec parsing, the `off` default and (on macOS) that the best-effort hint call is safe.
 
-## 45.5 Measured numbers
+## 46.5 Measured numbers
 
 📐 Final `scripts/cpu-validate-rust.sh --skip-build` run on the M1 Pro, **load average 8.5–13.5** during the Rust
 and Java throughput tables (the micro-benchmarks ran at load ≈ 6.4–8.5). The machine was shared; the load column
@@ -313,7 +313,7 @@ why the decode GB/s look lower than f32 even though the times are reasonable; th
 ignored for 5 GB) + `kv_java` (6) + `matmul` (4) + `paged_kv` (5) + doc-tests (0), 0 failed. The exactness gate
 is above; workspace totals are in the final report.
 
-### 45.5.1 Before and after (same machine, load noted)
+### 46.5.1 Before and after (same machine, load noted)
 
 | row | before (load 13–32) | after (load 8–13) |
 |---|---|---|
@@ -326,10 +326,10 @@ is above; workspace totals are in the final report.
 | Java 26 CPU int8 f32 KV, prefill / decode | ~325 / ~95 tok/s | 303–330 / 95–103 tok/s |
 
 The load columns are not identical, so the before/after rows are directional; the same-machine Java comparison in
-§45.5 is the parity check. The largest gains came from the fused float dot (4× decode) and the inlined f16 scale
+§46.5 is the parity check. The largest gains came from the fused float dot (4× decode) and the inlined f16 scale
 decoder plus const-generic/rows kernels (~2× GGUF int8 decode).
 
-## 45.6 Mapping from Java
+## 46.6 Mapping from Java
 
 | Java / docs | Rust | notes |
 |---|---|---|
@@ -344,7 +344,7 @@ decoder plus const-generic/rows kernels (~2× GGUF int8 decode).
 | `java/org/robomiri/jllm/cpu/NativeCpuBench.java` | `crates/jllm-cpu/examples/native_cpu_bench.rs` | same arguments and best/median µs output; reports Rust levels instead of a Java column; `bench_matvec` remains the GB/s table |
 | `PagedKvBench.java` | already `crates/jllm-engine/examples/paged_kv_bench.rs` (C5/R1) | not changed by C8; not rerun on the real model here |
 
-## 45.7 Checks, tolerances and what did not change
+## 46.7 Checks, tolerances and what did not change
 
 * **Exactness gate:** `79472f690f73bd28598d5d7fb5dee1a4` on CPU with int8 activations off, unchanged before and
   after every change; the generated text matches X8 and Java. Int8 activations are a separate quantization path
@@ -366,7 +366,7 @@ decoder plus const-generic/rows kernels (~2× GGUF int8 decode).
   help text and exit codes are untouched. `PORTING.md` and `rust/docs/README.md` are updated only in the C8
   handoff report (per AGENTS.md, the coordinator edits them).
 
-## 45.8 What is left or uncertain
+## 46.8 What is left or uncertain
 
 - **Quiet-machine rerun.** All numbers here are from a shared Mac (load 5–13 for the final runs, 13–32 for the
   baseline). The same-machine Java comparison is the solid part; absolute tok/s should be re-measured on an idle
